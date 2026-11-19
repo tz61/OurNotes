@@ -263,3 +263,11 @@ Leave syncing to the app: do not run `ournotes-cli sync` unless the user asks fo
 - Prefer adding (a note, a tag) to rewriting what the user wrote: `edit-note` replaces a
   note's text, so read it first (`text NOTE2345`), and use `--append` to add to it.
 - Changes reach every computer and the server the library syncs with.
+
+## In a chat: `ournotes-cli mcp`
+
+For a chat that cannot run commands (the Claude desktop app, another MCP client),
+`ournotes-cli mcp` is a Model Context Protocol server on standard input and output: add the
+command `ournotes-cli` (its full path) with the argument `mcp` to the client's MCP servers;
+`--write` adds the tools that change the library. Its tools run the commands above. An
+agent that can run `ournotes-cli` does not need it. Setting it up: `docs/mcp.md`.
