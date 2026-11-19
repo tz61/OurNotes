@@ -4,6 +4,7 @@
 
 #include <algorithm>
 #include <cstdlib>
+#include <fstream>
 #include <iterator>
 #include <map>
 #include <set>
@@ -139,6 +140,11 @@ TEST_CASE("cli: the guide for agents is built in")
     CHECK(code == 0);
     CHECK(out.find("# Working with an OurNotes library from an agent or a script") == 0);
     CHECK(out.find("ournotes-cli add-note") != std::string::npos);
+    // all of it, joined from its pieces as it was cut (text mode: a checkout with CRLF too)
+    std::ifstream file(OURNOTES_AGENT_GUIDE_FILE);
+    std::string text((std::istreambuf_iterator<char>(file)), std::istreambuf_iterator<char>());
+    REQUIRE(text.size() > 12000);  // (so in more than one piece)
+    CHECK(out.compare(0, text.size(), text) == 0);
     // ending with where things are on this computer
     CHECK(out.find("## This installation") != std::string::npos);
     auto [whereCode, where] = cli.run({"where"});
