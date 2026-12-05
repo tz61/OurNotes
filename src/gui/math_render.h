@@ -20,8 +20,13 @@ struct MathImage {
 MathImage renderMath(const QString& latex, bool display, qreal pixelSize, const QColor& color, qreal dpr);
 
 // Notes keep formulas as document images named "math:i:<base64url>" (inline) or
-// "math:d:<base64url>" (display), so the LaTeX travels with the image.
+// "math:d:<base64url>" (display), so the LaTeX travels with the image; its line breaks
+// as plainLineBreaks makes them.
 QString mathResourceName(const QString& latex, bool display);
+// Line breaks in LaTeX as LaTeX writes them (\n): Qt's line and paragraph separators (a
+// <br> or a paragraph's end in pasted rich text, Shift+Enter in a formula's source) and CR.
+// MicroTeX took a separator for something huge: "The formula is too large to show".
+QString plainLineBreaks(QString latex);
 bool parseMathResourceName(const QString& name, QString* latex, bool* display);
 
 } // namespace on::gui

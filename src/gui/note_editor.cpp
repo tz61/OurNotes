@@ -441,8 +441,11 @@ void NoteTextEdit::startMathEdit(QTextCursor cursor, const QString& latex, bool 
         cursor.setBlockFormat(centred);
     }
     int start = cursor.position();
-    cursor.insertText(delim + latex + delim, format);
-    cursor.setPosition(start + delim.size() + latex.size());
+    // its lines as lines of one paragraph (a \n would start another, and a formula being
+    // edited is within one); written back as \n (plainLineBreaks)
+    QString shown = QString(latex).replace(QChar('\n'), QChar(QChar::LineSeparator));
+    cursor.insertText(delim + shown + delim, format);
+    cursor.setPosition(start + delim.size() + shown.size());
     cursor.endEditBlock();
     setTextCursor(cursor);
     committing_ = false;

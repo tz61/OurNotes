@@ -11731,3 +11731,75 @@ TEST_CASE("about: the version, and when it was built, in local time")
     CHECK(text.contains("Built " + local));
     MainWindow::setBuildTime({});  // (not set: no such line)
 }
+
+TEST_CASE("notes: a formula pasted across lines (from a chat's HTML) is LaTeX with plain line breaks")
+{
+    app();
+    Env env;
+    auto key = qs(jstr(env.library.createNote(env.lib, "<div data-schema-version=\"9\"><p></p></div>"), "key"));
+    NoteEditor editor;
+    editor.resize(600, 400);
+    editor.show();
+    editor.setNote(env.lib, key);
+    QApplication::processEvents();
+    auto* edit = editor.findChild<NoteTextEdit*>();
+    // as a chat copies it: the LaTeX source, its lines kept with <br>
+    auto* data = new QMimeData;  // (the clipboard's)
+    data->setHtml("<p>$$\\nabla_Y \\log p(Y \\mid X,z)<br>= \\nabla_Y \\big\\langle \\phi(X,z),\\, \\mu_\\theta(Y) \\big\\rangle"
+                 "<br>= \\Big(\\frac{\\partial \\mu_\\theta(Y)}{\\partial Y}\\Big)^{\\!\\top} \\phi(X,z)$$</p>");
+    data->setText("$$\\nabla_Y \\log p(Y \\mid X,z)\n= ...$$");
+    QApplication::clipboard()->setMimeData(data);
+    edit->setFocus();
+    edit->paste();
+    QApplication::processEvents();
+    QStringList formulas;
+    for (auto block = edit->document()->begin(); block.isValid(); block = block.next())
+        for (auto it = block.begin(); !it.atEnd(); ++it)
+            if (auto f = it.fragment().charFormat(); f.isImageFormat()) {
+                QString latex;
+                bool display = false;
+                if (parseMathResourceName(f.toImageFormat().name(), &latex, &display))
+                    formulas << latex;
+            }
+    REQUIRE(formulas.size() == 1);
+    INFO(formulas[0].toStdString());
+    CHECK(!formulas[0].contains(QChar::LineSeparator));
+    CHECK(!formulas[0].contains(QChar::ParagraphSeparator));
+    CHECK(formulas[0].count('\n') == 2);
+    CHECK(renderMath(formulas[0], true, 16, Qt::black, 1).ok);
+    // saved so, and a note saved before with such separators in a formula shows it too
+    editor.flush();
+    auto saved = jstr(*env.library.item(env.lib, ss(key)), "note");
+    CHECK(saved.find("\xE2\x80\xA8") == std::string::npos);  // (U+2028 in UTF-8)
+    CHECK(renderMath("a" + QString(QChar::LineSeparator) + "= b" + QString(QChar::ParagraphSeparator) + "= c", true, 16,
+                     Qt::black, 1)
+              .ok);
+}
+
+TEST_CASE("notes: a formula with line breaks edited in place keeps them, as line breaks")
+{
+    app();
+    Env env;
+    NoteTextEdit edit;
+    edit.resize(500, 300);
+    edit.show();
+    edit.activateWindow();
+    edit.setFocus();
+    QString note = "<div data-schema-version=\"9\"><p>Before</p><pre class=\"math\">$$a\n= b\n= c$$</pre><p>after</p></div>";
+    edit.setHtml(noteHtmlForEditor(note, env.lib, edit.document()));
+    edit.prepareDocument();
+    QApplication::processEvents();
+    QStringList latex;
+    REQUIRE(countMath(edit.document(), &latex) == 1);
+    CHECK(latex == QStringList{"a\n= b\n= c"});
+    int blocks = edit.document()->blockCount();
+    QTest::mouseClick(edit.viewport(), Qt::LeftButton, {}, formulaCenter(edit));
+    CHECK(countMath(edit.document()) == 0);
+    CHECK(edit.document()->blockCount() == blocks);  // its lines in its one paragraph
+    QTest::keyClicks(&edit, "+1");
+    QTest::keyClick(&edit, Qt::Key_Escape);
+    latex.clear();
+    REQUIRE(countMath(edit.document(), &latex) == 1);
+    CHECK(latex == QStringList{"a\n= b\n= c+1"});
+    CHECK(documentToNoteHtml(edit.document()).contains("$$a\n= b\n= c+1$$"));
+}

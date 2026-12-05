@@ -110,10 +110,19 @@ MathImage sourceImage(const QString& latex, bool display, qreal pixelSize, qreal
 
 } // namespace
 
+QString plainLineBreaks(QString latex)
+{
+    latex.replace(QStringLiteral("\r\n"), QStringLiteral("\n"));
+    for (QChar c : {QChar('\r'), QChar(QChar::LineSeparator), QChar(QChar::ParagraphSeparator)})
+        latex.replace(c, QChar('\n'));
+    return latex;
+}
+
 QString mathResourceName(const QString& latex, bool display)
 {
     return QString(display ? "math:d:" : "math:i:") +
-           QString::fromLatin1(latex.toUtf8().toBase64(QByteArray::Base64UrlEncoding | QByteArray::OmitTrailingEquals));
+           QString::fromLatin1(plainLineBreaks(latex).toUtf8().toBase64(QByteArray::Base64UrlEncoding |
+                                                                         QByteArray::OmitTrailingEquals));
 }
 
 bool parseMathResourceName(const QString& name, QString* latex, bool* display)
@@ -198,8 +207,9 @@ static bool bracesBalanced(const QString& tex)
     return open == 0;
 }
 
-MathImage renderMath(const QString& latex, bool display, qreal pixelSize, const QColor& color, qreal dpr)
+MathImage renderMath(const QString& source, bool display, qreal pixelSize, const QColor& color, qreal dpr)
 {
+    const QString latex = plainLineBreaks(source);  // (one saved before with Qt's separators in it too)
     QString key = QString("%1|%2|%3|%4|%5").arg(display).arg(pixelSize).arg(color.rgba()).arg(dpr).arg(latex);
     if (auto* cached = cache().object(key))
         return *cached;
