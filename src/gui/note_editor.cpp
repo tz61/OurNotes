@@ -139,6 +139,26 @@ static void useNoteFont(QTextCharFormat& f)
     f.clearProperty(QTextFormat::FontFamily);
 }
 
+// Code's font, as `code` typed makes it: the system's fixed-width one.
+static void useCodeFont(QTextCharFormat& f)
+{
+    f.setFontFamilies(QStringList{QFontDatabase::systemFont(QFontDatabase::FixedFont).family()});
+    f.setFontFixedPitch(true);
+}
+
+// Code, in pasted rich text: fixed-width, or in a font a page names for code (Qt gives
+// <code> "monospace").
+static bool isCode(const QTextCharFormat& f)
+{
+    if (f.fontFixedPitch())
+        return true;
+    for (auto& family : f.fontFamilies().toStringList())
+        for (auto* code : {"mono", "courier", "consolas", "menlo"})
+            if (family.contains(QLatin1String(code), Qt::CaseInsensitive))
+                return true;
+    return false;
+}
+
 // No room around paragraphs, headings, lists, quotes or code beyond their lines' own: the
 // next paragraph is as far below as the next line of the same one (Qt puts 12 px above and
 // below each, more for headings). Notes open, and HTML is pasted, with this style sheet;
@@ -274,6 +294,68 @@ bool hideUnreadable(QTextCharFormat& f, const QColor& base)
     return true;
 }
 } // namespace
+
+// A colour of a page's text or background, not one that marks something: black, white or a
+// gray, tinted a little at most (a page's #141413 text, #faf9f5 background, code's gray
+// box). Not one of the colour menu's (its Gray is one).
+static bool pageColor(const QColor& c)
+{
+    for (auto& own : schema::kAnnotationColors)
+        if (c.rgb() == QColor(own.hex).rgb())
+            return false;
+    return c.alpha() == 0 || c.hsvSaturation() < 40 || c.value() < 40;
+}
+
+// Rich text from another program as a note's own: what the text says is kept (bold, italic,
+// underline, struck out, raised or lowered, code, links, a heading's size, a colour that
+// marks something), not how the program showed it: its fonts, sizes, weights between
+// normal and bold, spacing and capitals, and the colours of its text and background.
+static void asNoteText(QTextCharFormat& f, bool heading)
+{
+    if (isCode(f))
+        useCodeFont(f);
+    else
+        useNoteFont(f);
+    f.clearProperty(QTextFormat::FontPointSize);
+    f.clearProperty(QTextFormat::FontPixelSize);
+    if (!heading)  // (a heading's size is the heading's)
+        f.clearProperty(QTextFormat::FontSizeAdjustment);
+    if (f.hasProperty(QTextFormat::FontWeight)) {
+        if (f.fontWeight() >= QFont::DemiBold)
+            f.setFontWeight(QFont::Bold);
+        else
+            f.clearProperty(QTextFormat::FontWeight);
+    }
+    for (int p : {QTextFormat::FontLetterSpacing, QTextFormat::FontLetterSpacingType, QTextFormat::FontWordSpacing,
+                  QTextFormat::FontCapitalization, QTextFormat::FontStretch, QTextFormat::FontKerning,
+                  QTextFormat::FontOverline, QTextFormat::TextOutline, QTextFormat::FontHintingPreference})
+        f.clearProperty(p);
+    if (f.hasProperty(QTextFormat::ForegroundBrush) && pageColor(f.foreground().color()))
+        f.clearForeground();
+    if (f.hasProperty(QTextFormat::BackgroundBrush) && pageColor(f.background().color()))
+        f.clearBackground();
+}
+
+// A pasted paragraph's own line height, first-line indent and page-coloured background
+// (asNoteText's), as a note's.
+static void asNoteBlock(QTextDocument* doc)
+{
+    for (auto block = doc->begin(); block.isValid(); block = block.next()) {
+        auto bf = block.blockFormat();
+        bool changed = false;
+        for (int p : {QTextFormat::LineHeight, QTextFormat::LineHeightType, QTextFormat::TextIndent})
+            if (bf.hasProperty(p)) {
+                bf.clearProperty(p);
+                changed = true;
+            }
+        if (bf.hasProperty(QTextFormat::BackgroundBrush) && pageColor(bf.background().color())) {
+            bf.clearBackground();
+            changed = true;
+        }
+        if (changed)
+            QTextCursor(block).setBlockFormat(bf);
+    }
+}
 
 static void copyTextColor(const QTextCharFormat& from, QTextCharFormat& to)
 {
@@ -918,11 +1000,12 @@ bool NoteTextEdit::convertTypedMarkdown(const QString& typed)
          [](QTextCharFormat& f, bool on) { f.setFontStrikeOut(on); }},
         {QRegularExpression(R"((?:^|[^`])`([^`]+)`$)"), 1,
          [](QTextCharFormat& f, bool on) {
-             if (on)
-                 f.setFontFamilies(QStringList{QFontDatabase::systemFont(QFontDatabase::FixedFont).family()});
-             else
+             if (on) {
+                 useCodeFont(f);
+             } else {
                  useNoteFont(f);
-             f.setFontFixedPitch(on);
+                 f.setFontFixedPitch(false);
+             }
          }},
     };
     for (auto& rule : rules) {
@@ -2053,6 +2136,8 @@ void NoteTextEdit::insertFromMimeData(const QMimeData* source)
         }
         noParagraphSpacing(&tmp);
         styleNoteTables(&tmp);
+        if (!fromNote)
+            asNoteBlock(&tmp);
         std::vector<QTextFragment> fragments;
         for (auto block = tmp.begin(); block.isValid(); block = block.next())
             for (auto it = block.begin(); !it.atEnd(); ++it)
@@ -2060,7 +2145,12 @@ void NoteTextEdit::insertFromMimeData(const QMimeData* source)
         QColor base = palette().color(QPalette::Base);
         for (auto& fragment : fragments) {
             auto f = fragment.charFormat();
-            useNoteFont(f);
+            if (!fromNote && !isPicture(f))
+                asNoteText(f, tmp.findBlock(fragment.position()).blockFormat().headingLevel() > 0);
+            else if (f.fontFixedPitch())  // (code copied in a note: still code's font)
+                useCodeFont(f);
+            else
+                useNoteFont(f);
             if (f.isAnchor())  // (its own colour neither saved nor shown, in either palette: as links in a note opened)
                 f.setForeground(palette().link());
             else if (!isPicture(f))

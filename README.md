@@ -71,7 +71,9 @@ It is written in C++17 with Qt 6 and MuPDF, and targets Linux, macOS and Windows
 - **Notes** — rich-text notes (headings, lists, quotes, links, colours, pasted images)
   saved as Zotero-compatible note HTML; add selected text or annotations to a note. A
   change made elsewhere to an open note (a sync, `ournotes-cli`, a chat) is shown at once,
-  and Ctrl+Z takes it back while the note stays open.
+  and Ctrl+Z takes it back while the note stays open. Text pasted from a web page, a chat
+  or another program takes the note's own font, size and colours; bold, italic, links,
+  code, headings, formulas and colours that mark something are kept.
   References: *Copy Reference* on text selected in a PDF (its context menu, or the button
   over the selection) or on an annotation, pasted into a note, is the text in quotes and
   (Smith, 2020, p. 3), a link back to that place; *Add to Note* and *Add Note from

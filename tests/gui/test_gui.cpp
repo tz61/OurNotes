@@ -27,6 +27,7 @@
 #include <QToolBar>
 #include <QListWidget>
 #include <QFormLayout>
+#include <QFontDatabase>
 #include <QMenuBar>
 #include <QProxyStyle>
 #include <QRegularExpression>
@@ -11802,4 +11803,78 @@ TEST_CASE("notes: a formula with line breaks edited in place keeps them, as line
     REQUIRE(countMath(edit.document(), &latex) == 1);
     CHECK(latex == QStringList{"a\n= b\n= c+1"});
     CHECK(documentToNoteHtml(edit.document()).contains("$$a\n= b\n= c+1$$"));
+}
+
+TEST_CASE("notes: rich text from another program pastes in the note's own look, what it says kept")
+{
+    app();
+    Env env;
+    auto key = qs(jstr(env.library.createNote(env.lib, "<div data-schema-version=\"9\"><p></p></div>"), "key"));
+    NoteEditor editor;
+    editor.resize(700, 400);
+    editor.show();
+    editor.setNote(env.lib, key);
+    QApplication::processEvents();
+    auto* edit = editor.findChild<NoteTextEdit*>();
+    // as a browser copies a chat's reply: the page's fonts, colours and spacing on everything
+    auto* data = new QMimeData;
+    data->setHtml(
+        "<meta charset='utf-8'><p style=\"color: rgb(20, 20, 19); font-family: Georgia, serif; font-size: 17px; "
+        "font-weight: 400; letter-spacing: -0.2px; line-height: 1.7; text-indent: 12px; text-transform: none; "
+        "word-spacing: 2px; background-color: rgb(250, 249, 245);\">Plain <strong style=\"font-weight: 600\">bold</strong> "
+        "and <span style=\"font-weight: 500\">medium</span>, <code style=\"background-color: rgb(240, 238, 230); "
+        "font-family: monospace\">code()</code>, <span style=\"color: rgb(255, 102, 102)\">red</span>, "
+        "<span style=\"background-color: #ffd400\">marked</span>, <span style=\"font-variant: small-caps\">caps</span>"
+        "</p><h2 style=\"font-size: 23px; font-weight: 600; font-family: Georgia\">A heading</h2>");
+    data->setText("Plain bold and medium, code(), red, marked, caps\nA heading");
+    QApplication::clipboard()->setMimeData(data);
+    edit->setFocus();
+    edit->paste();
+    QApplication::processEvents();
+
+    auto formatOf = [&](const QString& word) {
+        auto c = edit->document()->find(word);
+        REQUIRE(!c.isNull());
+        QTextCursor at(edit->document());
+        at.setPosition(c.selectionStart() + 1);
+        return at.charFormat();
+    };
+    for (auto* word : {"Plain", "bold", "medium", "code()", "red", "marked", "caps", "heading"}) {
+        INFO(word);
+        auto f = formatOf(word);
+        if (QString(word) == "code()")  // (code: in code's font, as `code` typed is)
+            CHECK(f.fontFamilies().toStringList() ==
+                  QStringList{QFontDatabase::systemFont(QFontDatabase::FixedFont).family()});
+        else
+            CHECK(!f.hasProperty(QTextFormat::FontFamilies));
+        CHECK(!f.hasProperty(QTextFormat::FontPointSize));
+        CHECK(!f.hasProperty(QTextFormat::FontPixelSize));
+        CHECK(!f.hasProperty(QTextFormat::FontLetterSpacing));
+        CHECK(!f.hasProperty(QTextFormat::FontWordSpacing));
+        CHECK(!f.hasProperty(QTextFormat::FontCapitalization));
+    }
+    CHECK(!formatOf("Plain").hasProperty(QTextFormat::ForegroundBrush));  // the page's text and background
+    CHECK(!formatOf("Plain").hasProperty(QTextFormat::BackgroundBrush));
+    CHECK(!formatOf("Plain").hasProperty(QTextFormat::FontWeight));
+    CHECK(formatOf("bold").fontWeight() == QFont::Bold);
+    CHECK(!formatOf("medium").hasProperty(QTextFormat::FontWeight));
+    CHECK(formatOf("code()").fontFixedPitch());
+    CHECK(!formatOf("code()").hasProperty(QTextFormat::BackgroundBrush));
+    CHECK(formatOf("red").foreground().color() == QColor("#ff6666"));  // what marks something stays
+    CHECK(formatOf("marked").background().color() == QColor("#ffd400"));
+    auto first = edit->document()->find("Plain").block().blockFormat();
+    CHECK(!first.hasProperty(QTextFormat::LineHeight));
+    CHECK(!first.hasProperty(QTextFormat::TextIndent));
+    CHECK(edit->document()->find("A heading").block().blockFormat().headingLevel() == 2);
+
+    editor.flush();
+    auto saved = jstr(*env.library.item(env.lib, ss(key)), "note");
+    INFO(saved);
+    CHECK(saved.find("#141413") == std::string::npos);
+    CHECK(saved.find("#faf9f5") == std::string::npos);
+    CHECK(saved.find("<strong>bold</strong>") != std::string::npos);
+    CHECK(saved.find("<code>code()</code>") != std::string::npos);
+    CHECK(saved.find("color: #ff6666") != std::string::npos);
+    CHECK(saved.find("background-color: #ffd400") != std::string::npos);
+    CHECK(saved.find("<h2>A heading</h2>") != std::string::npos);
 }
