@@ -37,7 +37,8 @@ It is written in C++17 with Qt 6 and MuPDF, and targets Linux, macOS and Windows
   eraser, eight colours, comments, move/resize. A click on an annotation selects it (Delete
   deletes it); a comment shows over the page while the mouse rests on its annotation and is
   edited right there after a click on the annotation selected (or on its badge), with `$…$`
-  formulas as in notes. Annotations are stored like Zotero's
+  formulas as in notes. A text box shows its `$…$` and `$$…$$` as formulas too (their source
+  while it is edited, and in exported PDFs). Annotations are stored like Zotero's
   (PDF user-space coordinates) and imported Zotero annotations line up exactly.
   Annotations already inside a PDF are shown read-only; *File → Export PDF with
   Annotations* writes yours into a copy of the file. Each document reopens where it was

@@ -18,6 +18,7 @@ set(OURNOTES_GUI_SOURCES
     main_window.cpp
     math_dialog.cpp
     math_render.cpp
+    math_text.cpp
     memory.cpp
     metadata_progress.cpp
     note_editor.cpp

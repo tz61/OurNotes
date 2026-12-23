@@ -1,0 +1,191 @@
+#include "gui/math_text.h"
+
+#include <QFontMetricsF>
+#include <QPainter>
+#include <QTextBoundaryFinder>
+
+#include <algorithm>
+#include <cmath>
+
+#include "gui/math_render.h"
+
+namespace on::gui {
+
+namespace {
+
+// The $ (or $$) that closes a formula opened before `from`; -1: none.
+qsizetype closing(const QString& s, qsizetype from, bool display)
+{
+    for (qsizetype i = from; i < s.size(); ++i) {
+        if (s[i] == '\\') {
+            ++i;
+            continue;
+        }
+        if (!display && s[i] == '\n')
+            return -1;  // (an inline formula is on one line)
+        if (s[i] != '$')
+            continue;
+        if (display) {
+            if (i + 1 < s.size() && s[i + 1] == '$')
+                return i;
+            continue;
+        }
+        bool digit = i + 1 < s.size() && s[i + 1] >= '0' && s[i + 1] <= '9';
+        return i > from && !s[i - 1].isSpace() && !digit ? i : -1;
+    }
+    return -1;
+}
+
+struct Piece {  // a word with the spaces after it, or a formula
+    QString text;
+    MathImage image;
+    bool formula = false;
+    qreal width = 0;  // without the spaces at its end
+    qreal advance = 0;
+};
+
+} // namespace
+
+std::vector<MathTextRun> mathTextRuns(const QString& source)
+{
+    auto s = plainLineBreaks(source);
+    std::vector<MathTextRun> runs;
+    QString text;
+    auto flush = [&] {
+        if (!text.isEmpty())
+            runs.push_back({MathTextRun::Text, text});
+        text.clear();
+    };
+    for (qsizetype i = 0; i < s.size(); ++i) {
+        if (s[i] == '\\' && i + 1 < s.size() && s[i + 1] == '$') {
+            text += '$';
+            ++i;
+            continue;
+        }
+        if (s[i] == '$') {
+            bool display = i + 1 < s.size() && s[i + 1] == '$';
+            qsizetype from = i + (display ? 2 : 1);
+            if (display || (from < s.size() && !s[from].isSpace()))
+                if (auto end = closing(s, from, display); end > from) {
+                    auto latex = s.mid(from, end - from).trimmed();
+                    if (!latex.isEmpty()) {
+                        flush();
+                        runs.push_back({display ? MathTextRun::Display : MathTextRun::Inline, latex});
+                        i = end + (display ? 1 : 0);
+                        continue;
+                    }
+                }
+            if (display) {  // (not one $ of a $$ alone)
+                text += "$$";
+                ++i;
+                continue;
+            }
+        }
+        text += s[i];
+    }
+    flush();
+    return runs;
+}
+
+qreal drawMathText(QPainter* p, const QRectF& box, const QString& text, const QFont& font, const QColor& color, qreal dpr)
+{
+    QFontMetricsF fm(font);
+    qreal y = box.top();
+    std::vector<Piece> line;
+    qreal x = 0;  // the line's width so far
+    auto finish = [&] {
+        qreal ascent = fm.ascent(), descent = fm.descent();
+        for (auto& piece : line)
+            if (piece.formula) {
+                ascent = std::max(ascent, piece.image.ascent);
+                descent = std::max(descent, piece.image.descent);
+            }
+        if (p) {
+            qreal at = box.left();
+            for (auto& piece : line) {
+                if (piece.formula) {
+                    auto& m = piece.image;
+                    // on whole device pixels, or it is blurred
+                    auto snap = [&](qreal v) { return std::round(v * dpr) / dpr; };
+                    p->drawImage(QRectF(snap(at), snap(y + ascent - m.ascent), m.width, m.ascent + m.descent), m.image);
+                } else {
+                    p->drawText(QPointF(at, y + ascent), piece.text);
+                }
+                at += piece.advance;
+            }
+        }
+        y += ascent + descent + std::max<qreal>(0, fm.leading());
+        line.clear();
+        x = 0;
+    };
+    auto add = [&](Piece piece) {
+        if (!line.empty() && x + piece.width > box.width())
+            finish();
+        x += piece.advance;
+        line.push_back(std::move(piece));
+    };
+    auto addWord = [&](const QString& word) {
+        Piece piece;
+        piece.text = word;
+        piece.advance = fm.horizontalAdvance(word);
+        auto end = word.size();
+        while (end > 0 && word[end - 1].isSpace())
+            --end;
+        piece.width = fm.horizontalAdvance(word.left(end));
+        add(std::move(piece));
+    };
+    if (p) {
+        p->setFont(font);
+        p->setPen(color);
+    }
+    bool afterDisplay = false;  // (the line break after a display formula is its own)
+    for (auto& run : mathTextRuns(text)) {
+        auto shown = run.text;
+        if (run.kind != MathTextRun::Text) {
+            bool display = run.kind == MathTextRun::Display;
+            auto m = renderMath(run.text, display, font.pixelSize() * 1.2, color, dpr);
+            if (m.ok) {
+                if (m.width > box.width() && box.width() > 1) {  // as wide as the box at most
+                    qreal by = box.width() / m.width;
+                    m.width *= by;
+                    m.ascent *= by;
+                    m.descent *= by;
+                }
+                if (display && !line.empty())
+                    finish();
+                Piece piece;
+                piece.formula = true;
+                piece.width = piece.advance = m.width;
+                piece.image = std::move(m);
+                add(std::move(piece));
+                if (display)
+                    finish();
+                afterDisplay = display;
+                continue;
+            }
+            shown = display ? "$$" + run.text + "$$" : "$" + run.text + "$";
+        }
+        if (afterDisplay && shown.startsWith('\n'))
+            shown.remove(0, 1);
+        afterDisplay = false;
+        auto lines = shown.split('\n');
+        for (qsizetype i = 0; i < lines.size(); ++i) {
+            if (i > 0)
+                finish();
+            QTextBoundaryFinder words(QTextBoundaryFinder::Line, lines[i]);
+            for (qsizetype from = 0; from < lines[i].size();) {
+                auto to = words.toNextBoundary();
+                if (to < 0)
+                    to = lines[i].size();
+                if (to > from)
+                    addWord(lines[i].mid(from, to - from));
+                from = std::max(to, from + 1);
+            }
+        }
+    }
+    if (!line.empty())
+        finish();
+    return y - box.top();
+}
+
+} // namespace on::gui

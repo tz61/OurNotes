@@ -93,6 +93,7 @@
 #include "gui/items_model.h"
 #include "gui/metadata_progress.h"
 #include "gui/math_render.h"
+#include "gui/math_text.h"
 #include "gui/note_editor.h"
 #include "gui/note_tab.h"
 #include "gui/note_html.h"
@@ -12086,4 +12087,98 @@ TEST_CASE("main window: = puts the tabs in one row and back, never the window's 
         emit restoredTabs->tabCloseRequested(1);
     QTest::qWait(50);
     CHECK(!restored->isVisible());
+}
+
+TEST_CASE("math text: which $ are formulas, and what of a text box is drawn")
+{
+    app();
+    auto kinds = [](const QString& s) {
+        QString out;
+        for (auto& r : mathTextRuns(s))
+            out += (r.kind == MathTextRun::Text ? "[" : r.kind == MathTextRun::Inline ? "$[" : "$$[") + r.text + "]";
+        return out;
+    };
+    CHECK(kinds("$h_{\\mathrm{int}}$ is it") == "$[h_{\\mathrm{int}}][ is it]");
+    CHECK(kinds("a$x$b$y$") == "[a]$[x][b]$[y]");
+    CHECK(kinds("costs $5 and $6") == "[costs $5 and $6]");
+    CHECK(kinds("$5, then $x$") == "[$5, then ]$[x]");
+    CHECK(kinds("\\$a\\$") == "[$a$]");
+    CHECK(kinds("one $ alone, $$ too") == "[one $ alone, $$ too]");
+    CHECK(kinds("so $$x\n+ y$$ then") == "[so ]$$[x\n+ y][ then]");
+    CHECK(kinds("$a\nb$") == "[$a\nb$]");
+
+    QFont font;
+    font.setPixelSize(20);
+    auto height = [&](const QString& s, qreal width) {
+        return drawMathText(nullptr, QRectF(0, 0, width, 10), s, font, Qt::red, 1);
+    };
+    auto one = height("$x$", 400);
+    CHECK(one >= QFontMetricsF(font).height() - 1);
+    CHECK(height("$x$ word word word word word word", 80) > 2 * one);
+    CHECK(height(QString::fromUtf8("$x$ 只在训练时起作用现在运行时没有用到"), 100) > 2 * one);  // (no spaces to break at)
+    CHECK(height("a\n$x$", 400) > 1.5 * one);
+    CHECK(height("$\\frac{\\frac{a}{b}}{\\frac{c}{d}}$", 400) > one);
+
+    // drawn inside the box's width, in its colour
+    QImage image(300, 200, QImage::Format_ARGB32_Premultiplied);
+    image.fill(Qt::white);
+    {
+        QPainter p(&image);
+        drawMathText(&p, QRectF(20, 20, 200, 100), QString::fromUtf8("$h_{\\mathrm{int}}$ 是给力留的 64 个数, $\\hat g$ 只说箱子在哪"),
+                     font, QColor("#ff6666"), 1);
+    }
+    int inside = 0, outside = 0;
+    for (int y = 0; y < image.height(); ++y)
+        for (int x = 0; x < image.width(); ++x)
+            if (image.pixelColor(x, y) != QColor(Qt::white))
+                ++(x >= 17 && x <= 223 ? inside : outside);
+    CHECK(inside > 200);
+    CHECK(outside == 0);
+}
+
+TEST_CASE("pdf view: a text box shows its formulas, and grows for a tall one when written")
+{
+    app();
+    Env env;
+    TempDir tmp;
+    writeSamplePdf(tmp.path / "paper.pdf");
+    PdfView view;
+    view.resize(900, 700);
+    view.open(tmp.path / "paper.pdf");
+    view.show();
+    auto box = [](const std::string& text) {
+        return Json{{"key", "TEXT2345"},
+                    {"itemType", "annotation"},
+                    {"annotationType", "text"},
+                    {"annotationColor", "#ff6666"},
+                    {"annotationComment", text},
+                    {"annotationPosition",
+                     {{"pageIndex", 0}, {"fontSize", 14}, {"rects", Json::array({{72, 560, 400, 600}})}}}};
+    };
+    auto picture = [&](const std::string& text) {
+        view.setAnnotations({box(text)});
+        QTest::qWait(100);
+        return view.viewport()->grab().toImage();
+    };
+    picture("");
+    QTest::qWait(500);  // (the page itself rendered)
+    auto mathShown = picture("$p_{\\mathrm{sup}}$ \xe7\x8e\xb0\xe5\x9c\xa8 $\\hat g$ here, $5");
+    auto source = picture("\\$p_{\\mathrm{sup}}\\$ \xe7\x8e\xb0\xe5\x9c\xa8 here, $5");
+    CHECK(mathShown != source);
+    if (auto dir = qEnvironmentVariable("OURNOTES_TEST_SNAPSHOT_DIR"); !dir.isEmpty())
+        mathShown.save(dir + "/text-math.png");
+
+    view.setAnnotations({box("")});
+    Json saved;
+    QObject::connect(&view, &PdfView::annotationChanged, [&](const Json& d) { saved = d; });
+    view.editTextAnnotation("TEXT2345");
+    auto* editor = view.viewport()->findChild<QPlainTextEdit*>();
+    REQUIRE(editor);
+    editor->setPlainText("$\\frac{\\frac{\\frac{a}{b}}{c}}{\\frac{d}{\\frac{e}{f}}}$");
+    view.setTool(ReaderTool::Select);
+    QTest::keyClick(editor, Qt::Key_Escape);
+    QTest::qWait(20);
+    REQUIRE(!saved.is_null());
+    auto r = saved["annotationPosition"]["rects"][0];
+    CHECK(r[3].get<double>() - r[1].get<double>() > 41);
 }

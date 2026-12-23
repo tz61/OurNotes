@@ -29,6 +29,7 @@
 #include "gui/app_context.h"
 #include "gui/common.h"
 #include "gui/icons.h"
+#include "gui/math_text.h"
 #include "gui/memory.h"
 #include "gui/reader/comment_bubble.h"
 #include "gui/reader/render_worker.h"
@@ -1040,7 +1041,10 @@ void PdfView::paintAnnotations(QPainter& p, int page)
             f.setPixelSize(std::max(4, int(a.fontSize * scale_)));
             p.setFont(f);
             p.setPen(c);
-            p.drawText(v, Qt::TextWordWrap | Qt::AlignLeft | Qt::AlignTop, a.comment);
+            if (a.comment.contains('$'))
+                drawMathText(&p, v, a.comment, f, c, devicePixelRatioF());
+            else
+                p.drawText(v, Qt::TextWordWrap | Qt::AlignLeft | Qt::AlignTop, a.comment);
         } else if (a.type == "image") {
             QRectF r = selected && resizing ? resizedBounds(a) : a.bounds.translated(d);
             p.setPen(QPen(c, std::max(1.5, 2 * scale_ / kBaseScale)));
@@ -1758,6 +1762,11 @@ void PdfView::closeTextEditor(bool commit)
     // keep the box tall enough for the text
     QRectF r = a->rects.empty() ? a->bounds : a->rects[0];
     double h = size.height() / scale_;
+    if (text.contains('$')) {  // (formulas may stand taller than their source)
+        QFont f = font();
+        f.setPixelSize(std::max(4, int(a->fontSize * scale_)));
+        h = std::max(h, drawMathText(nullptr, toView(a->page, r), text, f, a->color, devicePixelRatioF()) / scale_);
+    }
     if (h > r.height() + 1) {
         r.setHeight(h);
         data["annotationPosition"]["rects"] = positionFromRects(a->page, {r})["rects"];
