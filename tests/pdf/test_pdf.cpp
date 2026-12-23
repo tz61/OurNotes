@@ -360,3 +360,36 @@ TEST_CASE("documents can be used on several threads at once")
         t.join();
     CHECK(finished == 4);
 }
+
+TEST_CASE("text boxes: every Chinese character is drawn, simplified, traditional or among kana")
+{
+    TempDir tmp;
+    auto file = tmp.path / "sample.pdf";
+    writeSamplePdf(file);
+    auto doc = Document::open(file);
+    // how many pixels a text box alone draws
+    auto inked = [&](const std::string& text) {
+        Json box{{"annotationType", "text"},
+                 {"annotationColor", "#000000"},
+                 {"annotationComment", text},
+                 {"annotationPosition",
+                  {{"pageIndex", 0}, {"fontSize", 20}, {"rects", Json::array({{72, 300, 540, 340}})}}}};
+        auto out = tmp.path / "box.pdf";
+        auto png = tmp.path / "box.png";
+        doc->renderPng(0, 1, {}, {box}, false, png);
+        auto image = Document::open(png)->render(0, 1);
+        size_t dark = 0;
+        for (size_t i = 0; i + 2 < image.pixels.size(); i += 3)
+            dark += image.pixels[i] < 128;
+        return dark;
+    };
+    // (the Japanese font, taken for all before, has no 读, 电 or 节)
+    for (auto* c : {"读", "电", "节", "关", "讀", "電", "節", "読", "の", "한"}) {
+        INFO(c);
+        CHECK(inked(c) > 20);
+    }
+    // in a sentence each adds its ink, whichever the others are
+    CHECK(inked("psi 是imu读出来的pelvis, 不是yaw电机关节角") > inked("psi 是imu出来的pelvis, 不是yaw机关角") + 60);
+    CHECK(inked("これは読む本") > inked("これはむ本") + 20);
+    CHECK(inked("讀書筆記") > inked("書筆記") + 20);
+}

@@ -164,6 +164,9 @@ private:
     std::unique_ptr<Impl> d_;
 };
 
+// What tells whether two annotations are the same one: type, page and place (in whole points).
+std::string annotationSignature(const Json& annotation);
+
 // Zotero's annotationSortIndex: "PPPPP|OOOOOO|TTTTT" (page, char offset, top).
 std::string sortIndex(int pageIndex, int charOffset, float top);
 

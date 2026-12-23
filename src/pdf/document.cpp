@@ -1145,11 +1145,70 @@ struct AnnotWrite {
     float fontSize = 12;
 };
 
+// The language whose font MuPDF should write a text's Chinese characters in. Left to itself it
+// takes the Japanese one for all, and leaves out those Japanese does not have (读, 电, 节).
+fz_text_language textLanguage(fz_context* ctx, const std::string& text)
+{
+    std::vector<int> han;
+    bool kana = false, hangul = false;
+    for (const char* s = text.c_str(); *s;) {
+        int c = 0;
+        s += fz_chartorune(&c, s);
+        kana = kana || (c >= 0x3040 && c <= 0x30ff);
+        hangul = hangul || (c >= 0xac00 && c <= 0xd7af);
+        if ((c >= 0x3000 && c <= 0x303f) || (c >= 0x3400 && c <= 0x9fff) || (c >= 0xf900 && c <= 0xfaff) ||
+            (c >= 0xff01 && c <= 0xffee) || (c >= 0x20000 && c <= 0x3ffff))
+            han.push_back(c);
+    }
+    if (han.empty())
+        return FZ_LANG_UNSET;
+    struct Choice {
+        fz_text_language language;
+        const char* cmap;
+    };
+    std::vector<Choice> choices = {{FZ_LANG_zh_Hans, "UniGB-UTF16-H"},
+                                   {FZ_LANG_zh_Hant, "UniCNS-UTF16-H"},
+                                   {FZ_LANG_ja, "UniJIS-UTF16-H"},
+                                   {FZ_LANG_ko, "UniKS-UTF16-H"}};
+    if (kana)  // (Japanese or Korean first, where the text is)
+        std::rotate(choices.begin(), choices.begin() + 2, choices.end());
+    else if (hangul)
+        std::rotate(choices.begin(), choices.begin() + 3, choices.end());
+    auto best = choices[0].language;
+    size_t fewest = han.size() + 1;
+    for (auto& choice : choices) {
+        size_t missing = 0;
+        pdf_cmap* cmap = nullptr;
+        fz_var(cmap);
+        fz_try(ctx)
+        {
+            cmap = pdf_load_system_cmap(ctx, choice.cmap);
+            for (int c : han) {
+                unsigned int code = c;
+                if (c > 0xffff)  // (as the page's text has it: a surrogate pair)
+                    code = ((0xd800u + ((c - 0x10000) >> 10)) << 16) | (0xdc00u + ((c - 0x10000) & 0x3ff));
+                if (pdf_lookup_cmap(cmap, code) <= 0)
+                    ++missing;
+            }
+        }
+        fz_always(ctx) { pdf_drop_cmap(ctx, cmap); }
+        fz_catch(ctx) { missing = han.size(); }
+        if (missing < fewest) {
+            fewest = missing;
+            best = choice.language;
+        }
+        if (!missing)
+            break;
+    }
+    return best;
+}
+
 // Returns an error message, empty on success.
 std::string writeAnnot(fz_context* ctx, pdf_page* pp, const AnnotWrite* w)
 {
     pdf_annot* a = nullptr;
     std::string error;
+    auto language = w->type == "text" ? textLanguage(ctx, w->comment) : FZ_LANG_UNSET;
     fz_var(a);
     fz_try(ctx)
     {
@@ -1162,6 +1221,8 @@ std::string writeAnnot(fz_context* ctx, pdf_page* pp, const AnnotWrite* w)
         } else if (w->type == "text") {
             a = pdf_create_annot(ctx, pp, PDF_ANNOT_FREE_TEXT);
             pdf_set_annot_default_appearance(ctx, a, "Helv", w->fontSize, 3, w->rgb);
+            if (language != FZ_LANG_UNSET)
+                pdf_set_annot_language(ctx, a, language);
         } else if (w->type == "image") {
             a = pdf_create_annot(ctx, pp, PDF_ANNOT_SQUARE);
             pdf_set_annot_border_width(ctx, a, 2);
@@ -1273,6 +1334,18 @@ std::vector<Json> Document::embeddedAnnotations()
         }
     }
     return out;
+}
+
+std::string annotationSignature(const Json& a)
+{
+    auto pos = a.value("annotationPosition", Json::object());
+    if (!pos.is_object())
+        pos = Json::object();
+    std::string sig = jstr(a, "annotationType") + "|" + std::to_string(jint(pos, "pageIndex"));
+    for (auto& r : pos.value("rects", Json::array()))
+        for (auto& v : r)
+            sig += "|" + std::to_string(v.is_number() ? std::lround(v.get<double>()) : 0L);
+    return sig;
 }
 
 void Document::writeAnnotations(const std::vector<Json>& annotations, bool external)
