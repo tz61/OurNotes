@@ -19,6 +19,8 @@ ApplicationWindow {
     onDarkThemeChanged: App.setDarkTheme(darkTheme)
     Component.onCompleted: App.setDarkTheme(darkTheme)
 
+    // (each page keeps clear of the system's bars itself, so that its colours go under them)
+    topPadding: 0; bottomPadding: 0; leftPadding: 0; rightPadding: 0
     // what may be under the system's bars and a camera's hole
     readonly property real safeTop: SafeArea.margins.top
     readonly property real safeBottom: SafeArea.margins.bottom
@@ -40,27 +42,32 @@ ApplicationWindow {
         toast.open()
     }
 
+    // Back (Android's, Escape): what is open over the page is closed, then the page. Qt's
+    // popups do not take the back key; each tells here that it opens. True: something closed.
+    property var popup: null
+    function back() {
+        if (popup && popup.visible) {
+            popup.reject ? popup.reject() : popup.close()
+            return true
+        }
+        if (stack.depth === 1)
+            return false
+        stack.pop()
+        return true
+    }
+
     StackView {
         id: stack
         objectName: "stack"
         anchors.fill: parent
         initialItem: LibraryPage {}
         focus: true
-        Keys.onBackPressed: event => {  // Android's back
-            if (depth > 1)
-                pop()
-            else
-                event.accepted = false
-        }
-        Keys.onEscapePressed: if (depth > 1) pop()
+        Keys.onBackPressed: event => event.accepted = window.back()
+        Keys.onEscapePressed: window.back()
     }
 
-    onClosing: close => {
-        if (stack.depth > 1) {
-            close.accepted = false
-            stack.pop()
-        }
-    }
+    // (also where Android's back goes when nothing took the key, as with a popup open)
+    onClosing: close => { if (back()) close.accepted = false }
 
     Popup {
         id: toast
@@ -72,12 +79,17 @@ ApplicationWindow {
         width: Math.min(parent.width - 32, message.implicitWidth + 32)
         closePolicy: Popup.CloseOnPressOutside
         onOpened: timer.restart()
-        Timer { id: timer; interval: 4000; onTriggered: toast.close() }
+        Timer { id: timer; interval: Math.max(4000, message.text.length * 60); onTriggered: toast.close() }
         contentItem: Label { id: message; wrapMode: Text.Wrap; textFormat: Text.PlainText }
     }
 
     Connections {
         target: App
-        function onSignInFailed(message) { window.say(qsTr("Could not sign in: %1").arg(message)) }
+        function onSignInFailed(message) { 
+            let text = qsTr("Could not sign in: %1").arg(message)
+            if (/verification failed/i.test(message))
+                text += "\n" + qsTr("If the server's certificate is one of its own making, turn off \"Verify the server's certificate\".")
+            window.say(text)
+        }
     }
 }

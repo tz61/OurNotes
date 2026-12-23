@@ -1,0 +1,114 @@
+name: Mobile
+
+# The Android package and the iOS one, for ci.yml and release.yml.
+
+on:
+  workflow_call:
+    secrets:
+      ANDROID_KEYSTORE:
+        required: false
+      ANDROID_KEYSTORE_PASSWORD:
+        required: false
+
+permissions:
+  contents: read
+
+env:
+  QT_VERSION: "6.11.3"
+  AQT: "aqtinstall==3.3.*"
+  OURNOTES_NO_NETWORK: "1"
+
+jobs:
+  android:
+    runs-on: ubuntu-24.04
+    env:
+      ANDROID_NDK_VERSION: "27.2.12479018"
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-java@v5
+        with:
+          distribution: temurin
+          java-version: "17"
+      - uses: actions/cache@v4
+        id: qt
+        with:
+          path: ~/Qt
+          key: qt-${{ env.QT_VERSION }}-android-1
+      - name: Qt, for this machine and for Android
+        if: steps.qt.outputs.cache-hit != 'true'
+        run: |
+          pipx run --spec "$AQT" aqt install-qt linux desktop "$QT_VERSION" linux_gcc_64 -O ~/Qt
+          pipx run --spec "$AQT" aqt install-qt all_os android "$QT_VERSION" android_arm64_v8a -O ~/Qt
+      - uses: actions/cache@v4
+        with:
+          path: .deps/mobile
+          key: mobile-deps-android-${{ hashFiles('scripts/mobile-deps.sh') }}
+      - name: Dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libssl-dev libgl1-mesa-dev libegl1 libxkbcommon-dev libxcb-cursor0 libfontconfig1 libdbus-1-3
+          yes | "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" --install \
+            "ndk;$ANDROID_NDK_VERSION" "platforms;android-36" "build-tools;36.0.0" > /dev/null || true
+          ls "$ANDROID_HOME/ndk/$ANDROID_NDK_VERSION"
+      - name: Test the app on this machine
+        run: |
+          cmake -S . -B build-mobile -DCMAKE_BUILD_TYPE=Release -DCMAKE_PREFIX_PATH="$HOME/Qt/$QT_VERSION/gcc_64" \
+            -DOURNOTES_BUILD_MOBILE=ON -DOURNOTES_BUILD_GUI=OFF -DOURNOTES_BUILD_CLI=OFF -DOURNOTES_BUILD_SERVER=OFF
+          cmake --build build-mobile -j4
+          ctest --test-dir build-mobile -R mobile --output-on-failure
+      - name: The key to sign with
+        env:
+          ANDROID_KEYSTORE: ${{ secrets.ANDROID_KEYSTORE }}
+          ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+        run: |
+          if [ -z "$ANDROID_KEYSTORE" ]; then
+            echo "::warning::no ANDROID_KEYSTORE secret: signed with a key of this run only, so it cannot update an installed OurNotes (see scripts/android-keystore.sh)"
+            exit 0
+          fi
+          printf %s "$ANDROID_KEYSTORE" | base64 -d > "$RUNNER_TEMP/android.keystore"
+          {
+            echo "QT_ANDROID_KEYSTORE_PATH=$RUNNER_TEMP/android.keystore"
+            echo "QT_ANDROID_KEYSTORE_ALIAS=ournotes"
+          } >> "$GITHUB_ENV"
+      - name: Build the package
+        env:
+          ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+        run: |
+          export QT_ROOT="$HOME/Qt/$QT_VERSION" ANDROID_SDK_ROOT="$ANDROID_HOME"
+          export ANDROID_NDK_ROOT="$ANDROID_HOME/ndk/$ANDROID_NDK_VERSION"
+          export QT_ANDROID_KEYSTORE_STORE_PASS="$ANDROID_KEYSTORE_PASSWORD" QT_ANDROID_KEYSTORE_KEY_PASS="$ANDROID_KEYSTORE_PASSWORD"
+          scripts/build-android.sh arm64
+      - uses: actions/upload-artifact@v7
+        with:
+          name: android-arm64
+          path: dist/*.apk
+          if-no-files-found: error
+
+  ios:
+    runs-on: macos-15
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/cache@v4
+        id: qt
+        with:
+          path: ~/Qt
+          key: qt-${{ env.QT_VERSION }}-ios-1
+      - name: Qt, for the Mac and for iOS
+        if: steps.qt.outputs.cache-hit != 'true'
+        run: |
+          pipx run --spec "$AQT" aqt install-qt mac desktop "$QT_VERSION" clang_64 -O ~/Qt
+          pipx run --spec "$AQT" aqt install-qt mac ios "$QT_VERSION" ios -O ~/Qt
+      - uses: actions/cache@v4
+        with:
+          path: .deps/mobile
+          key: mobile-deps-ios-${{ hashFiles('scripts/mobile-deps.sh') }}
+      - name: Build the package
+        run: |
+          xcodebuild -version
+          export QT_ROOT="$HOME/Qt/$QT_VERSION"
+          scripts/build-ios.sh
+      - uses: actions/upload-artifact@v7
+        with:
+          name: ios-unsigned
+          path: dist/*.ipa
+          if-no-files-found: error

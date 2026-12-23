@@ -2,6 +2,8 @@
 //   hicolor/<N>x<N>/apps/ournotes.png   (Linux icon theme)
 //   ournotes.ico                        (Windows executable resource)
 //   ournotes.icns                       (macOS application bundle)
+//   ../../src/mobile/android/res, ../../src/mobile/ios/Assets.xcassets (the app's: without
+//   the rounded square, which those systems cut themselves)
 // Sizes up to 24 px use ournotes-small.svg (a simplified design) when it exists.
 // Build with -DOURNOTES_BUILD_TOOLS=ON, then: render_icons resources/icons
 
@@ -123,6 +125,30 @@ int main(int argc, char** argv)
     icns.append(body);
     if (!writeFile(dir.filePath("ournotes.icns"), icns))
         return 1;
+
+    // Phones: iOS wants the whole square filled, Android what is in front of the background
+    // (a colour gradient there), its middle two thirds shown at the least.
+    QFile text(source);
+    QByteArray design = text.open(QIODevice::ReadOnly) ? text.readAll() : QByteArray();
+    const QByteArray square = R"svg(<rect x="12" y="12" width="232" height="232" rx="54" fill="url(#bg)"/>)svg";
+    QDir mobile(dir.filePath("../../src/mobile"));
+    if (design.contains(square) && mobile.exists()) {
+        QByteArray full = design, front = design;
+        full.replace(square, R"svg(<rect width="256" height="256" fill="url(#bg)"/>)svg");
+        front.replace(square, "");
+        QImage filled = QImage::fromData([&] { QSvgRenderer r(full); return renderPng(r, 1024); }());
+        mobile.mkpath("ios/Assets.xcassets/AppIcon.appiconset");
+        mobile.mkpath("android/res/drawable-nodpi");
+        filled.convertToFormat(QImage::Format_RGB888)  // (Apple refuses an alpha channel)
+            .save(mobile.filePath("ios/Assets.xcassets/AppIcon.appiconset/icon.png"));
+        QImage layer(432, 432, QImage::Format_ARGB32_Premultiplied);
+        layer.fill(Qt::transparent);
+        QPainter p(&layer);
+        p.setRenderHints(QPainter::Antialiasing | QPainter::SmoothPixmapTransform);
+        QSvgRenderer(front).render(&p, QRectF(72, 72, 288, 288));
+        p.end();
+        layer.save(mobile.filePath("android/res/drawable-nodpi/icon_front.png"));
+    }
 
     // contact sheet for reviewing the design at small sizes
     if (qEnvironmentVariableIsSet("OURNOTES_ICON_PREVIEW")) {

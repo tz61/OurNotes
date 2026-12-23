@@ -1,5 +1,6 @@
 #include "mobile/app.h"
 
+#include <QDateTime>
 #include <QApplication>
 #include <QCoreApplication>
 #include <QPalette>
@@ -42,7 +43,11 @@ App::App(QObject* parent) : QObject(parent), items_(this)
     searchTimer_.setSingleShot(true);
     searchTimer_.setInterval(200);
     connect(&searchTimer_, &QTimer::timeout, this, &App::loadItems);
-    connect(&ctx, &AppContext::changed, this, [this] { refreshTimer_.start(); });
+    connect(&ctx, &AppContext::changed, this, [this] {
+        refreshTimer_.start();
+        if (!sync_.isRunning())
+            unsent_ = true;
+    });
 
     connect(&sync_, &gui::SyncController::started, this, [this] {
         syncStatus_ = tr("Syncing…");
@@ -56,6 +61,8 @@ App::App(QObject* parent) : QObject(parent), items_(this)
     connect(&sync_, &gui::SyncController::finished, this, [this](bool ok, const QString& summary) {
         syncStatus_ = summary;
         syncFailed_ = !ok;
+        if (ok)
+            unsent_ = false;
         emit syncChanged();
     });
     connect(&sync_, &gui::SyncController::fileDownloaded, this,
@@ -65,11 +72,12 @@ App::App(QObject* parent) : QObject(parent), items_(this)
                 else
                     emit fileFailed(key, error.isEmpty() ? tr("The server does not have this file.") : error);
             });
-    // back in front: what other computers changed meanwhile (a phone's connection to the
-    // server ends when the app is left)
+    // Back in front: what other computers changed meanwhile (a phone's connection to the
+    // server ends when the app is left). Left: what was changed here, while the system still
+    // lets it run.
     if (auto* app = qobject_cast<QGuiApplication*>(QCoreApplication::instance()))
         connect(app, &QGuiApplication::applicationStateChanged, this, [this](Qt::ApplicationState state) {
-            if (state == Qt::ApplicationActive && signedIn())
+            if (signedIn() && (state == Qt::ApplicationActive || (unsent_ && !sync_.isRunning())))
                 sync_.syncNow();
         });
     chooseLibrary();
@@ -451,8 +459,25 @@ void App::setDarkTheme(bool dark)
     p.setColor(QPalette::ButtonText, p.color(QPalette::WindowText));
     QApplication::setPalette(p);
     emit AppContext::get().appearanceChanged();
+    emit themeChanged();
 }
 
+QString App::theme() const { return gui::isDarkTheme() ? "dark" : "light"; }
+
 QString App::version() const { return OURNOTES_VERSION; }
+
+static QString& buildTime()
+{
+    static QString time;
+    return time;
+}
+
+void App::setBuildTime(const QString& isoUtc) { buildTime() = isoUtc; }
+
+QString App::built() const
+{
+    auto t = QDateTime::fromString(buildTime(), Qt::ISODate);
+    return t.isValid() ? t.toLocalTime().toString("yyyy-MM-dd HH:mm") : QString();
+}
 
 } // namespace on::mobile

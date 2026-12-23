@@ -128,9 +128,14 @@ jobs:
           path: dist/*.zip
           if-no-files-found: error
 
+  mobile:
+    needs: version
+    uses: ./.github/workflows/mobile.yml
+    secrets: inherit
+
   release:
     if: startsWith(github.ref, 'refs/tags/')
-    needs: [version, extension, linux, macos, windows]
+    needs: [version, extension, linux, macos, windows, mobile]
     runs-on: ubuntu-latest
     permissions:
       contents: write

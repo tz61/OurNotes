@@ -40,7 +40,9 @@ class App : public QObject {
     Q_PROPERTY(bool syncFailed READ syncFailed NOTIFY syncChanged)
     Q_PROPERTY(bool downloadAll READ downloadAll WRITE setDownloadAll NOTIFY settingsChanged)
     Q_PROPERTY(bool penOnly READ penOnly WRITE setPenOnly NOTIFY settingsChanged)
+    Q_PROPERTY(QString theme READ theme NOTIFY themeChanged)  // "light" or "dark": of the icons
     Q_PROPERTY(QString version READ version CONSTANT)
+    Q_PROPERTY(QString built READ built CONSTANT)  // when, in local time; empty: not known
 
 public:
     explicit App(QObject* parent = nullptr);
@@ -86,8 +88,11 @@ public:
     bool penOnly() const;  // a finger scrolls, only a pen draws
     void setPenOnly(bool on);
     QString version() const;
+    QString built() const;
+    static void setBuildTime(const QString& isoUtc);
     // The screen's light or dark, for what is drawn in C++ (icons, formulas, PDF pages).
     Q_INVOKABLE void setDarkTheme(bool dark);
+    QString theme() const;
     gui::SyncController& controller() { return sync_; }
 
 signals:
@@ -98,6 +103,7 @@ signals:
     void signInFailed(const QString& message);
     void syncChanged();
     void settingsChanged();
+    void themeChanged();
     void fileReady(const QString& key);
     void fileFailed(const QString& key, const QString& message);
 
@@ -113,6 +119,7 @@ private:
     QString collection_, query_;
     int sort_ = 0, revision_ = 0;
     bool signingIn_ = false, syncFailed_ = false;
+    bool unsent_ = false;  // changed here since the last sync
     QString syncStatus_;
 };
 

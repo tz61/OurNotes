@@ -9,6 +9,10 @@ env:
   OURNOTES_NO_NETWORK: "1"   # skip tests that call Crossref/arXiv/OpenLibrary
 
 jobs:
+  mobile:
+    uses: ./.github/workflows/mobile.yml
+    secrets: inherit
+
   linux:
     runs-on: ubuntu-22.04
     steps:

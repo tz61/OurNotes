@@ -228,6 +228,22 @@ TEST_CASE("library: items, search, collections, sorting, an item's page")
     CHECK(rig.app->items()->index(0, 0).data(ItemsModel::KeyRole) == qs(a));
     rig.find("search")->setProperty("text", "");
     REQUIRE(QTest::qWaitFor([&] { return rig.app->items()->rowCount() == 2; }));
+    // a word that a phone's keyboard still holds is searched for already, and the hint is gone
+    auto* search = rig.find("search");
+    auto* hint = search->findChild<QQuickItem*>("hint");
+    REQUIRE(hint);
+    CHECK(hint->isVisible());
+    rig.touch("search");
+    QInputMethodEvent typing("wombat", {});
+    QCoreApplication::sendEvent(search, &typing);
+    CHECK(search->property("text").toString().isEmpty());
+    CHECK_FALSE(hint->isVisible());
+    REQUIRE(QTest::qWaitFor([&] { return rig.app->items()->rowCount() == 1; }));
+    rig.shot("searching");
+    QInputMethodEvent dropped("", {});
+    QCoreApplication::sendEvent(search, &dropped);
+    CHECK(hint->isVisible());
+    REQUIRE(QTest::qWaitFor([&] { return rig.app->items()->rowCount() == 2; }));
     rig.app->setSort(ItemsModel::ByTitle);
     CHECK(rig.app->items()->index(0, 0).data(ItemsModel::KeyRole) == qs(b));
     CHECK(rig.app->pdfOf(qs(a)) == qs(pdf));
@@ -334,6 +350,36 @@ TEST_CASE("reader: a held word is selected, its ends moved, and marked")
     REQUIRE(rig.annotations(pdf).size() == 1);
     CHECK(jstr(rig.annotations(pdf)[0], "annotationType") == "underline");
     CHECK_FALSE(rig.reader->hasSelection());
+}
+
+TEST_CASE("reader: back closes the lists beside the page, then the page")
+{
+    Rig rig;
+    std::string pdf;
+    rig.addPaper("Paper", 0, &pdf);
+    rig.openPdf(pdf);
+    auto* lists = rig.window->findChild<QObject*>("lists");
+    REQUIRE(lists);
+    QMetaObject::invokeMethod(lists, "open");
+    REQUIRE(QTest::qWaitFor([&] { return lists->property("opened").toBool(); }));
+    rig.shot("lists");
+    rig.window->close();  // (what Android asks for when nothing took its back key: a popup does not)
+    REQUIRE(QTest::qWaitFor([&] { return !lists->property("visible").toBool(); }));
+    REQUIRE(rig.find("readerPage"));
+    CHECK(rig.find("readerPage")->isVisible());
+    // a dialog as well
+    rig.reader->setTool(Reader::Text);
+    rig.touch(rig.at(200, 300));
+    auto* text = rig.window->findChild<QObject*>("dialog");
+    REQUIRE(text);
+    REQUIRE(QTest::qWaitFor([&] { return text->property("opened").toBool(); }));
+    rig.window->close();
+    REQUIRE(QTest::qWaitFor([&] { return !text->property("visible").toBool(); }));
+    CHECK(rig.window->isVisible());
+    CHECK(rig.find("readerPage")->isVisible());
+    CHECK(rig.annotations(pdf).empty());
+    QTest::keyClick(rig.window, Qt::Key_Back);
+    CHECK(QTest::qWaitFor([&] { auto* page = rig.find("readerPage"); return !page || !page->isVisible(); }));
 }
 
 TEST_CASE("reader: drawing, erasing; a second finger zooms in place of drawing")
@@ -601,9 +647,11 @@ TEST_CASE("signing in, syncing, a file when it is opened, and an annotation back
         sync::HttpTransport transport(url, token, true);
         REQUIRE(sync::SyncEngine(computer, transport, "t").syncAll().errors.empty());
 
+        App::setBuildTime("2026-12-23T12:00:00Z");
         Rig rig;
         QMetaObject::invokeMethod(rig.window, "openSettings");
         REQUIRE(QTest::qWaitFor([&] { return rig.find("server") != nullptr; }));
+        CHECK(rig.find("about")->property("text").toString().contains("Built 2026-12-2"));
         QTest::qWait(500);
         rig.shot("settings");
         rig.app->signIn(qs(url), "ada", "wrong", true);

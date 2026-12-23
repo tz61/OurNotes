@@ -510,3 +510,24 @@ ournotes_microtex_fix(src/core/macro_impl.h [=[
 ournotes_microtex_fix(src/latex.cpp [=[
     delete userdata_fallback;]=] [=[
     free(userdata_fallback);  // OurNotes]=])
+
+# ---- Android: a font of 1 point drawn enlarged, as every letter of a formula is, comes out
+# as nothing there (its outlines at that size are). One of 32 points drawn smaller is right.
+ournotes_microtex_fix(src/platform/qt/graphic_qt.cpp [=[
+  _painter->drawText(QPointF(x, y), text);
+}]=] [=[
+#if defined(Q_OS_ANDROID) || defined(Q_OS_IOS)  // OurNotes
+  if (QFont larger = _painter->font(); larger.pointSizeF() > 0 && larger.pointSizeF() < 32) {
+    const qreal times = 32 / larger.pointSizeF();
+    larger.setPointSizeF(32);
+    _painter->save();
+    _painter->setFont(larger);
+    _painter->translate(x, y);
+    _painter->scale(1 / times, 1 / times);
+    _painter->drawText(QPointF(0, 0), text);
+    _painter->restore();
+    return;
+  }
+#endif
+  _painter->drawText(QPointF(x, y), text);
+}]=])

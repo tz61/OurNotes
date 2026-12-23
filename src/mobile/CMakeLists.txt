@@ -1,8 +1,8 @@
 # The app for phones and tablets (Android, iOS): a touch interface in QML over the same
 # library, sync and PDF code as the desktop's. It also builds and runs on a desktop, for
 # its tests (tests/mobile).
-find_package(Qt6 6.8 REQUIRED COMPONENTS Quick QuickControls2 Svg Widgets)
-qt_standard_project_setup(REQUIRES 6.8)
+find_package(Qt6 6.9 REQUIRED COMPONENTS Quick QuickControls2 Svg Widgets)
+qt_standard_project_setup(REQUIRES 6.9)
 include(MicroTeX)
 
 # From the desktop's interface: what draws or syncs without its windows
@@ -37,6 +37,7 @@ qt_add_qml_module(ournotes_mobile
         qml/ReaderPage.qml
         qml/SettingsPage.qml
         qml/IconButton.qml
+        qml/SearchField.qml
         qml/TextDialog.qml)
 target_include_directories(ournotes_mobile PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}")
 target_link_libraries(ournotes_mobile PUBLIC ournotes_mobile_shared Qt6::Quick Qt6::QuickControls2)
@@ -59,7 +60,18 @@ endforeach()
 set_source_files_properties("${_cacert}" PROPERTIES QT_RESOURCE_ALIAS cacert.pem)
 qt_add_resources(ournotes_mobile ournotes_mobile_files PREFIX "/ournotes/files" FILES ${_microtex_files} "${_cacert}")
 
-qt_add_executable(ournotes_app MANUAL_FINALIZATION main.cpp)
+# The time of the build, for the settings page: written at every build (as for the desktop's
+# About), into a file that only the program is linked with
+set(_build_time "${CMAKE_CURRENT_BINARY_DIR}/generated/build_time.cpp")
+add_custom_target(ournotes_app_build_time
+    COMMAND "${CMAKE_COMMAND}" "-DOUT=${_build_time}" -P "${PROJECT_SOURCE_DIR}/cmake/BuildTime.cmake"
+    BYPRODUCTS "${_build_time}"
+    COMMENT "Build time for the settings page"
+    VERBATIM)
+# (nothing for moc in it: with Xcode, moc looked for it before it was written)
+set_source_files_properties("${_build_time}" PROPERTIES SKIP_AUTOGEN ON)
+qt_add_executable(ournotes_app MANUAL_FINALIZATION main.cpp "${_build_time}")
+add_dependencies(ournotes_app ournotes_app_build_time)
 target_link_libraries(ournotes_app PRIVATE ournotes_mobile ournotes_mobileplugin)
 string(REPLACE "." ";" _v "${PROJECT_VERSION}")
 list(GET _v 0 _major)
@@ -72,19 +84,21 @@ set_target_properties(ournotes_app PROPERTIES
     QT_ANDROID_PACKAGE_SOURCE_DIR "${CMAKE_CURRENT_SOURCE_DIR}/android"
     QT_ANDROID_VERSION_NAME "${PROJECT_VERSION}"
     QT_ANDROID_VERSION_CODE "${_code}"
+    QT_ANDROID_LEGACY_PACKAGING TRUE  # (compressed in the package: half the download)
     QT_ANDROID_MIN_SDK_VERSION 28
     QT_ANDROID_TARGET_SDK_VERSION 36)
 if(IOS)
+    set(OURNOTES_BUNDLE_ID org.ournotes.app CACHE STRING "The iOS app's identifier")
     set(_assets "${CMAKE_CURRENT_SOURCE_DIR}/ios/Assets.xcassets")
     target_sources(ournotes_app PRIVATE "${_assets}")
     set_source_files_properties("${_assets}" PROPERTIES MACOSX_PACKAGE_LOCATION Resources)
     set_target_properties(ournotes_app PROPERTIES
         MACOSX_BUNDLE TRUE
         MACOSX_BUNDLE_INFO_PLIST "${CMAKE_CURRENT_SOURCE_DIR}/ios/Info.plist.in"
-        MACOSX_BUNDLE_GUI_IDENTIFIER org.ournotes.app
+        MACOSX_BUNDLE_GUI_IDENTIFIER "${OURNOTES_BUNDLE_ID}"
         MACOSX_BUNDLE_BUNDLE_VERSION "${PROJECT_VERSION}"
         MACOSX_BUNDLE_SHORT_VERSION_STRING "${PROJECT_VERSION}"
-        XCODE_ATTRIBUTE_PRODUCT_BUNDLE_IDENTIFIER org.ournotes.app
+        XCODE_ATTRIBUTE_PRODUCT_BUNDLE_IDENTIFIER "${OURNOTES_BUNDLE_ID}"
         XCODE_ATTRIBUTE_TARGETED_DEVICE_FAMILY "1,2"
         XCODE_ATTRIBUTE_ASSETCATALOG_COMPILER_APPICON_NAME AppIcon)
 endif()

@@ -333,7 +333,7 @@ QStringList Reader::colors() const
 QString Reader::color() const
 {
     // (what is read by itself, a line or words, not in yellow)
-    const char* first = tool_ == Text ? "#ff6666" : tool_ == Ink ? "#2ea8e5" : "#ffd400";
+    const char* first = tool_ == Text || tool_ == Underline ? "#ff6666" : tool_ == Ink ? "#2ea8e5" : "#ffd400";
     return qs(AppContext::get().config().get(std::string("/mobile/colors/") + kToolNames[tool_], first).get<std::string>());
 }
 
@@ -812,6 +812,7 @@ bool Reader::begin(qreal x, qreal y, qreal reach)
     if (!doc_ || places_.empty())
         return false;
     cancel();
+    reach_ = reach;
     QPointF at(x, y);
     int page = pageAt(y);
     if (!places_[page].adjusted(-reach, -reach, reach, reach).contains(at))
@@ -884,7 +885,7 @@ void Reader::move(qreal x, qreal y)
     case Drag::Erasing: {
         QPointF from = dragStart_;  // (a quick move skips places: all along the way)
         qreal way = std::hypot(at.x() - from.x(), at.y() - from.y());
-        for (int i = 1, n = std::max(1, int(way / 5)); i <= n; ++i)
+        for (int i = 1, n = std::max(1, int(way / std::clamp(reach_ * 0.4, 1.0, 5.0))); i <= n; ++i)
             eraseAt(from + (at - from) * i / n);
         dragStart_ = at;
         break;
@@ -1011,7 +1012,7 @@ void Reader::eraseAt(QPointF at)
         auto& paths = it != erased_.end() ? it->second : a.paths;
         std::vector<QPolygonF> kept;
         bool changed = false;
-        qreal reach = 7 + a.width;
+        qreal reach = reach_ * 0.6 + a.width / 2;  // (as wide on the screen at any zoom)
         for (auto& path : paths) {
             QPolygonF part;
             auto flush = [&] {
@@ -1234,7 +1235,7 @@ void Reader::removeAnnotation(const QString& key)
     edit(Json(a->data), std::nullopt);
 }
 
-void Reader::addText(qreal x, qreal y, const QString& text)
+void Reader::addText(qreal x, qreal y, const QString& text, qreal fontSize)
 {
     if (!doc_ || text.trimmed().isEmpty())
         return;
@@ -1242,9 +1243,9 @@ void Reader::addText(qreal x, qreal y, const QString& text)
     QPointF pt = onPage(page, {x, y});
     auto& paper = places_[page];
     // as wide as it needs, up to the page's edge; as high as its lines
-    constexpr qreal kFont = 14;
+    fontSize = std::round(std::clamp(fontSize, 6.0, 72.0));
     QFont f = QGuiApplication::font();
-    f.setPixelSize(int(kFont * 4));  // (laid out larger, for widths finer than a pixel)
+    f.setPixelSize(int(fontSize * 4));  // (laid out larger, for widths finer than a pixel)
     qreal room = std::max(60.0, paper.width() - pt.x() - 6);
     QFontMetricsF fm(f);
     qreal wide = 0;
@@ -1258,7 +1259,7 @@ void Reader::addText(qreal x, qreal y, const QString& text)
     auto data = newAnnotation("text", page, 0, r.top());
     data["annotationComment"] = ss(text);
     data["annotationPosition"] = position(page, {r});
-    data["annotationPosition"]["fontSize"] = kFont;
+    data["annotationPosition"]["fontSize"] = fontSize;
     data["annotationPosition"]["rotation"] = 0;
     ++group_;
     edit(std::nullopt, data);

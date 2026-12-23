@@ -20,25 +20,14 @@ Page {
                 visible: !window.wide
                 onClicked: drawer.open()
             }
-            TextField {
+            SearchField {
                 id: search
                 objectName: "search"
                 Layout.fillWidth: true
-                Layout.leftMargin: 6
-                Layout.preferredHeight: 42
-                topPadding: 0
-                bottomPadding: 0
-                Material.containerStyle: Material.Filled
-                placeholderText: App.collection === "" ? qsTr("Search all items")
-                                                        : qsTr("Search %1").arg(App.collectionName)
-                inputMethodHints: Qt.ImhNoPredictiveText
-                onTextChanged: App.query = text
-            }
-            IconButton {
-                name: "close"
-                label: qsTr("Clear")
-                visible: search.text !== ""
-                onClicked: search.clear()
+                Layout.leftMargin: window.wide ? 8 : 2
+                Layout.rightMargin: 2
+                hint: App.collection === "" ? qsTr("Search all items") : qsTr("Search %1").arg(App.collectionName)
+                onTypedChanged: App.query = typed
             }
             IconButton {
                 name: App.syncFailed ? "sync-error" : "sync"
@@ -58,6 +47,7 @@ Page {
                 onClicked: sortMenu.open()
                 Menu {
                     id: sortMenu
+                    onAboutToShow: window.popup = sortMenu
                     y: parent.height
                     Repeater {
                         model: [qsTr("Newest First"), qsTr("By Title"), qsTr("By Author"), qsTr("By Year")]
@@ -83,11 +73,18 @@ Page {
 
     Drawer {
         id: drawer
+        onAboutToShow: window.popup = drawer
+        // its contents keep clear of the system's bars themselves
+        topPadding: 0
+        bottomPadding: 0
+        leftPadding: 0
+        rightPadding: 0
         width: Math.min(320, window.width * 0.85)
         height: window.height
         interactive: !window.wide && page.StackView.status === StackView.Active
         LibraryPanel {
             anchors.fill: parent
+            above: window.safeTop
             onChosen: drawer.close()
         }
     }

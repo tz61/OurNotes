@@ -6,11 +6,12 @@ import OurNotesMobile
 // Libraries and collections: beside the items on a tablet, in a drawer on a phone.
 Item {
     id: panel
+    property real above: 0  // under the system's bar, in a drawer
     signal chosen()
 
     ColumnLayout {
         anchors.fill: parent
-        anchors.topMargin: window.safeTop
+        anchors.topMargin: panel.above
         anchors.bottomMargin: window.safeBottom
         anchors.leftMargin: window.safeLeft
         spacing: 0
@@ -57,7 +58,7 @@ Item {
                 contentItem: RowLayout {
                     spacing: 10
                     Image {
-                        source: "image://icon/" + (modelData.key === "" ? "library" : "folder")
+                        source: "image://icon/" + (modelData.key === "" ? "library/" : "folder/") + App.theme
                         sourceSize: Qt.size(48, 48)
                         Layout.preferredWidth: 20
                         Layout.preferredHeight: 20

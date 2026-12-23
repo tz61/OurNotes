@@ -17,10 +17,14 @@ Page {
         }
     }
 
+    Connections {
+        target: App
+        function onAccountChanged() { if (App.signedIn) password.clear() }
+    }
+
     Flickable {
         anchors.fill: parent
         contentHeight: column.height + 32 + window.safeBottom
-                       + Qt.inputMethod.keyboardRectangle.height / Screen.devicePixelRatio
         ColumnLayout {
             id: column
             x: Math.max(16 + window.safeLeft, (page.width - width) / 2)
@@ -59,6 +63,7 @@ Page {
                     Layout.fillWidth: true
                     placeholderText: qsTr("Password")
                     echoMode: TextInput.Password
+                    EnterKey.type: Qt.EnterKeyGo
                     inputMethodHints: Qt.ImhSensitiveData | Qt.ImhNoAutoUppercase | Qt.ImhNoPredictiveText
                     onAccepted: signIn.clicked()
                 }
@@ -86,7 +91,6 @@ Page {
                         if (!enabled)
                             return
                         App.signIn(server.text, user.text, password.text, verify.checked)
-                        password.clear()
                     }
                 }
             }
@@ -152,7 +156,8 @@ Page {
             Label {
                 Layout.topMargin: 20
                 opacity: 0.6
-                text: "OurNotes " + App.version + "\n" + qsTr("Free software, under the GNU Affero General Public License v3.")
+                objectName: "about"
+                text: "OurNotes " + App.version + (App.built === "" ? "" : "\n" + qsTr("Built %1").arg(App.built)) + "\n" + qsTr("Free software, under the GNU Affero General Public License v3.")
                 Layout.fillWidth: true
                 wrapMode: Text.Wrap
             }
@@ -166,6 +171,8 @@ Page {
         anchors.centerIn: parent
         width: Math.min(parent.width - 32, 420)
         modal: true
+        focus: true
+        onAboutToShow: window.popup = leave
         title: qsTr("Sign Out?")
         standardButtons: Dialog.Ok | Dialog.Cancel
         onAccepted: App.signOut()

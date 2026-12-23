@@ -1,5 +1,6 @@
 import QtQuick
 import QtQuick.Controls.Material
+import OurNotesMobile
 
 // An icon to touch; `on`: a tool in use.
 ToolButton {
@@ -18,7 +19,7 @@ ToolButton {
             anchors.centerIn: parent
             width: button.iconSize
             height: button.iconSize
-            source: "image://icon/" + button.name + (button.Material.theme === Material.Dark ? "/dark" : "/light")
+            source: "image://icon/" + button.name + "/" + App.theme
             sourceSize: Qt.size(Math.round(width * Screen.devicePixelRatio), Math.round(height * Screen.devicePixelRatio))
         }
     }

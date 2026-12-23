@@ -56,7 +56,7 @@ void unpackResources(const fs::path& dir)
     }
     qputenv("OURNOTES_MICROTEX_RES", QByteArray::fromStdString(pathString(dir / "microtex")));
     if (fs::exists(dir / "cacert.pem", ec))
-        qputenv("SSL_CERT_FILE", QByteArray::fromStdString(pathString(dir / "cacert.pem")));
+        qputenv("OURNOTES_CA_FILE", QByteArray::fromStdString(pathString(dir / "cacert.pem")));
 }
 
 void addIcons(QQmlEngine* engine) { engine->addImageProvider("icon", new IconProvider); }

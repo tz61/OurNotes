@@ -20,10 +20,12 @@ Dialog {
 
     parent: Overlay.overlay
     modal: true
+    focus: true
+    onAboutToShow: window.popup = dialog
     width: Math.min(parent.width - 32, 520)
     x: (parent.width - width) / 2
-    // above the keyboard
-    y: Math.max(16, (parent.height - Qt.inputMethod.keyboardRectangle.height / Screen.devicePixelRatio - height) / 2)
+    // above the keyboard (it counts to the unsafe area at the bottom)
+    y: Math.max(window.safeTop + 8, (parent.height - window.safeBottom - height) / 2)
     standardButtons: Dialog.Ok | Dialog.Cancel
     onAccepted: if (done) done(area.text)
     contentItem: ScrollView {

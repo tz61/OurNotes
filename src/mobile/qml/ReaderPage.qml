@@ -85,7 +85,8 @@ Page {
         onGoTo: y => view.goTo(y)
         onFailed: message => window.say(message)
         onLinkTapped: url => { if (/^(https?|mailto):/.test(url)) Qt.openUrlExternally(url) }
-        onTextWanted: (x, y) => dialog.ask(qsTr("Text on the Page"), "", qsTr("Text; formulas as $…$"), t => pdf.addText(x, y, t))
+        onTextWanted: (x, y) => dialog.ask(qsTr("Text on the Page"), "", qsTr("Text; formulas as $…$"), 
+            t => pdf.addText(x, y, t, 17 / view.zoom))  // as large as the app's own text is now
         onNoteWanted: (x, y) => dialog.ask(qsTr("Note"), "", qsTr("Comment"), t => pdf.addNote(x, y, t))
         onPictureWanted: (x, y) => {
             view.pictureX = x
@@ -193,16 +194,12 @@ Page {
                 visible: false
                 Layout.fillWidth: true
                 Layout.leftMargin: 10
-                TextField {
+                SearchField {
                     id: findText
                     objectName: "findText"
                     Layout.fillWidth: true
-                    Layout.preferredHeight: 40
-                    topPadding: 0
-                    bottomPadding: 0
-                    Material.containerStyle: Material.Filled
-                    placeholderText: qsTr("Find in this PDF")
-                    inputMethodHints: Qt.ImhNoPredictiveText
+                    hint: qsTr("Find in this PDF")
+                    onTypedChanged: if (typed === "") pdf.clearFind()
                     onAccepted: pdf.find(text, false)
                 }
                 Label { text: pdf.findStatus; font.pixelSize: 12; opacity: 0.7 }
@@ -546,9 +543,10 @@ Page {
         }
     }
 
-    TextDialog { id: dialog }
+    TextDialog { id: dialog; objectName: "dialog" }
     Menu {
         id: pictureMenu
+        onAboutToShow: window.popup = pictureMenu
         MenuItem { text: qsTr("Paste from the Clipboard"); onTriggered: pdf.pastePicture(view.pictureX, view.pictureY) }
         MenuItem { text: qsTr("Choose a Picture…"); onTriggered: pictures.open() }
     }
@@ -562,11 +560,17 @@ Page {
 
     Drawer {
         id: lists
+        objectName: "lists"
         edge: Qt.RightEdge
+        // its contents keep clear of the system's bars themselves
+        topPadding: 0
+        bottomPadding: 0
+        leftPadding: 0
+        rightPadding: 0
         width: Math.min(360, window.width * 0.88)
         height: window.height
         interactive: opened
-        onAboutToShow: { outline.model = pdf.outline(); if (outline.count === 0) tabs.currentIndex = 1 }
+        onAboutToShow: { window.popup = lists; outline.model = pdf.outline(); if (outline.count === 0) tabs.currentIndex = 1 }
         ColumnLayout {
             anchors.fill: parent
             anchors.topMargin: window.safeTop

@@ -1,5 +1,5 @@
 # The app for phones and tablets, driven with touches on an off-screen window.
-find_package(Qt6 REQUIRED COMPONENTS Test)
+find_package(Qt6 REQUIRED COMPONENTS Quick QuickControls2 Test)
 add_executable(test_mobile test_mobile.cpp)
 target_include_directories(test_mobile PRIVATE "${CMAKE_SOURCE_DIR}/tests")
 target_link_libraries(test_mobile PRIVATE on_doctest ournotes_mobile ournotes_mobileplugin Qt6::Test)

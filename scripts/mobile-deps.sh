@@ -2,11 +2,12 @@
 # Builds MuPDF and OpenSSL, as static libraries, for a phone or tablet: what the mobile app
 # (src/mobile) is linked with.
 #
-#   scripts/mobile-deps.sh android-arm64 | android-x86_64 | ios-arm64 | ios-simulator-arm64
+#   scripts/mobile-deps.sh android-arm64 | android-x86_64 | ios-arm64 | ios-simulator-x86_64
 #
 # They go to .deps/mobile/<target>/ (include/, lib/); one that is there already is kept.
 # Android needs ANDROID_NDK_ROOT (or the newest NDK in $ANDROID_SDK_ROOT, ~/Android/Sdk);
-# iOS needs a Mac with Xcode.
+# iOS needs a Mac with Xcode. (Qt's libraries for the iOS Simulator are for x86_64 only: on a
+# Mac with Apple silicon it runs them with Rosetta.)
 set -euo pipefail
 
 MUPDF_VERSION=1.28.5
@@ -16,7 +17,7 @@ OPENSSL_SHA256=809c73022dfbda5dc7c6c6908cb838d59cbbace61c02f4e6b5cbf0b3c456ca03
 ANDROID_API=28
 IOS_MIN=17.0
 
-target="${1:?target: android-arm64, android-x86_64, ios-arm64 or ios-simulator-arm64}"
+target="${1:?target: android-arm64, android-x86_64, ios-arm64 or ios-simulator-x86_64}"
 root="$(cd "$(dirname "$0")/.." && pwd)"
 downloads="$root/.deps/mobile/downloads"
 prefix="$root/.deps/mobile/$target"
@@ -49,8 +50,8 @@ android-*)
 ios-*)
     case "$target" in
         ios-arm64) sdk=iphoneos ssl=ios64-xcrun flags="-arch arm64 -miphoneos-version-min=$IOS_MIN" ;;
-        ios-simulator-arm64) sdk=iphonesimulator ssl=iossimulator-arm64-xcrun
-            flags="-arch arm64 -mios-simulator-version-min=$IOS_MIN" ;;
+        ios-simulator-x86_64) sdk=iphonesimulator ssl=iossimulator-x86_64-xcrun
+            flags="-arch x86_64 -mios-simulator-version-min=$IOS_MIN" ;;
         *) echo "unknown target: $target" >&2; exit 1 ;;
     esac
     root_sdk="$(xcrun --sdk $sdk --show-sdk-path)"
@@ -60,6 +61,14 @@ ios-*)
     ssl_args=("$ssl" "-mios-version-min=$IOS_MIN")
     [ "$sdk" = iphonesimulator ] && ssl_args=("$ssl" "-mios-simulator-version-min=$IOS_MIN")
     os=ios
+    # iOS's SDK has no <sys/random.h>, where MuPDF looks for getentropy() on Apple's systems:
+    # one with the system's own secure source in its place
+    mkdir -p "$work/compat/sys"
+    cat > "$work/compat/sys/random.h" <<'H'
+#include <stdlib.h>
+static inline int getentropy(void *data, size_t size) { arc4random_buf(data, size); return 0; }
+H
+    mupdf_flags=" -I$work/compat"
     ;;
 *) echo "unknown target: $target" >&2; exit 1 ;;
 esac
@@ -72,12 +81,28 @@ if [ ! -f "$prefix/lib/libmupdf.a" ]; then
     # tofu: without the fallback fonts for the world's other scripts, a third of the size;
     # those for Chinese, Japanese and Korean stay
     args=(OS=$os build=release tofu=yes HAVE_X11=no HAVE_GLUT=no HAVE_CURL=no HAVE_LIBCRYPTO=no HAVE_OBJCOPY=no
-          mujs=no XCFLAGS=-fPIC "CC=$CC" "CXX=$CXX" "AR=$AR" "RANLIB=$RANLIB")
+          mujs=no "XCFLAGS=-fPIC${mupdf_flags:-}" "CC=$CC" "CXX=$CXX" "AR=$AR" "RANLIB=$RANLIB")
     make -C "$work/mupdf" -j"$jobs" "${args[@]}" generate
     make -C "$work/mupdf" -j"$jobs" "${args[@]}" libs
     cp -R "$work/mupdf/include/mupdf" "$prefix/include/"
     find "$work/mupdf/build" -name 'libmupdf-third.a' -exec cp {} "$prefix/lib/" \;
     find "$work/mupdf/build" -name 'libmupdf.a' -exec cp {} "$prefix/lib/" \;
+    if [ "$os" = ios ]; then
+        # An iOS app is one program with Qt in it, and Qt has a HarfBuzz, FreeType, libjpeg...
+        # of its own: with two of them, Qt called MuPDF's HarfBuzz and crashed at its first
+        # text. All of MuPDF in one object, with nothing but its own functions to be seen.
+        (cd "$prefix/lib"
+         xcrun nm -gUm libmupdf.a 2>/dev/null | grep -v "private external" |
+             sed -nE 's/.* external (_(fz|pdf)_[A-Za-z0-9_]+)$/\1/p' | sort -u > "$work/exported"
+         $CC -nostdlib -Wl,-r -Wl,-exported_symbols_list,"$work/exported" -Wl,-all_load \
+             libmupdf.a libmupdf-third.a -o "$work/mupdf.o"
+         echo 'extern const int ournotes_no_third; const int ournotes_no_third = 0;' > "$work/none.c"
+         $CC -c "$work/none.c" -o "$work/none.o"
+         rm libmupdf.a libmupdf-third.a
+         "$AR" rcs libmupdf.a "$work/mupdf.o"
+         "$AR" rcs libmupdf-third.a "$work/none.o"
+         rm "$work"/mupdf.o "$work"/none.[co] "$work/exported")
+    fi
     rm -rf "$work/mupdf"
 fi
 
@@ -95,6 +120,7 @@ if [ ! -f "$prefix/lib/libssl.a" ]; then
      make install_dev)
     rm -rf "$work/openssl"
 fi
+rm -rf "$work/compat"
 rmdir "$work" 2>/dev/null || true
 echo "==> $prefix"
 ls -l "$prefix/lib"/*.a

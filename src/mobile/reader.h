@@ -143,7 +143,7 @@ public:
     Q_INVOKABLE void setSelectedColor(const QString& color);
     Q_INVOKABLE void setComment(const QString& key, const QString& text);
     Q_INVOKABLE void removeAnnotation(const QString& key);
-    Q_INVOKABLE void addText(qreal x, qreal y, const QString& text);
+    Q_INVOKABLE void addText(qreal x, qreal y, const QString& text, qreal fontSize = 14);
     Q_INVOKABLE void addNote(qreal x, qreal y, const QString& text);
     Q_INVOKABLE bool clipboardHasPicture() const;
     Q_INVOKABLE void pastePicture(qreal x, qreal y);
@@ -258,6 +258,7 @@ private:
     Drag drag_ = Drag::None;
     int dragPage_ = -1;
     QPointF dragStart_;
+    qreal reach_ = 22;  // of a finger, in points
     QRectF dragFrom_, dragFrame_;
     QPolygonF stroke_;  // the document's points
     std::map<QString, std::vector<QPolygonF>> erased_;

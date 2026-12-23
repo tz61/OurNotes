@@ -1,5 +1,6 @@
 #include "sync/http_transport.h"
 
+#include <cstdlib>
 #include <fstream>
 
 #include <httplib.h>
@@ -121,6 +122,10 @@ HttpTransport::HttpTransport(const std::string& baseUrl, const std::string& toke
 #ifdef CPPHTTPLIB_SSL_ENABLED
     if (b.scheme == "https") {
         client_->enable_server_certificate_verification(verifyTls);
+        // the mobile app's own list of authorities (OpenSSL finds none on a phone, and does
+        // not read SSL_CERT_FILE there)
+        if (const char* file = std::getenv("OURNOTES_CA_FILE"); verifyTls && file && *file)
+            client_->set_ca_cert_path(file);
         client_->enable_server_hostname_verification(verifyTls);
     }
 #endif

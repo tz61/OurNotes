@@ -9,8 +9,11 @@
 
 #include "gui/app_context.h"
 #include "gui/common.h"
+#include "mobile/app.h"
 #include "mobile/setup.h"
 #include "ournotes/version.h"
+
+extern const char* const kOurNotesBuildTime;  // (generated: cmake/BuildTime.cmake)
 
 using namespace on;
 
@@ -21,6 +24,7 @@ int main(int argc, char** argv)
     QCoreApplication::setOrganizationDomain("ournotes.org");
     QCoreApplication::setApplicationVersion(OURNOTES_VERSION);
     QQuickStyle::setStyle("Material");
+    mobile::App::setBuildTime(QString::fromLatin1(kOurNotesBuildTime));
 
     try {
         // the app's own directory (its path can change with an update: never kept in the settings)
