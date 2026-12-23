@@ -6,11 +6,15 @@
 #include <QContextMenuEvent>
 #include <QDesktopServices>
 #include <QEvent>
+#include <QFileDialog>
+#include <QFileInfo>
 #include <QHBoxLayout>
 #include <QHelpEvent>
 #include <QKeySequence>
 #include <QLabel>
 #include <QMenu>
+#include <QMessageBox>
+#include <QMimeData>
 #include <QNativeGestureEvent>
 #include <QPainter>
 #include <QPainterPath>
@@ -32,6 +36,7 @@
 #include "gui/math_text.h"
 #include "gui/memory.h"
 #include "gui/reader/comment_bubble.h"
+#include "gui/reader/picture_source.h"
 #include "gui/reader/render_worker.h"
 #include "gui/reader/translation_popup.h"
 #include "gui/theme.h"
@@ -410,6 +415,7 @@ PdfView::PdfView(QWidget* parent) : QAbstractScrollArea(parent)
     imagesTimer_.setInterval(3000);
     connect(&imagesTimer_, &QTimer::timeout, this, [this] {
         cache_.clear();
+        pictures_.clear();
         ++generation_;
         if (worker_)
             worker_->setQueue({});  // nor those still to come (shown again, they are asked for)
@@ -492,6 +498,7 @@ void PdfView::setReleaseDelays(int imagesMs, int allMs)
 
 void PdfView::releaseMemory()
 {
+    pictures_.clear();
     if (!worker_)
         return;
     worker_.reset();  // stops its thread and closes its copy of the document
@@ -882,6 +889,14 @@ QImage PdfView::annotationImage(const Json& data, double scale)
     auto v = makeView(data);
     if (!doc_ || v.page < 0 || v.rects.empty())
         return {};
+    if (v.picture) {
+        auto image = pictureProvider ? pictureProvider(data) : QImage();
+        QSize most = (v.rects[0].size() * scale).toSize();
+        if (!image.isNull() && (image.width() > most.width() || image.height() > most.height()))
+            image = image.scaled(most.expandedTo({1, 1}), Qt::KeepAspectRatio, Qt::SmoothTransformation);
+        image.setDevicePixelRatio(1);
+        return image;
+    }
     try {
         auto img = doc_->renderClip(v.page, (float)scale, toP(v.rects[0]));
         return QImage(img.pixels.data(), img.width, img.height, img.stride, QImage::Format_RGB888).copy();
@@ -1045,6 +1060,9 @@ void PdfView::paintAnnotations(QPainter& p, int page)
                 drawMathText(&p, v, a.comment, f, c, devicePixelRatioF());
             else
                 p.drawText(v, Qt::TextWordWrap | Qt::AlignLeft | Qt::AlignTop, a.comment);
+        } else if (a.picture) {
+            QRectF r = selected && resizing ? resizedBounds(a) : a.bounds.translated(d);
+            paintPicture(p, a, toView(page, r), selected && resizing);
         } else if (a.type == "image") {
             QRectF r = selected && resizing ? resizedBounds(a) : a.bounds.translated(d);
             p.setPen(QPen(c, std::max(1.5, 2 * scale_ / kBaseScale)));
@@ -1246,6 +1264,8 @@ void PdfView::setAnnotations(const std::vector<Json>& annotations)
     }
     if (!selectedAnn_.isEmpty() && !findAnn(selectedAnn_))
         selectedAnn_.clear();
+    for (auto it = pictures_.begin(); it != pictures_.end();)  // (one not there: looked for again)
+        it = it->second.image.isNull() || !findAnn(it->first) ? pictures_.erase(it) : std::next(it);
     placeComment();
     viewport()->update();
 }
@@ -1263,6 +1283,7 @@ PdfView::AnnView PdfView::makeView(const Json& data) const
     // a sticky note's or a text box's comment is what it shows; the others get a badge
     v.badge = v.type != "note" && v.type != "text" && !v.comment.trimmed().isEmpty();
     v.external = jbool(data, "annotationIsExternal");
+    v.picture = v.type == "image" && !jstr(data, "annotationPicture").empty();
     auto pos = data.value("annotationPosition", Json::object());
     if (pos.is_string()) {
         try {
@@ -1573,6 +1594,16 @@ QRectF PdfView::resizedBounds(const AnnView& a) const
         r.setTop(std::min(r.top() + d.y(), r.bottom() - minH));
     if (resizeEdges_ & EdgeBottom)
         r.setBottom(std::max(r.bottom() + d.y(), r.top() + minH));
+    if (a.picture && a.bounds.width() > 0 && a.bounds.height() > 0) {
+        // a picture keeps its proportions: by the edge dragged, or the farther of a corner's
+        double byWidth = r.width() / a.bounds.width(), byHeight = r.height() / a.bounds.height();
+        bool across = resizeEdges_ & (EdgeLeft | EdgeRight), down = resizeEdges_ & (EdgeTop | EdgeBottom);
+        double by = across && down ? std::max(byWidth, byHeight) : across ? byWidth : byHeight;
+        by = std::max(by, 8 / std::min(a.bounds.width(), a.bounds.height()));
+        QSizeF size = a.bounds.size() * by;
+        r = QRectF(resizeEdges_ & EdgeLeft ? a.bounds.right() - size.width() : a.bounds.left(),
+                   resizeEdges_ & EdgeTop ? a.bounds.bottom() - size.height() : a.bounds.top(), size.width(), size.height());
+    }
     return r;
 }
 
@@ -1628,6 +1659,130 @@ void PdfView::commitMoved(Drag drag)
     QPointF delta = dragNow_ - dragStart_;
     if (std::hypot(delta.x(), delta.y()) >= 0.5)
         emit annotationChanged(movedData(*a, delta));
+}
+
+// --- pictures put on a page ---------------------------------------------------------------------
+
+const PdfView::ShownPicture& PdfView::pictureOf(const AnnView& a)
+{
+    auto it = pictures_.find(a.key);
+    if (it == pictures_.end())
+        it = pictures_.emplace(a.key, ShownPicture{pictureProvider ? pictureProvider(a.data) : QImage(), {}}).first;
+    return it->second;
+}
+
+void PdfView::paintPicture(QPainter& p, const AnnView& a, const QRectF& onView, bool changing)
+{
+    auto& picture = const_cast<ShownPicture&>(pictureOf(a));
+    if (picture.image.isNull()) {  // its file is not on this computer
+        QColor ink(128, 128, 128);
+        p.setPen(QPen(ink, 1, Qt::DashLine));
+        p.setBrush(QColor(128, 128, 128, 40));
+        p.drawRect(onView);
+        QFont f = font();
+        p.setFont(f);
+        p.setPen(ink);
+        p.drawText(onView.adjusted(4, 4, -4, -4), Qt::AlignCenter | Qt::TextWordWrap, tr("Picture not downloaded"));
+        return;
+    }
+    // whole, in the middle (a box of other proportions, given to it by another program)
+    QSizeF size = QSizeF(picture.image.size()).scaled(onView.size(), Qt::KeepAspectRatio);
+    QRectF r(onView.center() - QPointF(size.width() / 2, size.height() / 2), size);
+    double dpr = devicePixelRatioF();
+    QSize pixels = (size * dpr).toSize().expandedTo({1, 1});
+    if (!changing && pixels.width() < picture.image.width() && pixels.height() < picture.image.height()) {
+        // much smaller than it is, drawn straight it was jagged: scaled once for this size,
+        // and drawn on whole pixels
+        if (picture.scaled.size() != pixels)
+            picture.scaled = picture.image.scaled(pixels, Qt::IgnoreAspectRatio, Qt::SmoothTransformation);
+        r = QRectF(QPointF(std::round(r.x() * dpr) / dpr, std::round(r.y() * dpr) / dpr), QSizeF(pixels) / dpr);
+        p.drawImage(r, picture.scaled);
+        return;
+    }
+    p.setRenderHint(QPainter::SmoothPixmapTransform);
+    p.drawImage(r, picture.image);
+}
+
+void PdfView::showPictureMenu(int page, QPointF pt)
+{
+    auto* menu = new QMenu(this);
+    menu->setObjectName("pictureMenu");
+    menu->setAttribute(Qt::WA_DeleteOnClose);
+    auto picture = std::make_shared<PictureFile>(pictureFromMime(QApplication::clipboard()->mimeData()));
+    auto keys = "\t" + QKeySequence(QKeySequence::Paste).toString(QKeySequence::NativeText);
+    auto* paste = menu->addAction(icon("copy"),
+                                  (picture->isNull() ? tr("Paste Picture (none on the clipboard)")
+                                                     : tr("Paste Picture (%1 × %2)")
+                                                           .arg(picture->size.width())
+                                                           .arg(picture->size.height())) +
+                                      keys,
+                                  this, [this, picture, page, pt] { placePicture(*picture, page, pt, false); });
+    paste->setObjectName("pastePicture");
+    paste->setEnabled(!picture->isNull());
+    auto* file = menu->addAction(icon("open"), tr("Picture from File…"), this, [this, page, pt] {
+        auto& config = AppContext::get().config();
+        auto folder = qs(config.get("/reader/pictureFolder", "").get<std::string>());
+        auto path = QFileDialog::getOpenFileName(this, tr("Picture from File"), folder, pictureFileFilter());
+        if (path.isEmpty())
+            return;
+        config.set("/reader/pictureFolder", ss(QFileInfo(path).absolutePath()));
+        QString error;
+        auto picture = pictureFromFile(path, &error);
+        if (picture.isNull())
+            QMessageBox::warning(this, tr("Picture from File"),
+                                 asPlainText(tr("%1 cannot be put on the page: %2").arg(QFileInfo(path).fileName(), error)));
+        else
+            placePicture(picture, page, pt, false);
+    });
+    file->setObjectName("pictureFromFile");
+    menu->setActiveAction(paste->isEnabled() ? paste : file);  // (Enter takes it)
+    menu->popup(viewport()->mapToGlobal(toView(page, pt).toPoint()));
+}
+
+// At the mouse, or in the middle of what is shown when the mouse is elsewhere.
+void PdfView::pastePicture()
+{
+    auto picture = pictureFromMime(QApplication::clipboard()->mimeData());
+    if (picture.isNull()) {
+        QToolTip::showText(QCursor::pos(), tr("There is no picture on the clipboard"), viewport());
+        return;
+    }
+    QPointF at = mousePos_;
+    int page = viewport()->rect().contains(at.toPoint()) && at.x() >= 0 ? pageAt(at + scrollOffset(), false) : -1;
+    if (page < 0) {
+        at = QRectF(viewport()->rect()).center();
+        page = pageAt(at + scrollOffset(), true);
+    }
+    if (page >= 0)
+        placePicture(picture, page, toPage(page, at + scrollOffset()), true);
+}
+
+void PdfView::placePicture(const PictureFile& picture, int page, QPointF pt, bool middle)
+{
+    if (!doc_ || !editable_ || picture.isNull() || page < 0 || page >= pageCount())
+        return;
+    // its own size (at 96 pixels an inch), at most half the page across and down
+    QSizeF paper = pageSizes_[page];
+    QSizeF size = QSizeF(picture.size) * (72.0 / 96.0);
+    if (size.width() > paper.width() / 2 || size.height() > paper.height() / 2)
+        size.scale(paper / 2, Qt::KeepAspectRatio);
+    if (double least = std::min(size.width(), size.height()); least < 8 && least > 0)
+        size *= 8 / least;
+    QRectF r(middle ? pt - QPointF(size.width() / 2, size.height() / 2) : pt, size);
+    r.moveLeft(std::max(0.0, std::min(r.left(), paper.width() - r.width())));  // on the page
+    r.moveTop(std::max(0.0, std::min(r.top(), paper.height() - r.height())));
+    int offset = doc_->text(page).hitTest({(float)r.left(), (float)r.top()}, true);
+    auto data = baseAnnotation("image", page, std::max(0, offset), r.top());
+    data["annotationPosition"] = positionFromRects(page, {r});
+    auto key = jqs(data, "key");
+    emit pictureCreated(data, picture);
+    // it can be moved and resized at once
+    emit toolChangeRequested(ReaderTool::Select);
+    if (findAnn(key)) {
+        selectedAnn_ = key;
+        emit annotationSelected(key);
+    }
+    viewport()->update();
 }
 
 void PdfView::deleteSelectedAnnotation()
@@ -2056,7 +2211,10 @@ void PdfView::copySelection()
 {
     if (hasTextSelection()) {
         QApplication::clipboard()->setText(selectedText());
-    } else if (auto* a = findAnn(selectedAnn_)) {
+    } else if (auto* a = findAnn(selectedAnn_); a && a->picture) {
+        if (auto& image = pictureOf(*a).image; !image.isNull())
+            QApplication::clipboard()->setImage(image);
+    } else if (a) {
         auto text = jqs(a->data, "annotationText");
         QApplication::clipboard()->setText(text.isEmpty() ? a->comment : text);
     }
@@ -2226,6 +2384,9 @@ void PdfView::updateCursor(QPointF pos)
         case ReaderTool::Underline:
             shape = Qt::IBeamCursor;  // (they select text)
             break;
+        case ReaderTool::Picture:
+            shape = Qt::CrossCursor;
+            break;
         default:
             break;
         }
@@ -2373,6 +2534,10 @@ void PdfView::mousePressEvent(QMouseEvent* e)
     case ReaderTool::Area:
         if (editable_)
             drag_ = Drag::Area;
+        return;
+    case ReaderTool::Picture:
+        if (editable_)
+            showPictureMenu(page, pt);
         return;
     case ReaderTool::Ink:
         if (editable_) {
@@ -2600,12 +2765,12 @@ void PdfView::keyPressEvent(QKeyEvent* e)
         e->key() == Qt::Key_Left ? goBack() : goForward();
         return;
     }
-    // 1 … 8: the tools, in the toolbar's order. Only the page itself takes them: in a
+    // 1 … 9: the tools, in the toolbar's order. Only the page itself takes them: in a
     // comment, a text box or any other field the digit is typed (and never gets here).
-    if ((e->modifiers() & ~Qt::KeypadModifier) == Qt::NoModifier && e->key() >= Qt::Key_1 && e->key() <= Qt::Key_8) {
+    if ((e->modifiers() & ~Qt::KeypadModifier) == Qt::NoModifier && e->key() >= Qt::Key_1 && e->key() <= Qt::Key_9) {
         static const ReaderTool tools[] = {ReaderTool::Select, ReaderTool::Highlight, ReaderTool::Underline,
                                            ReaderTool::Note,   ReaderTool::Text,      ReaderTool::Area,
-                                           ReaderTool::Ink,    ReaderTool::Eraser};
+                                           ReaderTool::Ink,    ReaderTool::Eraser,    ReaderTool::Picture};
         auto tool = tools[e->key() - Qt::Key_1];
         if (editable_ || tool == ReaderTool::Select)
             emit toolChangeRequested(tool);
@@ -2653,6 +2818,10 @@ void PdfView::keyPressEvent(QKeyEvent* e)
     }
     if (e->matches(QKeySequence::Copy)) {
         copySelection();
+        return;
+    }
+    if (tool_ == ReaderTool::Picture && editable_ && e->matches(QKeySequence::Paste)) {
+        pastePicture();
         return;
     }
     switch (e->key()) {
@@ -2715,6 +2884,7 @@ void PdfView::contextMenuEvent(QContextMenuEvent* e)
             bool can = editable_ && !a->external;
             auto* colors = menu.addMenu(tr("Colour"));
             colors->setEnabled(can);
+            colors->menuAction()->setVisible(!a->picture);  // (it has none to show)
             for (auto& c : schema::kAnnotationColors)
                 colors->addAction(colorIcon(c.hex), tr(c.name), this,
                                   [this, key, hex = QString(c.hex)] { setAnnotationColor(key, hex); });

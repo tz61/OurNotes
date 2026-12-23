@@ -627,3 +627,52 @@ TEST_CASE("an attachment's file replaced: the attachment stays, the files it had
     fs::remove(fileNow());  // not downloaded: nothing to keep
     CHECK_THROWS(lib.replaceAttachmentFile(id, key, same));
 }
+
+TEST_CASE("a picture on a PDF's page: stored under the PDF, copied and erased with its annotation")
+{
+    TempDir tmp;
+    Library lib(tmp.path / "data");
+    auto id = lib.defaultLibrary();
+    auto file = tmp.path / "paper.pdf";
+    std::ofstream(file, std::ios::binary) << "%PDF-1.4 paper";
+    auto paper = jstr(lib.createItem(id, Json{{"itemType", "journalArticle"}, {"title", "Paper"}}), "key");
+    auto pdf = jstr(lib.importAttachment(id, file, paper), "key");
+    auto picture = jstr(lib.storeAnnotationPicture(id, pdf, "PNGBYTES", "shot.png"), "key");
+    auto annotate = [&](const std::string& of) {
+        return jstr(lib.createItem(id, Json{{"itemType", "annotation"},
+                                            {"annotationType", "image"},
+                                            {"parentItem", pdf},
+                                            {"annotationPicture", of},
+                                            {"annotationPosition", {{"pageIndex", 0}, {"rects", {{10, 10, 50, 50}}}}}}),
+                    "key");
+    };
+    auto a = annotate(picture);
+    CHECK_THROWS(lib.storeAnnotationPicture(id, pdf, "x", "shot.exe"));
+
+    auto drawn = lib.annotationsToDraw(id, pdf);
+    REQUIRE(drawn.size() == 1);
+    CHECK(readFile(u8path(jstr(drawn[0], "annotationPictureFile"))) == "PNGBYTES");
+    CHECK(!lib.annotations(id, pdf)[0].contains("annotationPictureFile"));
+
+    // copied with the paper: the copy has a picture of its own
+    auto copy = lib.copyItems(id, {paper}, id);
+    REQUIRE(copy.size() == 1);
+    auto pdfCopy = jstr(lib.children(id, copy[0], "attachment").at(0), "key");
+    auto copied = lib.annotationsToDraw(id, pdfCopy);
+    REQUIRE(copied.size() == 1);
+    CHECK(jstr(copied[0], "annotationPicture") != picture);
+    CHECK(readFile(u8path(jstr(copied[0], "annotationPictureFile"))) == "PNGBYTES");
+
+    // erased with its annotation; the copy's is not
+    lib.eraseItems(id, {a});
+    CHECK(!lib.item(id, picture));
+    CHECK(!fs::exists(lib.storageDir() / picture));
+    CHECK(lib.annotationsToDraw(id, pdfCopy)[0].contains("annotationPictureFile"));
+
+    // an annotation naming something else as its picture takes nothing with it
+    auto wrong = annotate(pdf);
+    CHECK(!lib.annotationPicture(id, *lib.item(id, wrong)));
+    lib.eraseItems(id, {wrong});
+    CHECK(lib.item(id, pdf));
+    CHECK(fs::exists(lib.attachmentFile(id, *lib.item(id, pdf))));
+}

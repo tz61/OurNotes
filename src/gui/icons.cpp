@@ -93,6 +93,7 @@ const QHash<QString, QString>& sources()
         {"tool-note", R"(<path d="M4 3h16v12l-6 6H4z" fill="#ffd65c" stroke="CUR" stroke-width="1.3"/><path d="M14 21v-6h6" fill="none" stroke="CUR" stroke-width="1.3"/>)"},
         {"tool-text", R"(<path d="M5 5h14M12 5v15M9 20h6" stroke="CUR" stroke-width="2" stroke-linecap="round"/>)"},
         {"tool-area", R"(<rect x="3.5" y="3.5" width="17" height="17" fill="none" stroke="CUR" stroke-width="1.6" stroke-dasharray="3 2"/><path d="M8 16l3-4 2 2.5 2-2 2 3.5z" fill="CUR"/>)"},
+        {"tool-picture", R"(<path d="M14 4.5H4.5v15h15V11" fill="none" stroke="CUR" stroke-width="1.6" stroke-linejoin="round"/><path d="M6.5 17l3.5-5 2.5 3 1.8-1.8L17.5 17z" fill="CUR"/><path d="M19.5 2v7M16 5.5h7" stroke="CUR" stroke-width="1.7"/>)"},
         {"tool-ink", R"(<path d="M3 19c3-1 4-6 7-6s2 5 5 5 4-5 6-7" fill="none" stroke="CUR" stroke-width="2" stroke-linecap="round"/>)"},
         {"tool-eraser", R"(<path d="M14 3l7 7-10 10H6l-3-3z" fill="none" stroke="CUR" stroke-width="1.6" stroke-linejoin="round"/><path d="M9 8l7 7" stroke="CUR" stroke-width="1.6"/><path d="M11 20h10" stroke="CUR" stroke-width="1.6"/>)"},
         {"thumbnails", R"(<rect x="4" y="3" width="7" height="8" fill="none" stroke="CUR" stroke-width="1.5"/><rect x="13" y="3" width="7" height="8" fill="none" stroke="CUR" stroke-width="1.5"/><rect x="4" y="13" width="7" height="8" fill="none" stroke="CUR" stroke-width="1.5"/><rect x="13" y="13" width="7" height="8" fill="none" stroke="CUR" stroke-width="1.5"/>)"},

@@ -11,8 +11,8 @@
 <line x1="28" y1="134.5" x2="608" y2="134.5" stroke="#d1d9e0" stroke-width="0.6"/>
 <rect x="28.0" y="138" width="49.0" height="21" rx="4" fill="#f6f8fa" stroke="#c4ccd4"/>
 <rect x="28.0" y="157" width="49.0" height="2" rx="1" fill="#c4ccd4"/>
-<text x="52.5" y="153" text-anchor="middle" font-family="ui-monospace, 'SF Mono', 'Cascadia Mono', 'DejaVu Sans Mono', Menlo, Consolas, monospace" font-size="12.5" fill="#1f2328">5 … 8</text>
-<text x="308.0" y="153" font-size="13.5" fill="#1f2328">Text, area, draw, eraser</text>
+<text x="52.5" y="153" text-anchor="middle" font-family="ui-monospace, 'SF Mono', 'Cascadia Mono', 'DejaVu Sans Mono', Menlo, Consolas, monospace" font-size="12.5" fill="#1f2328">5 … 9</text>
+<text x="308.0" y="153" font-size="13.5" fill="#1f2328">Text, area, draw, eraser, picture</text>
 <line x1="28" y1="164.5" x2="608" y2="164.5" stroke="#d1d9e0" stroke-width="0.6"/>
 <rect x="28.0" y="168" width="22.0" height="21" rx="4" fill="#f6f8fa" stroke="#c4ccd4"/>
 <rect x="28.0" y="187" width="22.0" height="2" rx="1" fill="#c4ccd4"/>

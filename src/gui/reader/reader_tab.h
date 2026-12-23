@@ -9,6 +9,8 @@
 
 #include "core/json.h"
 #include "core/links.h"
+#include <set>
+
 #include "gui/reader/pdf_view.h"
 
 class QActionGroup;
@@ -86,6 +88,9 @@ private:
     void reloadNotes();
     void importEmbeddedAnnotations();
     void createAnnotation(const Json& data);
+    void createPicture(const Json& data, const PictureFile& picture);
+    QImage pictureOf(const Json& annotation);  // asked of the sync target when it is not here
+    std::set<std::string> picturesAsked_;
     void saveAnnotation(const Json& data);
     void deleteAnnotation(const QString& key);
     void addToNote(const QString& html);

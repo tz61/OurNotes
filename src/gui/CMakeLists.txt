@@ -43,6 +43,7 @@ set(OURNOTES_GUI_SOURCES
     reader/annotation_sidebar.cpp
     reader/comment_bubble.cpp
     reader/pdf_view.cpp
+    reader/picture_source.cpp
     reader/reader_tab.cpp
     reader/render_worker.cpp
     reader/translation_popup.cpp

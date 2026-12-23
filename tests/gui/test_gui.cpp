@@ -8805,8 +8805,11 @@ TEST_CASE("reader: keys 1 to 8 pick the tools, but not while typing")
     CHECK(view->tool() == ReaderTool::Eraser);
     QTest::keyClick(view, Qt::Key_1);
     CHECK(view->tool() == ReaderTool::Select);
-    QTest::keyClick(view, Qt::Key_9);  // not a tool
-    CHECK(view->tool() == ReaderTool::Select);
+    QTest::keyClick(view, Qt::Key_9);
+    CHECK(view->tool() == ReaderTool::Picture);
+    QTest::keyClick(view, Qt::Key_0);  // not a tool
+    CHECK(view->tool() == ReaderTool::Picture);
+    QTest::keyClick(view, Qt::Key_1);
 
     // typed into the note next to the PDF, or into a comment: digits
     auto* note = tab.findChild<NoteTextEdit*>();
@@ -12182,4 +12185,231 @@ TEST_CASE("pdf view: a text box shows its formulas, and grows for a tall one whe
     REQUIRE(!saved.is_null());
     auto r = saved["annotationPosition"]["rects"][0];
     CHECK(r[3].get<double>() - r[1].get<double>() > 41);
+}
+
+TEST_CASE("pictures for a page: from a file, the clipboard's image, file or path")
+{
+    app();
+    TempDir tmp;
+    QImage image(60, 30, QImage::Format_RGB32);
+    image.fill(Qt::red);
+    auto path = [&](const char* name) { return qpath(tmp.path / name); };
+    REQUIRE(image.save(path("a.png")));
+    REQUIRE(image.save(path("b.jpg")));
+    REQUIRE(image.save(path("c.bmp")));
+    std::ofstream(tmp.path / "d.png") << "no picture";
+
+    auto png = pictureFromFile(path("a.png"));
+    CHECK(png.bytes.toStdString() == readFile(tmp.path / "a.png"));  // as it is
+    CHECK(png.filename == "a.png");
+    CHECK(png.size == QSize(60, 30));
+    CHECK(pictureFromFile(path("b.jpg")).bytes.toStdString() == readFile(tmp.path / "b.jpg"));
+    auto bmp = pictureFromFile(path("c.bmp"));
+    CHECK(bmp.filename == "c.png");
+    CHECK(QImage::fromData(bmp.bytes, "PNG").size() == QSize(60, 30));
+    QString error;
+    CHECK(pictureFromFile(path("d.png"), &error).isNull());
+    CHECK(!error.isEmpty());
+    CHECK(pictureFromFile(path("none.png")).isNull());
+
+    CHECK(pictureFromMime(nullptr).isNull());
+    QMimeData shot;
+    shot.setImageData(image);
+    CHECK(pictureFromMime(&shot).size == QSize(60, 30));
+    CHECK(pictureFromMime(&shot).filename == "picture.png");
+    QMimeData copied;  // a file, with a file manager's icon of it beside it
+    copied.setUrls({QUrl::fromLocalFile(path("b.jpg"))});
+    copied.setImageData(QImage(16, 16, QImage::Format_RGB32));
+    CHECK(pictureFromMime(&copied).filename == "b.jpg");
+    for (auto& text : {path("a.png"), "\"" + path("a.png") + "\"\n", QUrl::fromLocalFile(path("a.png")).toString()}) {
+        CAPTURE(text.toStdString());
+        QMimeData named;
+        named.setText(text);
+        CHECK(pictureFromMime(&named).filename == "a.png");
+    }
+    for (auto& text : {QString("words"), QString("a.png"), path("none.png"), path("d.png"), QString()}) {
+        CAPTURE(text.toStdString());
+        QMimeData named;
+        named.setText(text);
+        CHECK(pictureFromMime(&named).isNull());
+    }
+}
+
+TEST_CASE("reader: a picture put on the page from the clipboard, moved, resized, undone and redone")
+{
+    app();
+    Env env;
+    TempDir tmp;
+    auto file = tmp.path / "paper.pdf";
+    writeSamplePdf(file);
+    auto key = jstr(env.library.importAttachment(env.lib, file), "key");  // (on its own in the library)
+    ReaderTab tab(env.lib, qs(key));
+    tab.resize(1200, 1000);
+    tab.show();
+    QTest::qWait(100);
+    auto* view = tab.view();
+    view->fitPage();
+    QImage image(400, 200, QImage::Format_RGB32);
+    image.fill(QColor(0, 200, 0));
+    QApplication::clipboard()->setImage(image);
+    auto annotations = [&] { return env.library.annotations(env.lib, key); };
+    auto place = [&](const Json& a) {
+        auto r = a["annotationPosition"]["rects"][0];
+        auto box = view->document()->pdfToPage(
+            0, pdf::Rect{r[0].get<float>(), r[1].get<float>(), r[2].get<float>(), r[3].get<float>()});
+        return QRectF(QPointF(box.x0, box.y0), QPointF(box.x1, box.y1)).normalized();
+    };
+    auto greenAt = [&](QPointF pt) {
+        auto c = view->viewport()->grab().toImage();
+        auto at = view->pageToViewport(0, pt) * c.devicePixelRatio();
+        return c.pixelColor(at.toPoint()) == QColor(0, 200, 0);
+    };
+
+    // with another tool, Ctrl+V does nothing
+    view->setFocus();
+    QTest::keyClick(view, Qt::Key_V, Qt::ControlModifier);
+    CHECK(annotations().empty());
+
+    // a click: the menu, the clipboard's picture first
+    QTest::keyClick(view, Qt::Key_9);
+    REQUIRE(view->tool() == ReaderTool::Picture);
+    QTest::mouseClick(view->viewport(), Qt::LeftButton, {}, view->pageToViewport(0, {100, 200}).toPoint());
+    auto* menu = view->findChild<QMenu*>("pictureMenu");
+    REQUIRE(menu);
+    auto* paste = menu->findChild<QAction*>("pastePicture");
+    REQUIRE(paste);
+    CHECK(paste->isEnabled());
+    CHECK(paste->text().contains("400"));
+    CHECK(menu->findChild<QAction*>("pictureFromFile"));
+    paste->trigger();
+    menu->close();
+    QTest::qWait(50);
+    REQUIRE(annotations().size() == 1);
+    auto a = annotations()[0];
+    auto annKey = jstr(a, "key");
+    auto pictureKey = jstr(a, "annotationPicture");
+    CHECK(jstr(a, "annotationType") == "image");
+    CHECK(place(a).left() == doctest::Approx(100).epsilon(0.02));
+    CHECK(place(a).top() == doctest::Approx(200).epsilon(0.02));
+    CHECK(place(a).width() == doctest::Approx(300).epsilon(0.01));  // 400 pixels at 96 an inch
+    CHECK(place(a).height() == doctest::Approx(150).epsilon(0.01));
+    CHECK(view->tool() == ReaderTool::Select);  // to be moved at once
+    CHECK(view->selectedAnnotation() == qs(annKey));
+    CHECK(greenAt({250, 275}));
+    CHECK(!greenAt({250, 400}));
+    auto stored = env.library.annotationPicture(env.lib, a);
+    REQUIRE(stored);
+    CHECK(QImage(qpath(env.library.attachmentFile(env.lib, *stored))).size() == QSize(400, 200));
+    if (auto dir = qEnvironmentVariable("OURNOTES_TEST_SNAPSHOT_DIR"); !dir.isEmpty())
+        tab.grab().save(dir + "/picture.png");
+
+    // moved, and resized: its proportions stay
+    drag(view->viewport(), view->pageToViewport(0, {250, 275}), view->pageToViewport(0, {270, 375}));
+    auto moved = place(annotations()[0]);
+    CHECK(moved.top() == doctest::Approx(300).epsilon(0.02));
+    CHECK(moved.width() == doctest::Approx(300).epsilon(0.01));
+    drag(view->viewport(), view->pageToViewport(0, moved.bottomRight()),
+         view->pageToViewport(0, moved.bottomRight() - QPointF(150, 20)));
+    auto smaller = place(annotations()[0]);
+    CHECK(smaller.width() < moved.width() - 10);
+    CHECK(smaller.width() / smaller.height() == doctest::Approx(2).epsilon(0.01));
+    CHECK(smaller.top() == doctest::Approx(moved.top()).epsilon(0.01));
+    drag(view->viewport(), view->pageToViewport(0, {smaller.left(), smaller.center().y()}),
+         view->pageToViewport(0, {smaller.left() + 60, smaller.center().y()}));
+    auto edged = place(annotations()[0]);
+    CHECK(edged.right() == doctest::Approx(smaller.right()).epsilon(0.01));
+    CHECK(edged.width() == doctest::Approx(smaller.width() - 60).epsilon(0.03));
+    CHECK(edged.width() / edged.height() == doctest::Approx(2).epsilon(0.01));
+
+    // Ctrl+C copies it
+    QApplication::clipboard()->clear();
+    view->copySelection();
+    CHECK(QApplication::clipboard()->image().size() == QSize(400, 200));
+
+    // deleted, its file goes; undone, it is back; undone to the start and redone too
+    auto pictureFile = env.library.attachmentFile(env.lib, *stored);
+    QTest::keyClick(view, Qt::Key_Delete);
+    CHECK(annotations().empty());
+    CHECK(!env.library.item(env.lib, pictureKey));
+    CHECK(!fs::exists(pictureFile));
+    auto* undo = tab.findChild<QUndoStack*>();
+    REQUIRE(undo);
+    undo->undo();
+    REQUIRE(annotations().size() == 1);
+    CHECK(jstr(annotations()[0], "annotationPicture") == pictureKey);
+    CHECK(fs::exists(pictureFile));
+    CHECK(greenAt(edged.center()));
+    while (undo->canUndo())
+        undo->undo();
+    CHECK(annotations().empty());
+    CHECK(!fs::exists(pictureFile));
+    undo->redo();
+    REQUIRE(annotations().size() == 1);
+    CHECK(fs::exists(pictureFile));
+
+    // the library lists the PDF, not the picture
+    ItemsModel model;
+    Scope scope;
+    scope.libraryId = env.lib;
+    model.setScope(scope);
+    CHECK(model.rowCount({}) == 1);
+    CHECK(model.rowCount(model.index(0, 0, {})) == 0);
+
+    // the file not on this computer: said so, and shown once it is there
+    auto bytes = readFile(pictureFile);
+    fs::remove(pictureFile);
+    env.library.notifyRefresh();
+    QTest::qWait(100);
+    // (a picture shown stays until it is let go; a tab opened now has none)
+    ReaderTab second(env.lib, qs(key));
+    second.resize(1200, 1000);
+    second.show();
+    QTest::qWait(100);
+    second.view()->fitPage();
+    auto centre = place(annotations()[0]).center();
+    auto greenIn = [&](ReaderTab& t) {
+        auto c = t.view()->viewport()->grab().toImage();
+        return c.pixelColor((t.view()->pageToViewport(0, centre + QPointF(40, 30)) * c.devicePixelRatio()).toPoint()) ==
+               QColor(0, 200, 0);
+    };
+    CHECK(!greenIn(second));
+    writeFileAtomic(pictureFile, bytes);
+    env.library.notifyRefresh();
+    CHECK(QTest::qWaitFor([&] { return greenIn(second); }, 3000));
+}
+
+TEST_CASE("reader: Ctrl+V with the picture tool pastes on the page, whole; with nothing to paste, nothing")
+{
+    app();
+    TempDir tmp;
+    writeSamplePdf(tmp.path / "paper.pdf");
+    PdfView view;
+    view.resize(900, 1100);
+    view.open(tmp.path / "paper.pdf");
+    view.show();
+    view.fitPage();
+    QApplication::processEvents();
+    std::vector<Json> made;
+    QObject::connect(&view, &PdfView::pictureCreated, [&](const Json& d, const PictureFile&) { made.push_back(d); });
+    view.setTool(ReaderTool::Picture);
+    QApplication::clipboard()->setText("words");
+    QTest::keyClick(&view, Qt::Key_V, Qt::ControlModifier);
+    CHECK(made.empty());
+    // a large screenshot, at the page's corner: half the page at most, and none of it off the page
+    QImage image(3000, 1000, QImage::Format_RGB32);
+    image.fill(Qt::blue);
+    QApplication::clipboard()->setImage(image);
+    QTest::mouseMove(view.viewport(), view.pageToViewport(0, {600, 780}).toPoint());
+    QTest::keyClick(&view, Qt::Key_V, Qt::ControlModifier);
+    REQUIRE(made.size() == 1);
+    auto r = made[0]["annotationPosition"]["rects"][0];
+    CHECK(r[2].get<double>() - r[0].get<double>() == doctest::Approx(306).epsilon(0.01));
+    CHECK(r[3].get<double>() - r[1].get<double>() == doctest::Approx(102).epsilon(0.01));
+    CHECK(r[2].get<double>() <= 612.01);
+    CHECK(r[1].get<double>() >= -0.01);
+    // not in a library that cannot be changed
+    view.setEditable(false);
+    view.setTool(ReaderTool::Picture);
+    QTest::keyClick(&view, Qt::Key_V, Qt::ControlModifier);
+    CHECK(made.size() == 1);
 }

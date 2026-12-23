@@ -726,6 +726,14 @@ void Library::eraseItems(int64_t lib, const std::vector<std::string>& keys)
         all.push_back(k);
         collectDescendants(lib, k, all);
     }
+    for (size_t i = 0, n = all.size(); i < n; ++i) {  // annotations' pictures
+        auto st = db_.query("SELECT data FROM items WHERE library_id=? AND key=? AND item_type='annotation'"
+                            " AND instr(data, '\"annotationPicture\"') > 0",
+                            lib, all[i]);
+        if (st.step())
+            if (auto picture = annotationPicture(lib, Json::parse(st.str(0))))
+                all.push_back(jstr(*picture, "key"));
+    }
     std::sort(all.begin(), all.end());
     all.erase(std::unique(all.begin(), all.end()), all.end());
     std::vector<std::string> storedFiles;
@@ -1097,6 +1105,49 @@ Json Library::importNoteImage(int64_t lib, const fs::path& src, const std::strin
                                 {"mtime", fileMtimeMs(dir / u8path(filename))}});
 }
 
+Json Library::storeAnnotationPicture(int64_t lib, const std::string& attachmentKey, const std::string& bytes,
+                                     const std::string& filename, const std::string& key)
+{
+    auto name = safeFilename(filename, "picture.png");
+    auto contentType = guessContentType(u8path(name));
+    if (contentType != "image/png" && contentType != "image/jpeg")
+        throw Error("a picture on a page is a PNG or a JPEG, not " + name);
+    auto k = key.empty() ? newKey() : key;
+    auto file = storageDir() / k / u8path(name);
+    fs::create_directories(file.parent_path());
+    writeFileAtomic(file, bytes);
+    return createItem(lib, Json{{"key", k},
+                                {"itemType", "attachment"},
+                                {"linkMode", "embedded_image"},
+                                {"parentItem", attachmentKey},
+                                {"contentType", contentType},
+                                {"filename", name},
+                                {"md5", md5File(file)},
+                                {"mtime", fileMtimeMs(file)}});
+}
+
+std::optional<Json> Library::annotationPicture(int64_t lib, const Json& annotation)
+{
+    auto key = jstr(annotation, "annotationPicture");
+    if (key.empty() || jstr(annotation, "itemType") != "annotation")
+        return std::nullopt;
+    auto picture = item(lib, key);
+    // (nothing else, whatever a synced annotation names: it is erased with it)
+    if (!picture || jstr(*picture, "linkMode") != "embedded_image" ||
+        jstr(*picture, "parentItem") != jstr(annotation, "parentItem"))
+        return std::nullopt;
+    return picture;
+}
+
+std::vector<Json> Library::annotationsToDraw(int64_t lib, const std::string& attachmentKey)
+{
+    auto out = annotations(lib, attachmentKey);
+    for (auto& a : out)
+        if (auto picture = annotationPicture(lib, a); picture && attachmentFileExists(lib, *picture))
+            a["annotationPictureFile"] = pathString(attachmentFile(lib, *picture));
+    return out;
+}
+
 std::vector<std::string> Library::copyItems(int64_t fromLib, const std::vector<std::string>& keys, int64_t toLib,
                                             const std::string& collectionKey)
 {
@@ -1147,6 +1198,8 @@ std::vector<std::string> Library::copyItems(int64_t fromLib, const std::vector<s
         d.erase("deleted");
         d["collections"] = !d.contains("parentItem") && !collectionKey.empty() ? Json::array({collectionKey})
                                                                                : Json::array();
+        if (auto picture = newKeys.find(jstr(d, "annotationPicture")); picture != newKeys.end())
+            d["annotationPicture"] = picture->second;
         if (d.contains("note") && d["note"].is_string()) {
             // each image's key looked up (not every key copied looked for in every note)
             static const std::string attr = "data-attachment-key=\"";

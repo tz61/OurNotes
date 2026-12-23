@@ -393,3 +393,66 @@ TEST_CASE("text boxes: every Chinese character is drawn, simplified, traditional
     CHECK(inked("これは読む本") > inked("これはむ本") + 20);
     CHECK(inked("讀書筆記") > inked("書筆記") + 20);
 }
+
+TEST_CASE("a picture on a page is drawn and exported whole, in its place, upright on a turned page too")
+{
+    TempDir tmp;
+    // 40 x 20: its top left quarter red, the rest blue
+    auto picture = tmp.path / "picture.ppm";
+    {
+        std::ofstream out(picture, std::ios::binary);
+        out << "P6\n40 20\n255\n";
+        for (int y = 0; y < 20; ++y)
+            for (int x = 0; x < 40; ++x)
+                out.write(x < 20 && y < 10 ? "\xff\0\0" : "\0\0\xff", 3);
+    }
+    for (int turned : {0, 90, 180, 270}) {
+        CAPTURE(turned);
+        auto file = tmp.path / ("page" + std::to_string(turned) + ".pdf");
+        writeSamplePdf(file, turned);
+        auto doc = Document::open(file);
+        // a box 200 x 200, for a picture twice as wide as tall: 200 x 100 in its middle
+        auto r = doc->pageToPdf(0, Rect{300, 300, 500, 500});
+        Json a{{"annotationType", "image"},
+               {"annotationPictureFile", pathString(picture)},
+               {"annotationPosition", {{"pageIndex", 0}, {"rects", Json::array({{r.x0, r.y0, r.x1, r.y1}})}}}};
+        auto check = [&](Document& of, const std::vector<Json>& annotations, const char* name) {
+            CAPTURE(name);
+            auto png = tmp.path / (std::string(name) + std::to_string(turned) + ".png");
+            of.renderPng(0, 1, {}, annotations, true, png);
+            auto shown = Document::open(png);
+            auto size = shown->pageSize(0);
+            auto page = of.pageSize(0);
+            auto image = shown->render(0, page.width / size.width);
+            auto at = [&](int x, int y) {
+                auto* p = image.pixels.data() + y * image.stride + x * 3;
+                return std::string(p[0] > 200 && p[1] < 60 && p[2] < 60   ? "red"
+                                   : p[2] > 200 && p[0] < 60 && p[1] < 60 ? "blue"
+                                   : p[0] > 200 && p[1] > 200             ? "white"
+                                                                          : "other");
+            };
+            CHECK(at(350, 375) == "red");
+            CHECK(at(450, 375) == "blue");
+            CHECK(at(350, 425) == "blue");
+            CHECK(at(450, 425) == "blue");
+            CHECK(at(310, 340) == "white");
+            CHECK(at(490, 460) == "white");
+        };
+        check(*doc, {a}, "drawn");
+        auto out = tmp.path / ("out" + std::to_string(turned) + ".pdf");
+        doc->exportWithAnnotations(out, {a});
+        auto exported = Document::open(out);
+        check(*exported, {}, "exported");
+    }
+    // a picture that is not there: its place, as an area
+    auto file = tmp.path / "page0.pdf";
+    auto doc = Document::open(file);
+    auto out = tmp.path / "missing.pdf";
+    doc->exportWithAnnotations(out, {Json{{"annotationType", "image"},
+                                          {"annotationPictureFile", pathString(tmp.path / "none.png")},
+                                          {"annotationPosition",
+                                           {{"pageIndex", 0}, {"rects", Json::array({{300, 300, 400, 400}})}}}}});
+    auto anns = Document::open(out)->embeddedAnnotations();
+    REQUIRE(anns.size() == 1);
+    CHECK(anns[0]["annotationType"] == "image");
+}

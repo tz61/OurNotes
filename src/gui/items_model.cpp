@@ -190,6 +190,8 @@ void ItemsModel::reload()
         if (parentIt == byKey_.end() || parentIt->second->parent)
             continue;
         Node* parent = parentIt->second;
+        if (r.linkMode == "embedded_image" && parent->row.itemType == "attachment")
+            continue;  // a picture on a page of the PDF
         if (r.trashed && !trashView)
             continue;
         if (trashView && r.trashed && !parent->row.trashed)

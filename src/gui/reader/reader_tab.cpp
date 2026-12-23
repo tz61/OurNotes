@@ -13,6 +13,7 @@
 #include <QEvent>
 #include <QFileDialog>
 #include <QHBoxLayout>
+#include <QImageReader>
 #include <QIntValidator>
 #include <QLabel>
 #include <QLineEdit>
@@ -44,6 +45,8 @@
 #include "gui/search_field.h"
 #include "gui/side_pane.h"
 #include "gui/reader/annotation_sidebar.h"
+#include "gui/reader/picture_source.h"
+#include "gui/sync_controller.h"
 #include "gui/theme.h"
 
 namespace on::gui {
@@ -84,6 +87,8 @@ ReaderTab::ReaderTab(int64_t libraryId, const QString& attachmentKey, QWidget* p
     splitter_->setCollapsible(1, false);
 
     connect(view_, &PdfView::annotationCreated, this, &ReaderTab::createAnnotation);
+    connect(view_, &PdfView::pictureCreated, this, &ReaderTab::createPicture);
+    view_->pictureProvider = [this](const Json& a) { return pictureOf(a); };
     connect(view_, &PdfView::annotationsCreated, this, [this](const std::vector<Json>& made) {
         undo_->beginMacro(tr("Add Annotation"));  // (one step to undo, as one selection)
         for (auto& data : made)
@@ -451,10 +456,11 @@ void ReaderTab::buildToolbar()
                             {ReaderTool::Text, "tool-text", "Add text"},
                             {ReaderTool::Area, "tool-area", "Select area"},
                             {ReaderTool::Ink, "tool-ink", "Draw"},
-                            {ReaderTool::Eraser, "tool-eraser", "Eraser"}};
+                            {ReaderTool::Eraser, "tool-eraser", "Eraser"},
+                            {ReaderTool::Picture, "tool-picture", "Add picture, from the clipboard or a file"}};
     int number = 0;
     for (auto& d : defs) {
-        // 1 … 8 pick them while the page has the keyboard (see PdfView::keyPressEvent)
+        // 1 … 9 pick them while the page has the keyboard (see PdfView::keyPressEvent)
         auto* a = tb->addAction(icon(d.icon), tr("%1 (%2)").arg(tr(d.tip)).arg(++number));
         a->setCheckable(true);
         a->setData((int)d.tool);
@@ -893,6 +899,13 @@ public:
         time_.start();
     }
 
+    // the file of a new annotation's picture, stored with it
+    void setPicture(const QByteArray& bytes, const std::string& name)
+    {
+        picture_ = bytes;
+        pictureName_ = name;
+    }
+
     void redo() override { apply(after_); }
     void undo() override { apply(before_); }
     int id() const override { return 1; }
@@ -925,6 +938,11 @@ private:
     {
         auto& lib = AppContext::get().library();
         bool exists = lib.item(tab_->libraryId_, key_).has_value();
+        Library::BatchGuard batch(lib);
+        if (!state && exists)
+            keepPicture(lib);
+        else if (state && !exists)
+            restorePicture(lib, *state);
         if (state && exists)
             lib.saveItem(tab_->libraryId_, *state);
         else if (state)
@@ -934,7 +952,31 @@ private:
         tab_->reloadAnnotations();
     }
 
+    // The picture on the page goes with its annotation; its file is kept here meanwhile.
+    void keepPicture(Library& lib)
+    {
+        auto a = lib.item(tab_->libraryId_, key_);
+        auto picture = a ? lib.annotationPicture(tab_->libraryId_, *a) : std::nullopt;
+        if (!picture)
+            return;
+        QFile file(qpath(lib.attachmentFile(tab_->libraryId_, *picture)));
+        if (file.open(QIODevice::ReadOnly)) {
+            picture_ = file.readAll();
+            pictureName_ = jstr(*picture, "filename");
+        }
+    }
+
+    void restorePicture(Library& lib, const Json& state)
+    {
+        auto key = jstr(state, "annotationPicture");
+        if (!picture_.isEmpty() && isValidKey(key) && !lib.item(tab_->libraryId_, key))
+            lib.storeAnnotationPicture(tab_->libraryId_, jstr(state, "parentItem"), picture_.toStdString(),
+                                       pictureName_, key);
+    }
+
     ReaderTab* tab_;
+    QByteArray picture_;
+    std::string pictureName_;
     std::optional<Json> before_, after_;
     std::string key_;
     QElapsedTimer time_;
@@ -968,6 +1010,43 @@ void ReaderTab::createAnnotation(const Json& data)
     if (!isValidKey(jstr(d, "key")))
         d["key"] = newKey();
     pushAnnotationEdit(std::nullopt, d, tr("Add Annotation"));
+}
+
+void ReaderTab::createPicture(const Json& data, const PictureFile& picture)
+{
+    Json d = data;
+    d["parentItem"] = ss(key_);
+    d["annotationPicture"] = newKey();
+    auto* edit = new AnnotationEdit(this, std::nullopt, d, tr("Add Picture"));
+    edit->setPicture(picture.bytes, ss(picture.filename));
+    try {
+        undo_->push(edit);
+    } catch (const std::exception& e) {  // (a full disk: not done, and not the stack's)
+        delete edit;
+        QMessageBox::warning(this, tr("Add Picture"), asPlainText(qs(e.what())));
+    }
+}
+
+QImage ReaderTab::pictureOf(const Json& annotation)
+{
+    auto& lib = AppContext::get().library();
+    auto picture = lib.annotationPicture(libraryId_, annotation);
+    if (!picture)
+        return {};
+    if (lib.attachmentFileExists(libraryId_, *picture)) {
+        QImageReader reader(qpath(lib.attachmentFile(libraryId_, *picture)));
+        reader.setDecideFormatFromContent(true);
+        reader.setAutoTransform(true);
+        return reader.read();
+    }
+    // files downloaded when opened: this one is, now; shown when it is there
+    auto key = jstr(*picture, "key");
+    auto& config = AppContext::get().config();
+    if (config.activeTarget() && config.get("/sync/files", "on_sync").get<std::string>() == "on_demand" &&
+        picturesAsked_.insert(key).second)
+        SyncController::downloadFiles(libraryId_, {key}, this,
+                                      [this](const std::map<std::string, std::string>&) { reloadTimer_.start(); });
+    return {};
 }
 
 void ReaderTab::saveAnnotation(const Json& data)
@@ -1084,7 +1163,7 @@ void ReaderTab::exportPdf()
     if (file.isEmpty())
         return;
     try {
-        view_->document()->exportWithAnnotations(fspath(file), lib.annotations(libraryId_, ss(key_)));
+        view_->document()->exportWithAnnotations(fspath(file), lib.annotationsToDraw(libraryId_, ss(key_)));
     } catch (const std::exception& e) {
         QMessageBox::warning(this, tr("Export PDF"), qs(e.what()));
     }

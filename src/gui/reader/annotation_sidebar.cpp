@@ -133,6 +133,7 @@ AnnotationCard::AnnotationCard(const Json& data, bool editable, QWidget* parent)
     connect(menu, &QMenu::aboutToShow, this, [this, colors, menu, note] {
         bool can = editable_ && !jbool(data_, "annotationIsExternal");
         colors->setEnabled(can);
+        colors->menuAction()->setVisible(jstr(data_, "annotationPicture").empty());  // (it has none to show)
         menu->actions().last()->setEnabled(can);
         note->setVisible(!notesAvailable || notesAvailable());
     });
@@ -179,8 +180,9 @@ void AnnotationCard::refresh()
     QColor color(jqs(data_, "annotationColor"));
     bool external = jbool(data_, "annotationIsExternal");
     QString page = jqs(data_, "annotationPageLabel");
+    bool picture = type == "image" && !jstr(data_, "annotationPicture").empty();
     header_->setText(QString("<span style=\"color:%1\">■</span> %2 &nbsp;<small>%3</small>%4")
-                         .arg(color.name(), typeName(type).toHtmlEscaped(),
+                         .arg(color.name(), (picture ? tr("Picture") : typeName(type)).toHtmlEscaped(),
                               page.isEmpty() ? QString() : tr("Page %1").arg(page.toHtmlEscaped()),
                               external ? " <small>(" + tr("in file") + ")</small>" : QString()));
     auto text = jqs(data_, "annotationText");

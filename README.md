@@ -33,12 +33,17 @@ It is written in C++17 with Qt 6 and MuPDF, and targets Linux, macOS and Windows
   it was followed from and Ctrl+Right forward again, as in a browser. Text selected across
   two pages is highlighted or underlined on both as one annotation, as Zotero keeps it
   (across more pages: one for each two).
-  Annotation tools: highlight, underline, sticky note, text box, area (image), ink and
-  eraser, eight colours, comments, move/resize. A click on an annotation selects it (Delete
+  Annotation tools: highlight, underline, sticky note, text box, area (image), ink,
+  eraser and picture, eight colours, comments, move/resize. A click on an annotation selects it (Delete
   deletes it); a comment shows over the page while the mouse rests on its annotation and is
   edited right there after a click on the annotation selected (or on its badge), with `$…$`
   formulas as in notes. A text box shows its `$…$` and `$$…$$` as formulas too (their source
-  while it is edited, and in exported PDFs). Annotations are stored like Zotero's
+  while it is edited, and in exported PDFs). The picture tool (9) puts a picture on the page: with it, a
+  click offers the one on the clipboard (from Snipaste or any other screenshot tool, a
+  browser, an image file copied, or its path) and one from a file, and Ctrl+V pastes at the
+  mouse; it is then moved, and resized in its proportions, like an area. Pictures are synced
+  as attachments under the PDF and are in exported PDFs; OurNotes before 0.3.0 shows a frame
+  in their place. Annotations are stored like Zotero's
   (PDF user-space coordinates) and imported Zotero annotations line up exactly.
   Annotations already inside a PDF are shown read-only; *File → Export PDF with
   Annotations* writes yours into a copy of the file. Each document reopens where it was
@@ -47,7 +52,7 @@ It is written in C++17 with Qt 6 and MuPDF, and targets Linux, macOS and Windows
   restart; restored tabs load when first shown. Beside the PDF the paper's Info (authors,
   year and the other fields, tags, related items) and its notes, the top note open;
   Info or Notes, whichever was chosen last, there and in the library alike. Shift+wheel
-  scrolls sideways. On the page, keys 1–8 pick the tools (Highlight and Underline have the
+  scrolls sideways. On the page, keys 1–9 pick the tools (Highlight and Underline have the
   text cursor and mark as the mouse goes, in the colour chosen; a double click marks a
   word), Q, W and E your three colours (yellow, red and green to begin with; the
   gear beside the colour button changes them, for every PDF), F fits the width (twice: the
@@ -237,7 +242,7 @@ weeks under the run's *Artifacts*.
 
 ![OurNotes key bindings](docs/images/keybindings.svg)
 
-The reader's keys (1–8, Q, W, E, F, H and the others) and = work while the page has the keyboard; typed into a comment,
+The reader's keys (1–9, Q, W, E, F, H and the others) and = work while the page has the keyboard; typed into a comment,
 a note or a field they are just text. `scripts/keybindings-figure.py` draws the figure.
 
 ## Getting started

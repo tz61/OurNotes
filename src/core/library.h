@@ -220,6 +220,17 @@ public:
     // "embedded_image" attachment under the note (noteKey), which the note's HTML shows
     // with <img data-attachment-key="KEY">.
     Json importNoteImage(int64_t lib, const fs::path& src, const std::string& noteKey);
+    // A picture put on a PDF's page: an "image" annotation whose annotationPicture is the key
+    // of this "embedded_image" attachment, under the PDF as the annotation is (under the
+    // annotation, versions before 0.3.0 would list it among the library's items). `bytes` are
+    // a PNG's or JPEG's; key: empty for a new one. eraseItems erases it with its annotation.
+    Json storeAnnotationPicture(int64_t lib, const std::string& attachmentKey, const std::string& bytes,
+                                const std::string& filename, const std::string& key = {});
+    // An annotation's picture, the attachment; none when it has none (or names something else).
+    std::optional<Json> annotationPicture(int64_t lib, const Json& annotation);
+    // annotations(), each with a picture having its file in "annotationPictureFile" (not a
+    // field to save), for pdf::Document to draw.
+    std::vector<Json> annotationsToDraw(int64_t lib, const std::string& attachmentKey);
     fs::path attachmentFile(int64_t lib, const Json& attachment);  // empty when not a file attachment
     bool attachmentFileExists(int64_t lib, const Json& attachment);
     // Recompute md5/mtime of a stored attachment after the file changed on disk.

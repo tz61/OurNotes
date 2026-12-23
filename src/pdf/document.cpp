@@ -1143,7 +1143,27 @@ struct AnnotWrite {
     std::string author;
     float width = 2;
     float fontSize = 12;
+    std::string picture;  // the file of the picture an "image" annotation shows
 };
+
+// A picture on the page, in the rect as the reader shows it: whole, in the middle, upright on
+// a page that is turned too.
+void writePicture(fz_context* ctx, pdf_page* pp, pdf_annot* a, fz_image* image, fz_rect r)
+{
+    float w = r.x1 - r.x0, h = r.y1 - r.y0;
+    if (w > 0 && h > 0 && image->w > 0 && image->h > 0) {
+        float scale = std::min(w / image->w, h / image->h);
+        float dx = (w - image->w * scale) / 2, dy = (h - image->h * scale) / 2;
+        r = fz_make_rect(r.x0 + dx, r.y0 + dy, r.x1 - dx, r.y1 - dy);
+    }
+    pdf_set_annot_rect(ctx, a, r);
+    pdf_set_annot_stamp_image(ctx, a, image);
+    pdf_update_annot(ctx, a);
+    int turned = pdf_to_int(ctx, pdf_dict_get_inheritable(ctx, pp->obj, PDF_NAME(Rotate)));
+    if (turned % 360)
+        if (auto* shown = pdf_dict_getp(ctx, pdf_annot_obj(ctx, a), "AP/N"))
+            pdf_dict_put_matrix(ctx, shown, PDF_NAME(Matrix), fz_rotate((float)turned));
+}
 
 // The language whose font MuPDF should write a text's Chinese characters in. Left to itself it
 // takes the Japanese one for all, and leaves out those Japanese does not have (读, 电, 节).
@@ -1207,7 +1227,13 @@ fz_text_language textLanguage(fz_context* ctx, const std::string& text)
 std::string writeAnnot(fz_context* ctx, pdf_page* pp, const AnnotWrite* w)
 {
     pdf_annot* a = nullptr;
+    fz_image* image = nullptr;
     std::string error;
+    if (!w->picture.empty() && !w->rects.empty()) {
+        fz_var(image);
+        fz_try(ctx) { image = fz_new_image_from_file(ctx, w->picture.c_str()); }
+        fz_catch(ctx) { image = nullptr; }  // (not readable: its place, as an area)
+    }
     auto language = w->type == "text" ? textLanguage(ctx, w->comment) : FZ_LANG_UNSET;
     fz_var(a);
     fz_try(ctx)
@@ -1223,6 +1249,8 @@ std::string writeAnnot(fz_context* ctx, pdf_page* pp, const AnnotWrite* w)
             pdf_set_annot_default_appearance(ctx, a, "Helv", w->fontSize, 3, w->rgb);
             if (language != FZ_LANG_UNSET)
                 pdf_set_annot_language(ctx, a, language);
+        } else if (image) {
+            a = pdf_create_annot(ctx, pp, PDF_ANNOT_STAMP);
         } else if (w->type == "image") {
             a = pdf_create_annot(ctx, pp, PDF_ANNOT_SQUARE);
             pdf_set_annot_border_width(ctx, a, 2);
@@ -1235,16 +1263,23 @@ std::string writeAnnot(fz_context* ctx, pdf_page* pp, const AnnotWrite* w)
         if (a) {
             if ((w->type == "note" || w->type == "text" || w->type == "image") && !w->rects.empty())
                 pdf_set_annot_rect(ctx, a, w->rects.front());
-            if (w->type != "text")
+            if (w->type != "text" && !image)
                 pdf_set_annot_color(ctx, a, 3, w->rgb);
             if (!w->comment.empty() || w->type == "text")
                 pdf_set_annot_contents(ctx, a, w->comment.c_str());
             if (!w->author.empty())
                 pdf_set_annot_author(ctx, a, w->author.c_str());
-            pdf_update_annot(ctx, a);
+            if (image)
+                writePicture(ctx, pp, a, image, w->rects.front());
+            else
+                pdf_update_annot(ctx, a);
         }
     }
-    fz_always(ctx) { pdf_drop_annot(ctx, a); }
+    fz_always(ctx)
+    {
+        pdf_drop_annot(ctx, a);
+        fz_drop_image(ctx, image);
+    }
     fz_catch(ctx) { error = fz_caught_message(ctx); }
     return error;
 }
@@ -1391,6 +1426,8 @@ void Document::writeAnnotations(const std::vector<Json>& annotations, bool exter
         w.author = jstr(ann, "annotationAuthorName");
         w.width = (float)pos.value("width", 2.0);
         w.fontSize = (float)pos.value("fontSize", 12.0);
+        if (w.type == "image")
+            w.picture = jstr(ann, "annotationPictureFile");
         writeAnnot(ctx, pp, &w);
     }
 }

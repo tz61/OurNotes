@@ -142,7 +142,8 @@ public:
 
     // Annotations stored inside the PDF file, as Zotero-style annotation data.
     std::vector<Json> embeddedAnnotations();
-    // Write a copy of the document with `annotations` (Zotero-style data) embedded.
+    // Write a copy of the document with `annotations` (Zotero-style data) embedded; a picture's
+    // file is in annotationPictureFile (see Library::annotationsToDraw).
     void exportWithAnnotations(const fs::path& out, const std::vector<Json>& annotations);
     // Page `page` (or `clip` of it, in page space) at `scale` into a PNG file, with
     // `annotations` (Zotero-style data) drawn on it as a PDF viewer draws them, beside the

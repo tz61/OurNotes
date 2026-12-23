@@ -374,6 +374,7 @@ Json annotationJson(const Json& a)
     return Json{{"key", jstr(a, "key")},
                 {"attachment", jstr(a, "parentItem")},
                 {"type", jstr(a, "annotationType")},
+                {"picture", !jstr(a, "annotationPicture").empty()},  // one put on the page, not an area of it
                 {"page", jstr(a, "annotationPageLabel")},
                 {"text", jstr(a, "annotationText")},
                 {"comment", jstr(a, "annotationComment")},
@@ -560,7 +561,7 @@ int cmdExportPdf(Library& lib, Args& args)
         throw Error("that is the PDF itself: give another file with -o");
     if (out.empty() && fs::exists(dest, ec) && !args.flag("--force"))  // (one named with -o is replaced)
         throw Error(pathString(dest) + " is there already: add --force to replace it, or give another with -o");
-    doc->exportWithAnnotations(dest, lib.annotations(id, jstr(att, "key")));
+    doc->exportWithAnnotations(dest, lib.annotationsToDraw(id, jstr(att, "key")));
     std::cout << pathString(dest) << "\n";
     return 0;
 }
@@ -605,7 +606,7 @@ int cmdRender(Library& lib, Args& args)
     auto doc = openPdf(lib, id, att);
     float scale = (float)numberOption(args, "--dpi", 150, 30, 600) / 72;
     bool withPage = !args.flag("--no-page");
-    auto drawn = lib.annotations(id, jstr(att, "key"));
+    auto drawn = lib.annotationsToDraw(id, jstr(att, "key"));
     int page = 0;
     pdf::Rect clip;  // empty: the whole page
     if (annotation) {
@@ -622,8 +623,10 @@ int cmdRender(Library& lib, Args& args)
         auto size = doc->pageSize(page);
         clip = {std::max(0.f, bounds.x0 - margin), std::max(0.f, bounds.y0 - margin),
                 std::min(size.width, bounds.x1 + margin), std::min(size.height, bounds.y1 + margin)};
-        if (!withPage)
-            drawn = {*annotation};  // that one alone
+        if (!withPage)  // that one alone
+            drawn.erase(std::remove_if(drawn.begin(), drawn.end(),
+                                       [&](const Json& a) { return jstr(a, "key") != jstr(item, "key"); }),
+                        drawn.end());
     } else {
         page = std::max(0, pageOption(args, *doc));
         if (auto spec = args.option("--rect"); !spec.empty()) {

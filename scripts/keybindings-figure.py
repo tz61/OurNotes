@@ -10,7 +10,7 @@ from xml.sax.saxutils import escape
 SECTIONS = [
     ("PDF reader, on the page", [
         ("1 … 4", "Select, highlight, underline, note"),
-        ("5 … 8", "Text, area, draw, eraser"),
+        ("5 … 9", "Text, area, draw, eraser, picture"),
         ("Q / W / E", "Your three colours (set with the gear)"),
         ("F", "Fit width; F again (within 10 s): fit page"),
         ("H", "Back to the library"),

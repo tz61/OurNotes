@@ -6,12 +6,14 @@
 #include <QImage>
 #include <QPolygonF>
 
+#include <functional>
 #include <map>
 #include <memory>
 #include <set>
 #include <vector>
 
 #include "core/json.h"
+#include "gui/reader/picture_source.h"
 #include "pdf/document.h"
 
 class QLabel;
@@ -26,7 +28,7 @@ class RenderWorker;
 class SelectionPopup;
 class TranslationPopup;
 
-enum class ReaderTool { Select, Highlight, Underline, Note, Text, Area, Ink, Eraser };
+enum class ReaderTool { Select, Highlight, Underline, Note, Text, Area, Ink, Eraser, Picture };
 
 // Text selected on a page: where it is (the union of its lines, points from the page's top left).
 struct PdfQuote {
@@ -86,6 +88,8 @@ public:
     // Whether "Add to Note" is offered (a PDF filed under an item); on by default.
     void setNotesAvailable(bool available);
 
+    // The picture of an annotation that has one (annotationPicture); null: not there (yet).
+    std::function<QImage(const Json&)> pictureProvider;
     void setAnnotations(const std::vector<Json>& annotations);
     void selectAnnotation(const QString& key, bool scrollTo);
     QString selectedAnnotation() const { return selectedAnn_; }
@@ -139,6 +143,8 @@ signals:
     void zoomChanged(double zoom);
     void viewChanged();  // scrolled or zoomed
     void annotationCreated(const on::Json& data);
+    // a picture put on a page: the annotation, without its annotationPicture, and the file
+    void pictureCreated(const on::Json& data, const on::gui::PictureFile& picture);
     void annotationsCreated(const std::vector<on::Json>& data);  // one per page of a selection across pages
     void annotationChanged(const on::Json& data);
     void annotationDeleted(const QString& key);
@@ -192,6 +198,7 @@ private:
         QString comment;
         bool badge = false;  // has a comment to show as a badge (see hasCommentBadge)
         bool external = false;
+        bool picture = false;  // a picture put on the page (an "image" without: an area of it)
     };
 
     struct Cached {
@@ -239,6 +246,18 @@ private:
     Json baseAnnotation(const QString& type, int page, int charOffset, double top) const;
     void createFromSelection(const QString& type, const QString& color);
     void createInk();
+    // Pictures put on a page, from the clipboard or a file: the menu where it was clicked;
+    // the picture with its corner at (or, middle, its middle at) a point of the page.
+    void showPictureMenu(int page, QPointF pt);
+    void pastePicture();
+    void placePicture(const PictureFile& picture, int page, QPointF pt, bool middle);
+    struct ShownPicture {
+        QImage image;
+        QImage scaled;  // to the size it was last drawn at
+    };
+    const ShownPicture& pictureOf(const AnnView& a);
+    void paintPicture(QPainter& p, const AnnView& a, const QRectF& onView, bool changing);
+    std::map<QString, ShownPicture> pictures_;  // by annotation; dropped with the rendered pages
     void eraseAt(int page, QPointF pt);
     void commitMoved(Drag drag);
     // `resized`, when valid, is the annotation's new box (page space).
