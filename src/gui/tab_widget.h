@@ -19,6 +19,11 @@ public:
     void addStripCornerWidget(QWidget* widget);
     // After setTabText or setTabToolTip: the strip shows them (its tabs get their widths).
     void tabTextsChanged();
+    // One row whatever the number of tabs: the first (the library), then a button with the
+    // number of tabs left out, which lists them, then the one shown if it would be among
+    // them, and as many of the last ones as there is room for.
+    void setOneRow(bool on);
+    bool isOneRow() const;
 
 protected:
     void tabInserted(int index) override;

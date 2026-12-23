@@ -141,6 +141,19 @@ public:
     QModelIndex dropTarget() const { return dropTarget_; }
 
 protected:
+    bool event(QEvent* e) override
+    {
+        // = is + here (without Shift), as before the window had an = of its own
+        if (e->type() == QEvent::ShortcutOverride) {
+            auto* k = static_cast<QKeyEvent*>(e);
+            if (k->key() == Qt::Key_Equal && k->modifiers() == Qt::NoModifier) {
+                e->accept();
+                return true;
+            }
+        }
+        return QTreeView::event(e);
+    }
+
     void keyPressEvent(QKeyEvent* e) override
     {
         if ((e->key() == Qt::Key_Delete || e->key() == Qt::Key_Backspace) && onDelete) {

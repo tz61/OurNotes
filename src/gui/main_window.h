@@ -66,6 +66,7 @@ private:
     // window by a pixel at every change of it, leaving a strip at the bottom of the screen.
     void followMinimumSize();
     void buildActions();
+    void toggleTabRows();  // =: the tabs in one row, or in as many as they need
     int findTab(int64_t libraryId, const QString& key) const;  // a reader, loaded or not
     void reopenClosedTab();
     struct ClosedTab {

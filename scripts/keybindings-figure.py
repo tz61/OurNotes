@@ -32,6 +32,7 @@ SECTIONS = [
         ("Ctrl+Tab", "Next tab"),
         ("Ctrl+Shift+Tab", "Previous tab"),
         ("Ctrl+1", "Library tab"),
+        ("=", "Tabs in one row, or all of them"),
         ("F11", "Full screen"),
         ("Ctrl+Shift+S", "Sync now"),
         ("Esc", "In a field: the keys back to the page or list"),

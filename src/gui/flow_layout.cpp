@@ -38,6 +38,14 @@ void FlowLayout::clear()
     }
 }
 
+void FlowLayout::setOneRow(bool on)
+{
+    if (on == oneRow_)
+        return;
+    oneRow_ = on;
+    invalidate();
+}
+
 QSize FlowLayout::minimumSize() const
 {
     // Items are narrowed to the available width, so only their height constrains us;
@@ -88,7 +96,7 @@ int FlowLayout::doLayout(const QRect& rect, bool testOnly) const
         int n = (int)line.size();
         int extra = std::max(0, area.width() - widths - (n - 1) * spacing_);
         // the last row too when it is mostly full; a few items would stretch too far
-        if (justified_ && n > 0 && (!last || extra * 10 <= area.width() * 3)) {
+        if (justified_ && !oneRow_ && n > 0 && (!last || extra * 10 <= area.width() * 3)) {
             // share what is left of the row among its items, in proportion to their
             // widths (a short tab stays short), then place them again
             int given = 0, at = area.x();
@@ -109,9 +117,9 @@ int FlowLayout::doLayout(const QRect& rect, bool testOnly) const
         if (item->isEmpty())  // explicitly hidden widgets take no space
             continue;
         QSize hint = item->sizeHint();
-        hint.setWidth(std::min(hint.width(), std::max(1, area.width())));
+        hint.setWidth(std::min(hint.width(), std::max(1, oneRow_ ? area.right() + 1 - x : area.width())));
         int nextX = x + hint.width() + spacing_;
-        if (nextX - spacing_ > area.right() + 1 && lineHeight > 0) {
+        if (!oneRow_ && nextX - spacing_ > area.right() + 1 && lineHeight > 0) {
             finishLine(false);
             x = area.x();
             y += lineHeight + spacing_;

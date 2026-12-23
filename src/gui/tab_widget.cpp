@@ -3,10 +3,13 @@
 #include <QApplication>
 #include <QFontMetricsF>
 #include <QContextMenuEvent>
+#include <QCoreApplication>
 #include <QHBoxLayout>
 #include <QMenu>
 #include <QMouseEvent>
 #include <QPainter>
+#include <QPointer>
+#include <QSet>
 #include <QTabBar>
 #include <QToolTip>
 
@@ -166,6 +169,89 @@ private:
     bool closeHot_ = false;
 };
 
+// In one row: "⋯ 5", the tabs left out, listed when it is clicked.
+class MoreTabsButton : public QWidget {
+public:
+    MoreTabsButton(QTabWidget* tabs, QWidget* parent) : QWidget(parent), tabs_(tabs)
+    {
+        setObjectName("moreTabs");
+        setAttribute(Qt::WA_Hover);
+        setSizePolicy(QSizePolicy::Preferred, QSizePolicy::Fixed);
+        hide();
+    }
+
+    void setPages(const QList<QWidget*>& pages)
+    {
+        if (pages == pages_)
+            return;
+        pages_ = pages;
+        setToolTip(QCoreApplication::translate("TabWidget", "%n more tab(s): click for the list, = for all in rows",
+                                               nullptr, int(pages.size())));
+        setAccessibleName(toolTip());
+        update();
+    }
+    const QList<QWidget*>& pages() const { return pages_; }
+
+    // (as wide for any number of tabs left out: which are depends on it)
+    QSize sizeHint() const override
+    {
+        auto fm = fontMetrics();
+        int digits = int(QString::number(tabs_->count()).size());
+        return {kPad + kDots + 6 + fm.horizontalAdvance(QString(digits, '8')) + 6 + kArrow + kPad, std::max(fm.height(), 16) + 14};
+    }
+
+protected:
+    void paintEvent(QPaintEvent*) override
+    {
+        QPainter p(this);
+        p.setRenderHint(QPainter::Antialiasing);
+        p.fillRect(rect(), palette().color(underMouse() ? QPalette::Midlight : QPalette::Window));
+        p.setPen(palette().color(QPalette::Mid));
+        p.drawLine(QPointF(width() - 0.5, 4), QPointF(width() - 0.5, height() - 4));
+        auto ink = palette().color(QPalette::WindowText);
+        p.setPen(Qt::NoPen);
+        p.setBrush(ink);
+        double y = height() / 2.0;
+        for (int i = 0; i < 3; ++i)
+            p.drawEllipse(QPointF(kPad + 2 + i * 6, y), 1.6, 1.6);
+        p.setPen(ink);
+        int right = width() - kPad - kArrow - 6;
+        p.drawText(QRect(kPad + kDots + 6, 0, right - kPad - kDots - 6, height()), Qt::AlignCenter,
+                   QString::number(pages_.size()));
+        p.setPen(QPen(ink, 1.4, Qt::SolidLine, Qt::RoundCap, Qt::RoundJoin));
+        double x = width() - kPad - kArrow;
+        p.setBrush(Qt::NoBrush);
+        p.drawPolyline(QPolygonF{{x, y - 1.5}, {x + kArrow / 2.0, y + 2}, {x + kArrow, y - 1.5}});
+    }
+
+    void mousePressEvent(QMouseEvent* e) override
+    {
+        if (e->button() != Qt::LeftButton)
+            return;
+        auto* menu = new QMenu(this);
+        menu->setObjectName("moreTabsMenu");
+        menu->setAttribute(Qt::WA_DeleteOnClose);
+        for (auto* page : pages_) {
+            int i = tabs_->indexOf(page);
+            if (i < 0)
+                continue;
+            auto title = menu->fontMetrics().elidedText(tabs_->tabToolTip(i).isEmpty() ? tabs_->tabText(i) : tabs_->tabToolTip(i),
+                                                        Qt::ElideRight, 480);
+            title.replace('&', "&&").replace('\t', ' ');
+            menu->addAction(tabs_->tabIcon(i), title, tabs_, [tabs = tabs_, page = QPointer<QWidget>(page)] {
+                if (page && tabs->indexOf(page) >= 0)
+                    tabs->setCurrentWidget(page);
+            });
+        }
+        menu->popup(mapToGlobal(QPoint(0, height())));
+    }
+
+private:
+    static constexpr int kPad = 10, kDots = 16, kArrow = 7;
+    QTabWidget* tabs_;
+    QList<QWidget*> pages_;
+};
+
 // The rows of tabs.
 class TabStrip : public QWidget {
 public:
@@ -178,6 +264,8 @@ public:
         area_ = new QWidget(this);
         flow_ = new FlowLayout(area_, 0);
         flow_->setJustified(true);  // rows of tabs reach the edge; only the last is short
+        more_ = new MoreTabsButton(tabs, area_);
+        area_->installEventFilter(this);
         row->addWidget(area_, 1);
         corner_ = new QHBoxLayout;
         row->addLayout(corner_);
@@ -191,6 +279,15 @@ public:
     {
         w->setParent(this);
         corner_->addWidget(w);
+    }
+
+    bool oneRow() const { return oneRow_; }
+    void setOneRow(bool on)
+    {
+        if (on == oneRow_)
+            return;
+        oneRow_ = on;
+        refresh();
     }
 
     // Coalesces the many changes of one operation (insert, then set the tooltip).
@@ -227,7 +324,10 @@ public:
         for (auto* b : ordered) {
             flow_->addWidget(b);
             b->sync();
+            if (b == ordered.first())
+                flow_->addWidget(more_);  // (after the library)
         }
+        flow_->setOneRow(oneRow_);
         buttons_ = ordered;
         updateGeometry();
         // Lay the tabs out now, and the window around the strip (it may need another row),
@@ -236,12 +336,21 @@ public:
         if (auto* outer = parentWidget() ? parentWidget()->layout() : nullptr)
             outer->activate();
         layout()->activate();
+        chooseShown();
         flow_->activate();
-        for (auto* b : ordered)
-            b->show();
     }
 
 protected:
+    // One row at another width: other tabs fit.
+    bool eventFilter(QObject* watched, QEvent* e) override
+    {
+        if (watched == area_ && e->type() == QEvent::Resize && oneRow_) {
+            chooseShown();
+            flow_->setGeometry(area_->rect());
+        }
+        return QWidget::eventFilter(watched, e);
+    }
+
     void paintEvent(QPaintEvent*) override
     {
         QPainter p(this);
@@ -251,7 +360,41 @@ protected:
     }
 
 private:
+    void chooseShown()
+    {
+        QSet<TabButton*> shown(buttons_.begin(), buttons_.end());
+        QList<QWidget*> left;
+        int room = area_->width(), all = 0, n = int(buttons_.size());
+        for (auto* b : buttons_)
+            all += b->sizeHint().width();
+        if (oneRow_ && n > 2 && all > room) {
+            shown = {buttons_[0]};
+            int used = buttons_[0]->sizeHint().width() + more_->sizeHint().width();
+            // the one in front always, else the last; narrower when there is no room
+            int kept = tabs_->currentIndex() > 0 && tabs_->currentIndex() < n ? tabs_->currentIndex() : n - 1;
+            shown.insert(buttons_[kept]);
+            used += buttons_[kept]->sizeHint().width();
+            for (int i = n - 1; i > 0; --i) {
+                if (i == kept)
+                    continue;
+                used += buttons_[i]->sizeHint().width();
+                if (used > room)
+                    break;
+                shown.insert(buttons_[i]);
+            }
+            for (auto* b : buttons_)
+                if (!shown.contains(b))
+                    left << b->page();
+        }
+        more_->setPages(left);
+        more_->setVisible(!left.isEmpty());
+        for (auto* b : buttons_)
+            b->setVisible(shown.contains(b));
+    }
+
     QTabWidget* tabs_;
+    MoreTabsButton* more_;
+    bool oneRow_ = false;
     QWidget* area_;  // the tabs, in wrapping rows
     FlowLayout* flow_;
     QHBoxLayout* corner_;
@@ -277,6 +420,10 @@ QWidget* TabWidget::tabStrip() const { return strip_; }
 void TabWidget::addStripCornerWidget(QWidget* widget) { strip_->addCornerWidget(widget); }
 
 void TabWidget::tabTextsChanged() { strip_->scheduleRefresh(); }
+
+void TabWidget::setOneRow(bool on) { strip_->setOneRow(on); }
+
+bool TabWidget::isOneRow() const { return strip_->oneRow(); }
 
 void TabWidget::tabInserted(int index)
 {

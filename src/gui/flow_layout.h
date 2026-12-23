@@ -17,7 +17,7 @@ public:
     QLayoutItem* takeAt(int index) override;
     Qt::Orientations expandingDirections() const override { return {}; }
     bool hasHeightForWidth() const override { return true; }
-    int heightForWidth(int width) const override { return doLayout(QRect(0, 0, width, 0), true); }
+    int heightForWidth(int width) const override { return oneRow_ ? minimumSize().height() : doLayout(QRect(0, 0, width, 0), true); }
     QSize minimumSize() const override;
     QSize sizeHint() const override;
     void setGeometry(const QRect& rect) override;
@@ -25,12 +25,16 @@ public:
     // Rows that wrap are filled to the edge: their items share the space left over, like
     // justified text (the last row only when it is at least 70 % full). Off by default.
     void setJustified(bool justified) { justified_ = justified; }
+    // Never wraps: one row, at any width; what does not fit is made narrower. (Whoever sets
+    // it hides the items there is no room for.)
+    void setOneRow(bool on);
 
 private:
     int doLayout(const QRect& rect, bool testOnly) const;
     QList<QLayoutItem*> items_;
     int spacing_;
     bool justified_ = false;
+    bool oneRow_ = false;
 };
 
 } // namespace on::gui

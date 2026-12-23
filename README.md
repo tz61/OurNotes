@@ -52,7 +52,10 @@ It is written in C++17 with Qt 6 and MuPDF, and targets Linux, macOS and Windows
   gear beside the colour button changes them, for every PDF), F fits the width (twice: the
   page), H goes back to the library, `[` and `]` show or hide the left and right panels,
   I and N open Info and Notes, and L turns the pages dark or back to the PDF's own
-  colours (in a light theme too), T translates the selection; Ctrl+Shift+T reopens a closed tab. A slider in the
+  colours (in a light theme too), T translates the selection; Ctrl+Shift+T reopens a closed tab. `=`
+  puts the tabs in one row (the library, the last ones and the one in front, the others in
+  the list of the `⋯` button), and all of them back; anywhere but in
+  a field or the library's list of items, where it expands all like `+`. A slider in the
   toolbar sets the page colour for all PDFs: white to gray, or black to gray for dark
   pages; only the paper, not the text or the pictures on it. See [Key bindings](#key-bindings).
 - **Translation** — text selected in a PDF, or a highlight's text, is translated by Google
@@ -233,7 +236,7 @@ weeks under the run's *Artifacts*.
 
 ![OurNotes key bindings](docs/images/keybindings.svg)
 
-The reader's keys (1–8, Q, W, E, F, H and the others) work while the page has the keyboard; typed into a comment,
+The reader's keys (1–8, Q, W, E, F, H and the others) and = work while the page has the keyboard; typed into a comment,
 a note or a field they are just text. `scripts/keybindings-figure.py` draws the figure.
 
 ## Getting started

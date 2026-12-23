@@ -19,6 +19,7 @@
 #include <QProcess>
 #include <QProgressDialog>
 #include <QScreen>
+#include <QShortcut>
 #include <QPushButton>
 #include <QStatusBar>
 #include <QTabBar>
@@ -112,6 +113,7 @@ MainWindow::MainWindow()
     tabs_->addTab(library_, icon("library"), tr("Library"));
     tabs_->tabBar()->setTabButton(0, QTabBar::RightSide, nullptr);
     tabs_->tabBar()->setTabButton(0, QTabBar::LeftSide, nullptr);
+    tabs->setOneRow(AppContext::get().config().get("/ui/tabsOneRow", false).get<bool>());
     auto* central = new QWidget(this);
     auto* centralLayout = new QVBoxLayout(central);
     centralLayout->setContentsMargins(0, 0, 0, 0);
@@ -416,6 +418,16 @@ void MainWindow::buildActions()
     // nearest tab widget and switched Info and Notes instead
     previousTab->setShortcuts(QList<QKeySequence>{Qt::CTRL | Qt::SHIFT | Qt::Key_Tab} + previousTab->shortcuts());
     Q_UNUSED(nextTab);
+    // = (over [ and ]): a key of the window's, not the menu's, so that where text is typed
+    // it is typed (macOS gives a menu's keys to the menu first)
+    auto* oneRow = view->addAction(tr("Tabs in One Row (=)"), this, &MainWindow::toggleTabRows);
+    oneRow->setObjectName("tabsOneRow");
+    oneRow->setCheckable(true);
+    connect(view, &QMenu::aboutToShow, oneRow,
+            [this, oneRow] { oneRow->setChecked(static_cast<TabWidget*>(tabs_)->isOneRow()); });
+    auto* rowsKey = new QShortcut(QKeySequence(Qt::Key_Equal), this);
+    rowsKey->setAutoRepeat(false);  // (held down, the tabs flickered)
+    connect(rowsKey, &QShortcut::activated, this, &MainWindow::toggleTabRows);
 #ifdef Q_OS_MACOS
     // Qt's Ctrl is the Command key on macOS, and Command-Tab switches applications; the
     // Control key (Qt's Meta) with Tab switches tabs, as in Safari and Finder
@@ -478,6 +490,15 @@ void MainWindow::buildActions()
     auto* help = menuBar()->addMenu(tr("&Help"));
     auto* about = help->addAction(tr("About OurNotes"), this, &MainWindow::showAbout);
     about->setMenuRole(QAction::AboutRole);
+}
+
+void MainWindow::toggleTabRows()
+{
+    auto* tabs = static_cast<TabWidget*>(tabs_);
+    bool one = !tabs->isOneRow();
+    tabs->setOneRow(one);
+    AppContext::get().config().set("/ui/tabsOneRow", one);
+    setStatus(one ? tr("Tabs in one row; = for all of them") : tr("All tabs shown; = for one row"), 4000);
 }
 
 void MainWindow::updateTabActions()

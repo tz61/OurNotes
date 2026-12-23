@@ -11878,3 +11878,212 @@ TEST_CASE("notes: rich text from another program pastes in the note's own look, 
     CHECK(saved.find("background-color: #ffd400") != std::string::npos);
     CHECK(saved.find("<h2>A heading</h2>") != std::string::npos);
 }
+
+TEST_CASE("reader: a PDF replaced elsewhere is shown at once, at the same page, its marks in place")
+{
+    app();
+    Env env;
+    TempDir tmp;
+    writeManyPagesPdf(tmp.path / "old.pdf", 5);
+    writeManyPagesPdf(tmp.path / "new.pdf", 8);
+    writeManyPagesPdf(tmp.path / "short.pdf", 2);
+    auto key = jstr(env.library.importAttachment(env.lib, tmp.path / "old.pdf"), "key");
+    env.library.createItem(env.lib, Json{{"itemType", "annotation"},
+                                         {"parentItem", key},
+                                         {"annotationType", "highlight"},
+                                         {"annotationPosition",
+                                          {{"pageIndex", 3}, {"rects", Json::array({{72, 590, 200, 640}})}}}});
+    MainWindow window;
+    window.resize(1000, 700);
+    window.show();
+    window.openAttachment(env.lib, qs(key));
+    auto* tabs = window.findChild<QTabWidget*>("mainTabs");
+    auto* reader = qobject_cast<ReaderTab*>(tabs->currentWidget());
+    REQUIRE(reader);
+    auto* view = reader->view();
+    QTest::qWait(50);
+    view->goToPage(3);
+    QTest::qWait(50);
+    REQUIRE(view->currentPage() == 3);
+    auto scale = view->zoom();
+    {
+        Library other(env.library.dataDir());
+        other.replaceAttachmentFile(env.lib, key, tmp.path / "new.pdf");
+    }
+    CHECK(QTest::qWaitFor([&] { return view->pageCount() == 8; }, 5000));
+    CHECK(view->currentPage() == 3);
+    CHECK(view->zoom() == doctest::Approx(scale));
+    CHECK(tabs->currentWidget() == reader);
+    bool listed = false;
+    for (auto* list : reader->findChildren<QListWidget*>())
+        listed = listed || list->count() == 8;  // the thumbnails
+    CHECK(listed);
+    CHECK(QTest::qWaitFor([&] { return view->renderedPages() > 0; }, 5000));
+    CHECK(env.library.annotations(env.lib, key).size() == 1);
+
+    // while another tab is in front: when it is shown again. A shorter one: its last page
+    tabs->setCurrentIndex(0);
+    env.library.replaceAttachmentFile(env.lib, key, tmp.path / "short.pdf");
+    QTest::qWait(100);
+    CHECK(view->pageCount() == 8);
+    tabs->setCurrentIndex(1);
+    QTest::qWait(100);
+    CHECK(view->pageCount() == 2);
+    CHECK(view->currentPage() == 1);
+    CHECK(env.library.annotations(env.lib, key).size() == 1);  // (on a page there is no more)
+}
+
+TEST_CASE("main window: = puts the tabs in one row and back, never the window's size or minimum size")
+{
+    app();
+    Env env;
+    TempDir tmp;
+    writeSamplePdf(tmp.path / "paper.pdf");
+    auto window = std::make_unique<MainWindow>();
+    window->resize(900, 600);
+    window->show();
+    QApplication::processEvents();
+    for (int i = 0; i < 14; ++i) {
+        auto parent = env.library.createItem(
+            env.lib, Json{{"itemType", "journalArticle"}, {"title", "A rather long paper title number " + std::to_string(i)}});
+        auto att = env.library.importAttachment(env.lib, tmp.path / "paper.pdf", jstr(parent, "key"));
+        window->openAttachment(env.lib, qs(jstr(att, "key")));
+    }
+    QTest::qWait(50);
+    auto* tabs = window->findChild<QTabWidget*>("mainTabs");
+    auto* strip = window->findChild<QWidget*>("tabStrip");
+    auto* more = strip->findChild<QWidget*>("moreTabs");
+    REQUIRE(tabs->count() == 15);
+    REQUIRE(more);
+    auto shown = [&] {  // the tabs seen, left to right
+        QList<QWidget*> list;
+        for (auto* b : strip->findChildren<QWidget*>("tabButton"))
+            if (b->isVisible())
+                list << b;
+        std::sort(list.begin(), list.end(), [](QWidget* a, QWidget* b) { return a->x() < b->x(); });
+        return list;
+    };
+    auto press = [&](QWidget* w) {
+        QTest::keyClick(w, Qt::Key_Equal);
+        QApplication::processEvents();
+        QApplication::processEvents();
+    };
+    auto* view = qobject_cast<ReaderTab*>(tabs->currentWidget())->view();
+    view->setFocus();
+    int allRows = strip->height();
+    CHECK(!more->isVisible());
+    CHECK(shown().size() == 15);
+
+    // again and again, at several sizes, down to the smallest the window can have
+    for (QSize size : {QSize(900, 600), QSize(1300, 800), window->minimumSize()}) {
+        window->resize(size);
+        QTest::qWait(20);
+        auto start = window->size(), minimum = window->minimumSize();
+        for (int i = 0; i < 20; ++i) {
+            press(view);
+            CHECK(window->size() == start);
+            CHECK(window->minimumSize() == minimum);
+            CHECK(more->isVisible() == (i % 2 == 0));
+        }
+    }
+    window->resize(900, 600);
+    QApplication::processEvents();
+    CHECK(strip->height() == allRows);
+
+    press(view);
+    CHECK(strip->height() < allRows);
+    CHECK(tabs->height() > 0);
+    auto row = shown();
+    REQUIRE(row.size() >= 3);
+    CHECK(row.size() < 15);
+    for (auto* b : row) {
+        CHECK(b->y() == row[0]->y());
+        CHECK(b->geometry().right() < b->parentWidget()->width());
+    }
+    CHECK(row[0]->x() == 0);  // the library, then the button, then the last tabs
+    CHECK(more->x() == row[0]->geometry().right() + 1);
+    CHECK(row[1]->x() == more->geometry().right() + 1);
+    CHECK(row.last()->toolTip() == tabs->tabToolTip(14));
+    if (auto dir = qEnvironmentVariable("OURNOTES_TEST_SNAPSHOT_DIR"); !dir.isEmpty())
+        window->grab().save(dir + "/tabs-one-row.png");
+
+    // wider, more of them; narrower, fewer: always one row
+    auto wide = [&](int width) {
+        window->resize(width, 600);
+        QApplication::processEvents();
+        QApplication::processEvents();
+        int y = shown().first()->y();
+        for (auto* b : shown()) {
+            CHECK(b->y() == y);
+            CHECK(b->geometry().right() < b->parentWidget()->width());
+        }
+        return shown().size();
+    };
+    auto normal = wide(900);
+    CHECK(wide(1500) > normal);
+    CHECK(wide(900) == normal);
+
+    // those left out are in the button's list; one chosen there is seen, beside the button
+    QTest::mouseClick(more, Qt::LeftButton);
+    auto* menu = more->findChild<QMenu*>("moreTabsMenu");
+    REQUIRE(menu);
+    CHECK(menu->actions().size() == 15 - normal);
+    if (auto dir = qEnvironmentVariable("OURNOTES_TEST_SNAPSHOT_DIR"); !dir.isEmpty())
+        menu->grab().save(dir + "/tabs-one-row-menu.png");
+    menu->actions().at(2)->trigger();
+    menu->close();
+    QApplication::processEvents();
+    QApplication::processEvents();
+    CHECK(tabs->currentIndex() == 3);
+    CHECK(shown().at(1)->toolTip() == tabs->tabToolTip(3));
+    CHECK(shown().last()->toolTip() == tabs->tabToolTip(14));
+    if (auto dir = qEnvironmentVariable("OURNOTES_TEST_SNAPSHOT_DIR"); !dir.isEmpty())
+        window->grab().save(dir + "/tabs-one-row-chosen.png");
+
+    // beside the library's collections too; in its list of items = expands all, as + does;
+    // typed in a field, it is typed
+    window->activateWindow();  // (the menu took that, offscreen)
+    REQUIRE(QTest::qWaitForWindowActive(window.get()));
+    tabs->setCurrentIndex(0);
+    QApplication::processEvents();
+    QWidget* list = window->findChild<CollectionTree*>();
+    REQUIRE(list);
+    list->setFocus();
+    press(list);
+    CHECK(!more->isVisible());
+    CHECK(shown().size() == 15);
+    QTreeView* itemList = nullptr;
+    for (auto* tree : window->findChild<LibraryView*>()->findChildren<QTreeView*>())
+        if (tree->model() && tree->isVisible() && !qobject_cast<CollectionTree*>(tree) && tree->model()->rowCount() > 0)
+            itemList = tree;
+    REQUIRE(itemList);
+    itemList->collapseAll();
+    itemList->setFocus();
+    press(itemList);
+    CHECK(!more->isVisible());
+    CHECK(itemList->isExpanded(itemList->model()->index(0, 0)));
+    window->findChild<LibraryView*>()->focusSearch();
+    auto* field = qobject_cast<QLineEdit*>(QApplication::focusWidget());
+    REQUIRE(field);
+    press(field);
+    CHECK(field->text() == "=");
+    CHECK(!more->isVisible());
+    list->setFocus();
+    press(list);
+    CHECK(more->isVisible());
+
+    // remembered; and few tabs are all shown, with no button
+    window->close();
+    window.reset();
+    MainWindow again;
+    again.resize(900, 600);
+    again.show();
+    QTest::qWait(100);
+    auto* restored = again.findChild<QWidget*>("tabStrip")->findChild<QWidget*>("moreTabs");
+    CHECK(restored->isVisible());
+    auto* restoredTabs = again.findChild<QTabWidget*>("mainTabs");
+    while (restoredTabs->count() > 2)
+        emit restoredTabs->tabCloseRequested(1);
+    QTest::qWait(50);
+    CHECK(!restored->isVisible());
+}
