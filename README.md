@@ -4,7 +4,8 @@ OurNotes is an open-source reference manager in the spirit of Zotero: collect pa
 read and annotate PDFs, write notes, cite, and keep everything in sync — through
 **your own server** (`ournotesd`) or **a plain folder** (USB drive, NAS, network share).
 
-It is written in C++17 with Qt 6 and MuPDF, and targets Linux, macOS and Windows.
+It is written in C++17 with Qt 6 and MuPDF, and targets Linux, macOS and
+Windows, with an app for Android, iPhone and iPad to read, annotate and sync.
 
 <!-- drawn by the test "docs: the README's screenshot" in tests/gui/test_gui.cpp, from a
      made-up library of well-known papers -->
@@ -222,6 +223,24 @@ Other build options: `-DMUPDF_ROOT=<prefix>` uses an existing MuPDF build;
 `-DOURNOTES_BUILD_GUI=OFF -DOURNOTES_BUILD_CLI=OFF` builds only the sync server (no Qt, no
 MuPDF); `-DOURNOTES_WITH_OPENSSL=OFF` builds without HTTPS.
 
+### Android and iOS
+
+The app for phones and tablets (`src/mobile`) needs Qt 6.9 or later; it is developed with
+6.11.3. Both scripts first build MuPDF and OpenSSL for the device (`scripts/mobile-deps.sh`).
+
+```sh
+# Android: the SDK with NDK 27, a JDK 17 or later, Qt for Android and for this computer
+scripts/build-android.sh                # dist/OurNotes-<version>-android-arm64.apk
+# iOS, on a Mac with Xcode: Qt for iOS and for macOS
+scripts/build-ios.sh                    # dist/OurNotes-<version>-ios-unsigned.ipa
+DEVELOPMENT_TEAM=<team id> scripts/build-ios.sh xcode   # an Xcode project, to run it on your own device
+```
+
+Android updates an installed app only from a package signed with the same key.
+`scripts/android-keystore.sh` makes one for releases and puts it into the repository's
+GitHub secrets; without it packages are signed with a debug key. With
+`-DOURNOTES_BUILD_MOBILE=ON` the app is also built for the computer itself, with its tests.
+
 ### Packages and releases
 
 | System | Script | Creates |
@@ -229,6 +248,8 @@ MuPDF); `-DOURNOTES_WITH_OPENSSL=OFF` builds without HTTPS.
 | macOS | `scripts/build-dmg.sh` | `dist/OurNotes-<version>-macos-<arch>.dmg` |
 | Linux | `scripts/package-linux.sh` | `dist/OurNotes-<version>-<arch>.AppImage` and `dist/ournotes-<version>-linux-<arch>.tar.gz` |
 | Windows | `scripts\package-windows.ps1` | `dist\OurNotes-<version>-windows-x64.zip` |
+| Android | `scripts/build-android.sh` | `dist/OurNotes-<version>-android-arm64.apk` |
+| iPhone, iPad | `scripts/build-ios.sh` | `dist/OurNotes-<version>-ios-unsigned.ipa` |
 
 Each bundles the Qt runtime. Pushing a tag `v<version>` (the version in `CMakeLists.txt`;
 `v<version>-rc1` and the like make a pre-release) runs `.github/workflows/release.yml`,
@@ -304,6 +325,23 @@ server tells at once, from 0.1.10 on; a folder is looked at every few seconds), 
 minutes (configurable), or with the sync button. Attachment files are transferred during sync
 or, optionally, when first opened.
 
+## Phones and tablets
+
+The app for Android (9 or later) and for iPhone and iPad (iOS 17 or later) syncs with an
+`ournotesd` server: *Sign In…*, then the server, user name and password you use on your
+computers (for a server with a certificate of its own making, turn off *Verify the server's
+certificate*). A PDF is downloaded when it is first opened and stays on the device, unless
+*Download all files* is on.
+
+- The library: collections, search, sorting, an item's fields, its notes with their
+  formulas, tables and pictures.
+- PDFs: scroll, pinch to zoom, find, outline, links, dark pages; each opens where it was left.
+- Annotations: highlight, underline, drawing, eraser, text boxes with `$…$` formulas, notes
+  and pictures, in the same colours, with undo. Held, a word is selected, to copy or mark.
+  With *Draw with a pen only*, a finger scrolls whatever the tool.
+
+Notes and items are not edited there yet, and folder targets are for computers only.
+
 ## Command line
 
 ```text
@@ -346,6 +384,7 @@ src/pdf      MuPDF wrapper: rendering, text geometry, search, outline, annotatio
 src/formats  BibTeX/RIS/CSL JSON, DOI/arXiv/ISBN/PMID lookup, citation styles
 src/cli      ournotes-cli
 src/gui      Qt 6 desktop application
+src/mobile   app for Android and iOS (QML), over the same library, sync and PDF code
 tests/       doctest suites for every module (GUI tests use Qt Test, offscreen)
 resources/   item type schema, application icon (SVG source + generated PNG/ICO/ICNS)
 tools/       gen_schema.py (schema from a Zotero database), render_icons (icon assets)

@@ -7,6 +7,8 @@
 | Windows 10/11 | `OurNotes-*-windows-x64.zip` | unzip, then run `OurNotes\bin\ournotes.exe` |
 | Linux | `OurNotes-*-x86_64.AppImage` | `chmod +x` it, then run it |
 | Linux (folder) | `ournotes-*-linux-x86_64.tar.gz` | `bin/ournotes`, `bin/ournotes-cli`, `bin/ournotesd` |
+| Android 9 or later | `OurNotes-*-android-arm64.apk` | open it on the phone or tablet and allow the installation |
+| iPhone, iPad (iOS 17 or later) | `OurNotes-*-ios-unsigned.ipa` | not signed: see below |
 | Chrome and other Chromium browsers | `OurNotes-Connector-*-chrome.zip` | the browser extension: unzip, then *Load unpacked* (see below) |
 
 **macOS:** the app is not notarized by Apple. On first start macOS refuses to open it;
@@ -19,6 +21,16 @@ Debian 12, Fedora 36 and newer). With fcitx5 (`QT_IM_MODULE=fcitx`), typing thro
 method needs the `ibus` package installed: OurNotes reaches fcitx5 through Qt's IBus plugin,
 so fcitx5 must be running when OurNotes starts (if typing through it does nothing, restart
 OurNotes).
+
+**Phones and tablets:** the app reads and annotates the library of your `ournotesd` server
+(notes and items are edited on a computer). Sign in with the server, user name and password
+you use there. Android asks to allow installing apps from the browser or file manager that
+opens the package.
+
+**iPhone and iPad:** the app is not in the App Store. The package is not signed; a tool such as
+AltStore or Sideloadly signs it with your own Apple ID and installs it. With a free Apple ID
+that lasts 7 days: install it again over the old one, which keeps the library, before or
+after it ends.
 
 **Browser extension:** saves the page you are reading, with its PDF, to the running
 OurNotes. Unzip it into a folder you keep, open `chrome://extensions`, turn on *Developer
