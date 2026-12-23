@@ -50,6 +50,7 @@
 #include <mutex>
 #include <QNativeGestureEvent>
 #include <QTest>
+#include <QSignalSpy>
 #include <QTextDocument>
 #include <QTextTable>
 #include <QTextBrowser>
@@ -115,6 +116,7 @@
 #include "gui/reader/pdf_view.h"
 #include "gui/reader/reader_tab.h"
 #include "gui/reader/translation_popup.h"
+#include "gui/update_check.h"
 #include "sync/local_transport.h"
 
 using namespace on;
@@ -12412,4 +12414,79 @@ TEST_CASE("reader: Ctrl+V with the picture tool pastes on the page, whole; with 
     view.setTool(ReaderTool::Picture);
     QTest::keyClick(&view, Qt::Key_V, Qt::ControlModifier);
     CHECK(made.size() == 1);
+}
+
+TEST_CASE("updates: a newer release is told at each start until reminders are turned off; asked for, always")
+{
+    app();
+    Env env;
+    QWidget window;
+    window.show();
+    UpdateCheck::setReminds(true);
+    UpdateCheck updates(&window);
+    int asked = 0;
+    std::string version = "99.0.0";
+    updates.source = [&] {
+        ++asked;
+        if (version.empty())
+            throw std::runtime_error("no network");
+        return formats::Release{version, "https://github.com/tz61/OurNotes/releases/tag/v" + version};
+    };
+    auto notice = [&](bool atStart) -> QMessageBox* {
+        QSignalSpy done(&updates, &UpdateCheck::finished);
+        atStart ? updates.atStart() : updates.asked();
+        if (atStart && !UpdateCheck::reminds())
+            QTest::qWait(50);
+        else
+            REQUIRE((!done.isEmpty() || done.wait(5000)));
+        return window.findChild<QMessageBox*>("updateNotice");
+    };
+    auto close = [&](QMessageBox* box, const char* button) {
+        auto* b = button ? box->findChild<QPushButton*>(button) : qobject_cast<QPushButton*>(box->button(QMessageBox::Ok));
+        REQUIRE(b);
+        b->click();
+        QCoreApplication::sendPostedEvents(nullptr, QEvent::DeferredDelete);
+        CHECK(!window.findChild<QMessageBox*>("updateNotice"));
+    };
+
+    auto* box = notice(true);
+    REQUIRE(box);
+    CHECK(box->text().contains("99.0.0"));
+    CHECK(box->informativeText().contains(OURNOTES_VERSION));
+    if (auto dir = qEnvironmentVariable("OURNOTES_TEST_SNAPSHOT_DIR"); !dir.isEmpty())
+        box->grab().save(dir + "/update.png");
+    close(box, "updateLater");
+    box = notice(true);  // the next start: again
+    REQUIRE(box);
+    close(box, "updateNever");
+    CHECK(!UpdateCheck::reminds());
+    asked = 0;
+    CHECK(!notice(true));
+    CHECK(asked == 0);  // GitHub is not even asked
+    box = notice(false);  // from the Help menu
+    REQUIRE(box);
+    CHECK(!box->findChild<QPushButton*>("updateNever"));
+    close(box, "updateLater");
+
+    // turned on again in Preferences
+    {
+        SyncController sync;
+        PreferencesDialog preferences(&sync);
+        auto* remind = preferences.findChild<QCheckBox*>("remindUpdates");
+        REQUIRE(remind);
+        CHECK(!remind->isChecked());
+        remind->click();
+    }
+    CHECK(UpdateCheck::reminds());
+
+    // none newer, or no network: silent at a start, said when asked for
+    for (auto& v : {std::string(OURNOTES_VERSION), std::string("0.0.1"), std::string()}) {
+        CAPTURE(v);
+        version = v;
+        CHECK(!notice(true));
+        box = notice(false);
+        REQUIRE(box);
+        CHECK(box->informativeText().contains("no network") == v.empty());
+        close(box, nullptr);
+    }
 }

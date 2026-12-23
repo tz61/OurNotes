@@ -1,4 +1,5 @@
 #include "gui/preferences.h"
+#include "gui/update_check.h"
 
 #include <QApplication>
 #include <QCheckBox>
@@ -254,6 +255,13 @@ QWidget* PreferencesDialog::generalPage()
         ctx.config().set("/translate/auto", on);
         ctx.config().save();
     });
+
+    auto* updates = new QCheckBox(tr("Say when a new version of OurNotes is out, at each start"), page);
+    updates->setObjectName("remindUpdates");
+    updates->setChecked(UpdateCheck::reminds());
+    updates->setToolTip(tr("Asks GitHub for the latest release. Nothing is downloaded or installed."));
+    form->addRow(tr("Updates:"), updates);
+    connect(updates, &QCheckBox::toggled, this, [](bool on) { UpdateCheck::setReminds(on); });
     return page;
 }
 

@@ -38,6 +38,7 @@ set(OURNOTES_GUI_SOURCES
     tag_selector.cpp
     theme.cpp
     ui_scale.cpp
+    update_check.cpp
     wrap_toolbar.cpp
     x11_size_hints.cpp
     reader/annotation_sidebar.cpp

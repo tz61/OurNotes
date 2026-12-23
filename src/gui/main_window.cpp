@@ -46,6 +46,7 @@
 #include "gui/collection_tree.h"
 #include "gui/common.h"
 #include "gui/connector_server.h"
+#include "gui/update_check.h"
 #include "gui/formats_actions.h"
 #include "gui/fulltext_indexer.h"
 #include "gui/icons.h"
@@ -284,6 +285,7 @@ void MainWindow::setStatus(const QString& text, int timeoutMs)
 
 void MainWindow::buildActions()
 {
+    updates_ = new UpdateCheck(this);
     // The item buttons sit on the library's search row; sync is with the tabs, as it
     // applies to everything.
     auto toolButton = [this](const char* iconName, const QString& tip) {
@@ -488,6 +490,7 @@ void MainWindow::buildActions()
     });
 
     auto* help = menuBar()->addMenu(tr("&Help"));
+    help->addAction(tr("Check for Updates…"), updates_, &UpdateCheck::asked);
     auto* about = help->addAction(tr("About OurNotes"), this, &MainWindow::showAbout);
     about->setMenuRole(QAction::AboutRole);
 }

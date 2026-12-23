@@ -16,6 +16,7 @@
 #include "gui/common.h"
 #include "gui/input_methods.h"
 #include "gui/main_window.h"
+#include "gui/update_check.h"
 #include "gui/memory.h"
 #include "gui/shift_wheel.h"
 #include "gui/theme.h"
@@ -151,6 +152,8 @@ int main(int argc, char** argv)
                     break;
                 }
         });
+    if (!parser.isSet(screenshotOpt))
+        QTimer::singleShot(4000, window.updates(), &UpdateCheck::atStart);  // once the window is settled
     if (parser.isSet(screenshotOpt)) {
         // FILE gets the main window; other open windows go to FILE-1.png, FILE-2.png, ...
         int delay = qEnvironmentVariableIsSet("OURNOTES_SCREENSHOT_DELAY")

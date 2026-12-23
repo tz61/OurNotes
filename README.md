@@ -69,6 +69,9 @@ It is written in C++17 with Qt 6 and MuPDF, and targets Linux, macOS and Windows
   word with how it is said and its meanings by part of speech. The language to translate into
   is chosen there and kept (text already in it is put into English); in Preferences the
   selection can be translated as soon as it is made. What is translated is sent to Google.
+- **Updates** — at each start OurNotes asks GitHub for the latest release, and says so if there
+  is a newer one, with its download page. "Don't Remind Me Again" there, or Preferences, turns
+  this off; Help → Check for Updates… looks at any time. Nothing is installed by itself.
 - **Reading time** — counted while OurNotes is in front with a PDF shown, up to the last
   mouse or keyboard input before a pause of 2 minutes (set in Preferences); the time after
   that input is not counted, nor is time in the library or another program. Today's total

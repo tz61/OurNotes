@@ -20,6 +20,7 @@ class SyncController;
 class SyncHistoryWindow;
 class StorageWindow;
 class ConnectorServer;
+class UpdateCheck;
 class FulltextIndexer;
 struct Scope;
 
@@ -30,6 +31,7 @@ public:
     ~MainWindow() override;
     // When the program was built (ISO 8601, UTC), for About; main() sets it.
     static void setBuildTime(const QString& isoUtc);
+    UpdateCheck* updates() const { return updates_; }
 
     // A PDF in a tab, at a page (from 0), at a place on it (see PdfView::showPlace), or at
     // an annotation.
@@ -111,6 +113,7 @@ private:
     ReadingTimer* reading_ = nullptr;
     ReadingWindow* readingWindow_ = nullptr;
     ConnectorServer* connector_ = nullptr;
+    UpdateCheck* updates_ = nullptr;
     void startConnector(bool on);
     QLabel* status_;
     SyncController* sync_ = nullptr;

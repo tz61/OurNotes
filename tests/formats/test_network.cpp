@@ -6,6 +6,7 @@
 #include "core/util.h"
 #include "formats/metadata.h"
 #include "formats/translate.h"
+#include "formats/updates.h"
 
 using namespace on;
 using namespace on::formats;
@@ -123,6 +124,14 @@ TEST_SUITE("network" * doctest::skip(noNetwork()))
         CHECK_FALSE(fs::exists(dir / "x.pdf.part"));
         std::error_code ec;
         fs::remove_all(dir, ec);
+    }
+
+    TEST_CASE("updates: the latest release on GitHub")
+    {
+        auto release = latestRelease();
+        CAPTURE(release.version);
+        CHECK(isNewerVersion(release.version, "0.2.5"));
+        CHECK(startsWith(release.page, "https://github.com/"));
     }
 
     TEST_CASE("Google Translate: a word and a sentence")

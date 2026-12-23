@@ -9,5 +9,6 @@ add_library(ournotes_formats STATIC
     pdf_metadata.cpp
     ris.cpp
     translate.cpp
+    updates.cpp
 )
 target_link_libraries(ournotes_formats PUBLIC ournotes_core ournotes_pdf PRIVATE on_httplib)

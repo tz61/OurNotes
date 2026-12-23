@@ -3,6 +3,7 @@
 #include "core/util.h"
 #include "formats/metadata.h"
 #include "formats/translate.h"
+#include "formats/updates.h"
 
 using namespace on;
 using namespace on::formats;
@@ -70,4 +71,27 @@ TEST_CASE("translation: languages, their names, and the one of the system")
     CHECK(startsWith(page, "https://translate.google.com/?sl=auto&tl=zh-CN&text=deep"));
     CHECK(page.find(' ') == std::string::npos);
     CHECK(googleTranslatePage(std::string(6000, 'a'), "en").size() < 5100);
+}
+
+TEST_CASE("updates: which version is later, and GitHub's answer about the latest release")
+{
+    CHECK(isNewerVersion("0.3.0", "0.2.6"));
+    CHECK(isNewerVersion("v0.10.0", "0.9.9"));
+    CHECK(isNewerVersion("1", "0.9.9"));
+    CHECK(isNewerVersion("0.3.0.1", "0.3"));
+    CHECK(!isNewerVersion("0.3", "0.3.0"));
+    CHECK(!isNewerVersion("0.2.6", "0.3.0"));
+    for (auto* none : {"", "v", "abc", "1.", "1..2", "2.0-beta", "99999999999999999999"}) {
+        CAPTURE(none);
+        CHECK(!isNewerVersion(none, "0.1"));
+        CHECK(!isNewerVersion("0.3.0", none));
+    }
+    auto r = parseLatestRelease(R"({"tag_name": "v0.3.0", "html_url": "https://example.com", "assets": [{}]})");
+    CHECK(r.version == "0.3.0");
+    CHECK(r.page == "https://github.com/tz61/OurNotes/releases/tag/v0.3.0");
+    for (auto* body : {"", "[]", "{}", R"({"tag_name": 3, "assets": [{}]})", R"({"tag_name": "nightly", "assets": [{}]})",
+                       R"({"tag_name": "v0.3.0", "assets": []})", R"({"tag_name": "v0.3.0"})"}) {
+        CAPTURE(body);
+        CHECK_THROWS_AS(parseLatestRelease(body), MetadataError);
+    }
 }
