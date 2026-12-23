@@ -1,0 +1,1402 @@
+#include "mobile/reader.h"
+
+#include <QClipboard>
+#include <QGuiApplication>
+#include <QImageReader>
+#include <QPainter>
+
+#include <algorithm>
+#include <cmath>
+
+#include "core/hash.h"
+#include "core/schema.h"
+#include "gui/app_context.h"
+#include "gui/common.h"
+#include "gui/math_text.h"
+#include "gui/sync_controller.h"
+#include "gui/theme.h"
+
+namespace on::mobile {
+
+using gui::AppContext;
+using gui::jqs;
+using gui::qs;
+using gui::ss;
+
+namespace {
+
+constexpr qreal kGap = 10;           // between pages, points
+constexpr qreal kNoteSize = 18;      // a note's icon
+constexpr qreal kMaxPixels = 8e6;    // of a whole page's image: above it, the part shown is
+constexpr qreal kMaxSide = 4096;     // rendered by itself (memory; a texture's size)
+constexpr const char* kToolNames[] = {"select", "highlight", "underline", "ink", "eraser", "text", "note", "picture"};
+constexpr size_t kMaxEdits = 200;
+
+QRectF toQ(const pdf::Rect& r) { return QRectF(QPointF(r.x0, r.y0), QPointF(r.x1, r.y1)).normalized(); }
+pdf::Rect toP(const QRectF& r) { return {(float)r.left(), (float)r.top(), (float)r.right(), (float)r.bottom()}; }
+pdf::Point toP(QPointF p) { return {(float)p.x(), (float)p.y()}; }
+double r3(double v) { return std::round(v * 1000) / 1000; }
+
+qreal toSegment(QPointF p, QPointF a, QPointF b)
+{
+    QPointF d = b - a;
+    qreal l = d.x() * d.x() + d.y() * d.y();
+    qreal t = l > 0 ? std::clamp(((p.x() - a.x()) * d.x() + (p.y() - a.y()) * d.y()) / l, 0.0, 1.0) : 0;
+    QPointF q = p - (a + d * t);
+    return std::hypot(q.x(), q.y());
+}
+
+} // namespace
+
+// --- PageModel -----------------------------------------------------------------------------------
+
+int PageModel::rowCount(const QModelIndex& parent) const { return parent.isValid() ? 0 : last_ - first_ + 1; }
+
+QVariant PageModel::data(const QModelIndex& index, int role) const
+{
+    int page = first_ + index.row();
+    if (!index.isValid() || page < 0 || page >= (int)places_.size())
+        return {};
+    auto& r = places_[page];
+    switch (role) {
+    case PageRole: return page;
+    case XRole: return r.x();
+    case YRole: return r.y();
+    case WidthRole: return r.width();
+    case HeightRole: return r.height();
+    default: return {};
+    }
+}
+
+QHash<int, QByteArray> PageModel::roleNames() const
+{
+    return {{PageRole, "page"}, {XRole, "pageX"}, {YRole, "pageY"}, {WidthRole, "pageWidth"}, {HeightRole, "pageHeight"}};
+}
+
+void PageModel::reset(std::vector<QRectF> places)
+{
+    beginResetModel();
+    places_ = std::move(places);
+    first_ = 0;
+    last_ = -1;
+    endResetModel();
+}
+
+void PageModel::setRange(int first, int last)
+{
+    if (first == first_ && last == last_)
+        return;
+    if (last_ < first_ || first > last_ || last < first_) {  // nothing in common
+        beginResetModel();
+        first_ = first;
+        last_ = last;
+        endResetModel();
+        return;
+    }
+    if (first > first_) {
+        beginRemoveRows({}, 0, first - first_ - 1);
+        first_ = first;
+        endRemoveRows();
+    } else if (first < first_) {
+        beginInsertRows({}, 0, first_ - first - 1);
+        first_ = first;
+        endInsertRows();
+    }
+    if (last < last_) {
+        beginRemoveRows({}, last - first_ + 1, last_ - first_);
+        last_ = last;
+        endRemoveRows();
+    } else if (last > last_) {
+        beginInsertRows({}, last_ - first_ + 1, last - first_);
+        last_ = last;
+        endInsertRows();
+    }
+}
+
+// --- opening ------------------------------------------------------------------------------------
+
+Reader::Reader(QObject* parent) : QObject(parent), model_(this)
+{
+    dark_ = gui::darkPdfPages();
+    // a sync brought changes, or another part of the app made them
+    reloadTimer_.setSingleShot(true);
+    reloadTimer_.setInterval(50);
+    connect(&reloadTimer_, &QTimer::timeout, this, &Reader::reload);
+    connect(&AppContext::get(), &AppContext::changed, this,
+            [this](qint64 lib, const QString& type, const QString&, const QStringList&) {
+                if (doc_ && !changing_ && (lib == 0 || lib == libraryId_) && (type == "item" || type == "*"))
+                    reloadTimer_.start();
+            });
+    connect(&findTimer_, &QTimer::timeout, this, [this] {
+        // a page at a time, so that a long document does not hold up the screen
+        if (!doc_ || findText_.isEmpty()) {
+            findTimer_.stop();
+            return;
+        }
+        auto hits = doc_->search(findPage_, ss(findText_));
+        int n = (int)hits.size();
+        int next = findHit_ == -1 ? (findBackwards_ ? n - 1 : 0) : findHit_ + (findBackwards_ ? -1 : 1);
+        if (next >= 0 && next < n && !hits[next].empty()) {
+            findTimer_.stop();
+            findHit_ = next;
+            QRectF r;
+            for (auto& part : hits[next])
+                r = r.united(toQ(part));
+            foundPlace_ = onDocument(findPage_, r);
+            findStatus_ = tr("Page %1").arg(pageLabel(findPage_));
+            emit findChanged();
+            emit goTo(foundPlace_.top());
+            return;
+        }
+        findHit_ = -1;
+        if (--findLeft_ < 0) {
+            findTimer_.stop();
+            foundPlace_ = {};
+            findStatus_ = tr("Not found");
+            emit findChanged();
+            return;
+        }
+        findPage_ = (findPage_ + (findBackwards_ ? pageCount() - 1 : 1)) % pageCount();
+    });
+}
+
+Reader::~Reader() { close(); }
+
+void Reader::close()
+{
+    findTimer_.stop();
+    renderer_.reset();
+    images_.clear();
+    model_.reset({});
+    places_.clear();
+    anns_.clear();
+    pictures_.clear();
+    edits_.clear();
+    undone_ = 0;
+    doc_.reset();
+}
+
+void Reader::open(qint64 libraryId, const QString& key)
+{
+    close();
+    libraryId_ = libraryId;
+    key_ = key;
+    error_.clear();
+    auto& lib = AppContext::get().library();
+    try {
+        auto att = lib.item(libraryId, ss(key));
+        if (!att)
+            throw Error("This file is no longer in the library.");
+        auto parent = lib.item(libraryId, jstr(*att, "parentItem"));
+        title_ = parent ? jqs(*parent, "title") : jqs(*att, "title");
+        doc_ = pdf::Document::open(lib.attachmentFile(libraryId, *att));
+        if (doc_->needsPassword())
+            throw Error("This PDF needs a password; open it on a computer.");
+        renderer_ = std::make_unique<PageRenderer>(doc_->path());
+        connect(renderer_.get(), &PageRenderer::rendered, this,
+                [this](const PageRenderer::Request& r, const QImage& image) {
+                    auto it = images_.find(r.page);
+                    if (it == images_.end() || r.dark != dark_)
+                        return;  // scrolled past meanwhile
+                    auto& page = it->second;
+                    if (r.clip.isNull()) {
+                        page.image = image;
+                        page.scale = r.scale;
+                        page.drawn = {};
+                    } else {
+                        page.detail = image;
+                        page.detailPlace = r.clip;
+                        page.detailScale = r.scale;
+                        page.detailDrawn = {};
+                    }
+                    emit pageChanged(r.page);
+                });
+        editable_ = AppContext::get().editable(libraryId);
+        qreal width = 0, y = 0;
+        std::vector<QSizeF> sizes;
+        for (int i = 0; i < doc_->pageCount(); ++i) {
+            auto s = doc_->pageSize(i);
+            sizes.emplace_back(s.width, s.height);
+            width = std::max<qreal>(width, s.width);
+        }
+        for (auto& s : sizes) {
+            places_.emplace_back(QPointF((width - s.width()) / 2, y), s);
+            y += s.height() + kGap;
+        }
+        size_ = {width, std::max<qreal>(0, y - kGap)};
+        model_.reset(places_);
+        importEmbedded();
+        reload();
+    } catch (const std::exception& e) {
+        close();
+        error_ = qs(e.what());
+    }
+    emit opened();
+    emit undoChanged();
+}
+
+// The annotations kept in the file itself, once (as the desktop's reader does: they are not
+// drawn with the pages).
+void Reader::importEmbedded()
+{
+    auto& lib = AppContext::get().library();
+    auto att = lib.item(libraryId_, ss(key_));
+    if (!att || !editable_)
+        return;
+    auto marker = "embeddedAnnotations_" + ss(key_);
+    auto md5 = jstr(*att, "md5");
+    if (!md5.empty() && lib.setting(libraryId_, marker) == Json(md5))
+        return;
+    std::vector<Json> found;
+    try {
+        found = doc_->embeddedAnnotations();
+    } catch (const std::exception&) {
+        return;
+    }
+    std::set<std::string> known;
+    for (auto& e : lib.annotations(libraryId_, ss(key_)))
+        known.insert(pdf::annotationSignature(e));
+    Library::BatchGuard batch(lib);
+    for (auto& a : found) {
+        if (known.count(pdf::annotationSignature(a)))
+            continue;
+        a["parentItem"] = ss(key_);
+        lib.createItem(libraryId_, a);
+    }
+    if (!md5.empty())
+        lib.setSetting(libraryId_, marker, md5);
+}
+
+QVariantMap Reader::lastPlace() const
+{
+    if (!doc_)
+        return {};
+    auto state = AppContext::get().library().readerState(ss(key_));
+    auto index = state.value("pageIndex", Json()), top = state.value("top", Json());
+    int page = index.is_number_integer() ? std::clamp(index.get<int>(), 0, pageCount() - 1) : 0;
+    qreal y = 0;
+    if (top.is_number())
+        y = std::clamp<qreal>(doc_->pdfToPage(page, pdf::Point{0, top.get<float>()}).y, 0, places_[page].height());
+    return {{"page", page}, {"y", places_[page].top() + y}};
+}
+
+void Reader::savePlace(qreal y)
+{
+    if (!doc_ || places_.empty())
+        return;
+    int page = pageAt(y);
+    auto& lib = AppContext::get().library();
+    // (the zoom is left as it is: a computer's, whose screen is another)
+    auto state = lib.readerState(ss(key_));
+    state["pageIndex"] = page;
+    state["top"] = r3(doc_->pageToPdf(page, pdf::Point{0, (float)(y - places_[page].top())}).y);
+    if (!state.contains("left"))
+        state["left"] = 0;
+    if (!state.contains("scale"))
+        state["scale"] = "page-width";
+    lib.setReaderState(ss(key_), state);
+}
+
+void Reader::setDark(bool dark)
+{
+    if (dark == dark_)
+        return;
+    dark_ = dark;
+    gui::setDarkPdfPages(dark);
+    images_.clear();
+    requestPages();
+    emit darkChanged();
+    emit pageChanged(-1);
+}
+
+void Reader::setTool(Tool tool)
+{
+    if (tool == tool_)
+        return;
+    cancel();
+    tool_ = tool;
+    clearSelection();
+    if (tool != Select)
+        select({});
+    emit toolChanged();
+    emit colorChanged();
+}
+
+QStringList Reader::colors() const
+{
+    QStringList out;
+    for (auto& c : schema::kAnnotationColors)
+        out << c.hex;
+    return out;
+}
+
+QString Reader::color() const
+{
+    // (what is read by itself, a line or words, not in yellow)
+    const char* first = tool_ == Text ? "#ff6666" : tool_ == Ink ? "#2ea8e5" : "#ffd400";
+    return qs(AppContext::get().config().get(std::string("/mobile/colors/") + kToolNames[tool_], first).get<std::string>());
+}
+
+void Reader::setColor(const QString& color)
+{
+    if (color == this->color() || !QColor(color).isValid())
+        return;
+    auto& config = AppContext::get().config();
+    config.set(std::string("/mobile/colors/") + kToolNames[tool_], ss(color));
+    config.save();
+    emit colorChanged();
+}
+
+// --- pages ----------------------------------------------------------------------------------------
+
+int Reader::pageAt(qreal y) const
+{
+    auto it = std::upper_bound(places_.begin(), places_.end(), y, [](qreal v, const QRectF& r) { return v < r.top(); });
+    return std::max(0, int(it - places_.begin()) - 1);
+}
+
+qreal Reader::pageTop(int page) const
+{
+    return places_.empty() ? 0 : places_[std::clamp(page, 0, pageCount() - 1)].top();
+}
+
+QString Reader::pageLabel(int page) const
+{
+    return doc_ && page >= 0 && page < pageCount() ? qs(doc_->pageLabel(page)) : QString();
+}
+
+void Reader::show(const QRectF& view, qreal scale, bool settled)
+{
+    if (!doc_ || view.isEmpty() || scale <= 0)
+        return;
+    view_ = view;
+    scale_ = scale;
+    settled_ = settled;
+    int first = std::max(0, pageAt(view.top()) - 1), last = std::min(pageCount() - 1, pageAt(view.bottom()) + 1);
+    for (auto it = images_.begin(); it != images_.end();)
+        it = it->first < first || it->first > last ? images_.erase(it) : std::next(it);
+    model_.setRange(first, last);
+    requestPages();
+}
+
+void Reader::requestPages()
+{
+    if (!doc_ || !renderer_ || model_.last() < model_.first() || view_.isEmpty())
+        return;
+    std::deque<PageRenderer::Request> pages, details, near;
+    for (int i = model_.first(); i <= model_.last(); ++i) {
+        auto& size = places_[i];
+        qreal most = std::min(kMaxSide / std::max(size.width(), size.height()),
+                              std::sqrt(kMaxPixels / (size.width() * size.height())));
+        qreal scale = std::min(scale_, most);
+        auto& page = images_[i];
+        QRectF seen = view_.intersected(size).translated(-size.topLeft());
+        if (page.image.isNull() || (settled_ && std::abs(page.scale - scale) > 0.01 * scale))
+            (seen.isEmpty() ? near : pages).push_back({i, scale, {}, dark_});
+        bool sharper = scale_ > most * 1.02;
+        if (!sharper && !page.detail.isNull()) {
+            page.detail = page.detailDrawn = {};
+            emit pageChanged(i);
+        }
+        if (settled_ && sharper && !seen.isEmpty()) {
+            QRectF clip = seen.adjusted(-8, -8, 8, 8).intersected(QRectF(QPointF(), size.size()));
+            clip = QRectF(QPointF(std::floor(clip.left()), std::floor(clip.top())),
+                          QPointF(std::ceil(clip.right()), std::ceil(clip.bottom())));
+            qreal s = std::min(scale_, kMaxSide / std::max(clip.width(), clip.height()));
+            if (page.detail.isNull() || page.detailPlace != clip || page.detailScale != s)
+                details.push_back({i, s, clip, dark_});
+        }
+    }
+    pages.insert(pages.end(), details.begin(), details.end());
+    pages.insert(pages.end(), near.begin(), near.end());
+    renderer_->setQueue(std::move(pages));
+}
+
+QImage Reader::pageImage(int page)
+{
+    auto it = images_.find(page);
+    if (it == images_.end() || it->second.image.isNull())
+        return {};
+    auto& p = it->second;
+    if (p.drawn.isNull()) {
+        p.drawn = p.image.copy();
+        QPainter painter(&p.drawn);
+        paint(painter, page, p.image.width() / places_[page].width());
+    }
+    return p.drawn;
+}
+
+QImage Reader::detailImage(int page, QRectF* place)
+{
+    auto it = images_.find(page);
+    if (it == images_.end() || it->second.detail.isNull())
+        return {};
+    auto& p = it->second;
+    if (p.detailDrawn.isNull()) {
+        p.detailDrawn = p.detail.copy();
+        QPainter painter(&p.detailDrawn);
+        qreal scale = p.detail.width() / p.detailPlace.width();
+        painter.translate(-p.detailPlace.topLeft() * scale);
+        paint(painter, page, scale);
+    }
+    *place = p.detailPlace;
+    return p.detailDrawn;
+}
+
+void Reader::redraw(int page)
+{
+    for (auto& [n, p] : images_)
+        if (page < 0 || n == page)
+            p.drawn = p.detailDrawn = {};
+    emit pageChanged(page);
+}
+
+QPointF Reader::onPage(int page, QPointF at) const
+{
+    auto& r = places_[page];
+    return {std::clamp(at.x() - r.left(), 0.0, r.width()), std::clamp(at.y() - r.top(), 0.0, r.height())};
+}
+
+QRectF Reader::onDocument(int page, const QRectF& r) const
+{
+    return page >= 0 && page < pageCount() ? r.translated(places_[page].topLeft()) : QRectF();
+}
+
+// As the desktop's PdfView draws them.
+void Reader::paint(QPainter& p, int page, qreal scale)
+{
+    p.setRenderHint(QPainter::Antialiasing);
+    p.setRenderHint(QPainter::SmoothPixmapTransform);
+    auto at = [&](const QRectF& r) { return QRectF(r.topLeft() * scale, r.size() * scale); };
+    for (auto& a : anns_) {
+        bool onNext = a.page == page - 1 && !a.nextRects.empty();
+        if (a.page != page && !onNext)
+            continue;
+        QColor c = a.color;
+        if (a.type == "highlight" || a.type == "underline") {
+            for (auto& r : onNext ? a.nextRects : a.rects) {
+                QRectF v = at(r);
+                if (a.type == "highlight") {
+                    QColor light = c;
+                    light.setAlphaF(0.42f);
+                    p.setCompositionMode(dark_ ? QPainter::CompositionMode_Screen : QPainter::CompositionMode_Multiply);
+                    p.fillRect(v, light);
+                    p.setCompositionMode(QPainter::CompositionMode_SourceOver);
+                } else {
+                    qreal th = std::max(1.5, v.height() * 0.09);
+                    p.fillRect(QRectF(v.left(), v.bottom() - th, v.width(), th), c);
+                }
+            }
+        } else if (a.type == "note") {
+            QRectF v = at(a.bounds);
+            qreal fold = v.width() * 0.3;
+            QPolygonF sheet{v.topLeft(), v.topRight(), {v.right(), v.bottom() - fold}, {v.right() - fold, v.bottom()},
+                            v.bottomLeft()};
+            p.setPen(QPen(c.darker(140), std::max(1.0, scale / 2)));
+            p.setBrush(c);
+            p.drawPolygon(sheet);
+            p.setBrush(c.darker(125));
+            p.drawPolygon(QPolygonF{{v.right(), v.bottom() - fold}, {v.right() - fold, v.bottom() - fold},
+                                    {v.right() - fold, v.bottom()}});
+        } else if (a.type == "text") {
+            QFont f = QGuiApplication::font();
+            f.setPixelSize(std::max(4, int(a.fontSize * scale)));
+            p.setFont(f);
+            p.setPen(c);
+            if (a.comment.contains('$'))
+                gui::drawMathText(&p, at(a.bounds), a.comment, f, c, 1);
+            else
+                p.drawText(at(a.bounds), Qt::TextWordWrap | Qt::AlignLeft | Qt::AlignTop | Qt::TextDontClip, a.comment);
+        } else if (a.picture) {
+            auto image = pictureOf(a);
+            QRectF v = at(a.bounds);
+            if (image.isNull()) {
+                p.setPen(QPen(QColor(128, 128, 128), 1, Qt::DashLine));
+                p.setBrush(QColor(128, 128, 128, 40));
+                p.drawRect(v);
+                continue;
+            }
+            QSizeF s = QSizeF(image.size()).scaled(v.size(), Qt::KeepAspectRatio);
+            p.drawImage(QRectF(v.center() - QPointF(s.width() / 2, s.height() / 2), s), image);
+        } else if (a.type == "image") {
+            p.setPen(QPen(c, std::max(1.5, 1.5 * scale)));
+            p.setBrush(Qt::NoBrush);
+            p.drawRect(at(a.bounds));
+        } else if (a.type == "ink") {
+            p.setBrush(Qt::NoBrush);
+            p.setPen(QPen(c, std::max(1.0, a.width * scale), Qt::SolidLine, Qt::RoundCap, Qt::RoundJoin));
+            auto erased = erased_.find(a.key);
+            for (auto& path : erased != erased_.end() ? erased->second : a.paths) {
+                QPolygonF line;
+                for (auto& pt : path)
+                    line << pt * scale;
+                p.drawPolyline(line);
+            }
+        }
+        // a comment on it: a small mark at its corner (a note is its own)
+        if (!onNext && !a.comment.isEmpty() && a.type != "note" && a.type != "text") {
+            QRectF b(at(a.bounds).topRight() + QPointF(-4, -5) * scale, QSizeF(9, 8) * scale);
+            p.setPen(QPen(c.darker(150), std::max(1.0, scale / 2)));
+            p.setBrush(c);
+            p.drawRoundedRect(b, 2 * scale, 2 * scale);
+        }
+    }
+}
+
+QImage Reader::pictureOf(const Ann& a)
+{
+    auto it = pictures_.find(a.key);
+    if (it != pictures_.end())
+        return it->second;
+    auto& ctx = AppContext::get();
+    auto& lib = ctx.library();
+    auto picture = lib.annotationPicture(libraryId_, a.data);
+    if (!picture)
+        return {};
+    if (lib.attachmentFileExists(libraryId_, *picture)) {
+        QImageReader reader(gui::qpath(lib.attachmentFile(libraryId_, *picture)));
+        reader.setDecideFormatFromContent(true);
+        reader.setAutoTransform(true);
+        return pictures_[a.key] = reader.read();
+    }
+    auto key = jstr(*picture, "key");
+    if (ctx.config().activeTarget() && picturesAsked_.insert(qs(key)).second)
+        gui::SyncController::downloadFiles(libraryId_, {key}, this,
+                                           [this](const std::map<std::string, std::string>&) { redraw(-1); });
+    return {};
+}
+
+// --- annotations -----------------------------------------------------------------------------------
+
+Reader::Ann Reader::view(const Json& data) const
+{
+    Ann v;
+    v.key = jqs(data, "key");
+    v.data = data;
+    v.type = jqs(data, "annotationType");
+    v.color = QColor(jqs(data, "annotationColor"));
+    if (!v.color.isValid())
+        v.color = QColor("#ffd400");
+    v.comment = jqs(data, "annotationComment");
+    v.external = jbool(data, "annotationIsExternal");
+    v.picture = v.type == "image" && !jstr(data, "annotationPicture").empty();
+    auto pos = data.value("annotationPosition", Json::object());
+    if (pos.is_string())
+        pos = Json::parse(pos.get<std::string>(), nullptr, false);
+    if (!pos.is_object())
+        return v;
+    int page = (int)jint(pos, "pageIndex", -1);
+    if (page < 0 || page >= pageCount())
+        return v;
+    auto number = [](const Json& j, const char* key, qreal def) {
+        auto it = j.find(key);
+        return it != j.end() && it->is_number() ? it->get<double>() : def;
+    };
+    v.page = page;
+    v.width = number(pos, "width", 2);
+    v.fontSize = number(pos, "fontSize", 12);
+    auto rects = [&](const char* name, int on) {
+        std::vector<QRectF> out;
+        auto it = pos.find(name);
+        if (it == pos.end() || !it->is_array() || on >= pageCount())
+            return out;
+        for (auto& r : *it)
+            if (r.is_array() && r.size() == 4 && std::all_of(r.begin(), r.end(), [](auto& n) { return n.is_number(); }))
+                out.push_back(toQ(doc_->pdfToPage(on, pdf::Rect{r[0].template get<float>(), r[1].template get<float>(),
+                                                                r[2].template get<float>(), r[3].template get<float>()})));
+        return out;
+    };
+    v.rects = rects("rects", page);
+    v.nextRects = rects("nextPageRects", page + 1);
+    for (auto& r : v.rects)
+        v.bounds = v.bounds.isNull() ? r : v.bounds.united(r);
+    if (auto it = pos.find("paths"); it != pos.end() && it->is_array())
+        for (auto& path : *it) {
+            QPolygonF line;
+            for (size_t i = 0; path.is_array() && i + 1 < path.size(); i += 2) {
+                if (!path[i].is_number() || !path[i + 1].is_number())
+                    continue;
+                auto pt = doc_->pdfToPage(page, pdf::Point{path[i].get<float>(), path[i + 1].get<float>()});
+                line << QPointF(pt.x, pt.y);
+            }
+            if (line.isEmpty())
+                continue;
+            auto b = line.boundingRect().adjusted(-v.width, -v.width, v.width, v.width);
+            v.bounds = v.bounds.isNull() ? b : v.bounds.united(b);
+            v.paths.push_back(std::move(line));
+        }
+    if (v.type == "note" && !v.rects.empty())
+        v.bounds = QRectF(v.rects[0].topLeft(), QSizeF(kNoteSize, kNoteSize));
+    return v;
+}
+
+void Reader::reload()
+{
+    if (!doc_)
+        return;
+    auto now = AppContext::get().library().annotations(libraryId_, ss(key_));
+    if (now.size() == anns_.size() &&
+        std::equal(now.begin(), now.end(), anns_.begin(), [](const Json& a, const Ann& b) { return a == b.data; }))
+        return;
+    anns_.clear();
+    for (auto& a : now)
+        anns_.push_back(view(a));
+    if (!selected_.isEmpty() && !ann(selected_))
+        selected_.clear();
+    emit selectedChanged();
+    emit annotationsChanged();
+    redraw(-1);
+}
+
+const Reader::Ann* Reader::ann(const QString& key) const
+{
+    for (auto& a : anns_)
+        if (a.key == key)
+            return &a;
+    return nullptr;
+}
+
+const Reader::Ann* Reader::annotationAt(int page, QPointF pt, qreal reach) const
+{
+    const Ann* text = nullptr;
+    for (auto it = anns_.rbegin(); it != anns_.rend(); ++it) {
+        auto& a = *it;
+        auto on = [&](const std::vector<QRectF>& rects) {
+            return std::any_of(rects.begin(), rects.end(), [&](const QRectF& r) { return r.contains(pt); });
+        };
+        if (a.page == page - 1 && !text && on(a.nextRects))
+            text = &a;
+        if (a.page != page)
+            continue;
+        if (a.type == "note" || a.type == "text" || a.type == "image") {
+            qreal m = a.type == "note" ? reach : 2;
+            if (a.bounds.adjusted(-m, -m, m, m).contains(pt))
+                return &a;
+        } else if (a.type == "ink") {
+            for (auto& path : a.paths)
+                for (int i = 1; i < path.size(); ++i)
+                    if (toSegment(pt, path[i - 1], path[i]) < a.width + reach / 2)
+                        return &a;
+        } else if (!text && on(a.rects)) {
+            text = &a;
+        }
+    }
+    return text;
+}
+
+Json Reader::newAnnotation(const char* type, int page, int offset, qreal top) const
+{
+    return Json{{"key", newKey()},
+                {"itemType", "annotation"},
+                {"parentItem", ss(key_)},
+                {"annotationType", type},
+                {"annotationText", ""},
+                {"annotationComment", ""},
+                {"annotationColor", ss(color())},
+                {"annotationPageLabel", doc_->pageLabel(page)},
+                {"annotationSortIndex", pdf::sortIndex(page, std::max(0, offset), (float)top)},
+                {"tags", Json::array()}};
+}
+
+Json Reader::position(int page, const std::vector<QRectF>& rects) const
+{
+    Json out = Json::array();
+    for (auto& r : rects) {
+        auto pr = doc_->pageToPdf(page, toP(r));
+        out.push_back({r3(pr.x0), r3(pr.y0), r3(pr.x1), r3(pr.y1)});
+    }
+    return Json{{"pageIndex", page}, {"rects", out}};
+}
+
+Json Reader::moved(const Ann& a, const QRectF& to) const
+{
+    Json data = a.data;
+    auto pos = data.value("annotationPosition", Json::object());
+    if (pos.is_string())
+        pos = Json::parse(pos.get<std::string>(), nullptr, false);
+    if (a.type == "ink") {
+        QPointF by = to.topLeft() - a.bounds.topLeft();
+        Json paths = Json::array();
+        for (auto& path : a.paths) {
+            Json line = Json::array();
+            for (auto& pt : path) {
+                auto pp = doc_->pageToPdf(a.page, toP(pt + by));
+                line.push_back(r3(pp.x));
+                line.push_back(r3(pp.y));
+            }
+            paths.push_back(line);
+        }
+        pos["paths"] = paths;
+    } else {
+        pos["rects"] = position(a.page, {to})["rects"];
+    }
+    data["annotationPosition"] = pos;
+    data["annotationSortIndex"] = pdf::sortIndex(a.page, 0, (float)to.top());
+    return data;
+}
+
+void Reader::apply(const Edit& e, bool back)
+{
+    auto& lib = AppContext::get().library();
+    auto& from = back ? e.after : e.before;
+    auto& to = back ? e.before : e.after;
+    changing_ = true;
+    try {
+        if (to) {
+            auto picture = jstr(*to, "annotationPicture");
+            if (!from && !picture.empty() && !e.picture.empty() && !lib.item(libraryId_, picture))
+                lib.storeAnnotationPicture(libraryId_, ss(key_), e.picture, e.pictureName, picture);
+            if (from || lib.item(libraryId_, jstr(*to, "key")))
+                lib.saveItem(libraryId_, *to);
+            else
+                lib.createItem(libraryId_, *to);
+        } else if (from) {
+            lib.eraseItems(libraryId_, {jstr(*from, "key")});
+            pictures_.erase(jqs(*from, "key"));
+        }
+    } catch (const std::exception& err) {
+        emit failed(qs(err.what()));
+    }
+    changing_ = false;
+    reload();
+}
+
+void Reader::edit(std::optional<Json> before, std::optional<Json> after, const gui::PictureFile& picture)
+{
+    if (!editable_)
+        return;
+    Edit e{std::move(before), std::move(after), picture.bytes.toStdString(), ss(picture.filename), group_};
+    if (e.before && e.picture.empty()) {  // deleted: its picture kept, to bring it back
+        auto& lib = AppContext::get().library();
+        if (auto p = lib.annotationPicture(libraryId_, *e.before); p && lib.attachmentFileExists(libraryId_, *p)) {
+            try {
+                e.picture = readFile(lib.attachmentFile(libraryId_, *p));
+                e.pictureName = jstr(*p, "filename");
+            } catch (const std::exception&) {
+            }
+        }
+    }
+    apply(e, false);
+    edits_.resize(edits_.size() - undone_);
+    undone_ = 0;
+    edits_.push_back(std::move(e));
+    if (edits_.size() > kMaxEdits)
+        edits_.erase(edits_.begin());
+    emit undoChanged();
+}
+
+void Reader::undo()
+{
+    if (!canUndo())
+        return;
+    int group = edits_[edits_.size() - 1 - undone_].group;
+    while (canUndo() && edits_[edits_.size() - 1 - undone_].group == group)
+        apply(edits_[edits_.size() - 1 - undone_++], true);
+    emit undoChanged();
+}
+
+void Reader::redo()
+{
+    if (!canRedo())
+        return;
+    int group = edits_[edits_.size() - undone_].group;
+    while (canRedo() && edits_[edits_.size() - undone_].group == group)
+        apply(edits_[edits_.size() - undone_--], false);
+    emit undoChanged();
+}
+
+// --- a finger or pen --------------------------------------------------------------------------------
+
+bool Reader::begin(qreal x, qreal y, qreal reach)
+{
+    if (!doc_ || places_.empty())
+        return false;
+    cancel();
+    QPointF at(x, y);
+    int page = pageAt(y);
+    if (!places_[page].adjusted(-reach, -reach, reach, reach).contains(at))
+        return false;
+    QPointF pt = onPage(page, at);
+    if (tool_ == Select) {
+        auto* a = ann(selected_);
+        if (!a || a->page != page || a->external || !editable_ || a->type == "highlight" || a->type == "underline")
+            return false;
+        QPointF corner = a->bounds.bottomRight() - pt;
+        bool sized = a->type == "text" || a->type == "image";
+        if (sized && std::hypot(corner.x(), corner.y()) < reach)
+            drag_ = Drag::Resizing;
+        else if (a->bounds.adjusted(-reach / 2, -reach / 2, reach / 2, reach / 2).contains(pt))
+            drag_ = Drag::Moving;
+        else
+            return false;
+        dragFrom_ = a->bounds;
+        dragFrame_ = onDocument(page, a->bounds);
+        emit dragChanged();
+    } else if (!editable_) {
+        return false;
+    } else if (tool_ == Highlight || tool_ == Underline) {
+        int c = doc_->text(page).hitTest(toP(pt), true);
+        if (c < 0)
+            return false;
+        drag_ = Drag::Marking;
+        selection_ = {page, c, c};
+        emit selectionChanged();
+    } else if (tool_ == Ink) {
+        drag_ = Drag::Ink;
+        stroke_ = QPolygonF{at};
+        emit strokeChanged();
+    } else if (tool_ == Eraser) {
+        drag_ = Drag::Erasing;
+        dragPage_ = page;
+        eraseAt(at);
+    } else {
+        return false;  // (a tap's: text, note, picture)
+    }
+    dragPage_ = page;
+    dragStart_ = at;
+    return true;
+}
+
+void Reader::move(qreal x, qreal y)
+{
+    if (drag_ == Drag::None)
+        return;
+    QPointF at(x, y), pt = onPage(dragPage_, at);
+    auto& paper = places_[dragPage_];
+    switch (drag_) {
+    case Drag::Marking: {
+        int from = doc_->text(dragPage_).hitTest(toP(onPage(dragPage_, dragStart_)), true);
+        int c = doc_->text(dragPage_).hitTest(toP(pt), true);
+        if (c >= 0 && from >= 0) {
+            selection_ = {dragPage_, std::min(from, c), std::max(from, c)};
+            emit selectionChanged();
+        }
+        break;
+    }
+    case Drag::Ink: {
+        QPointF p = pt + paper.topLeft();
+        if (QPointF d = p - stroke_.back(); std::hypot(d.x(), d.y()) >= 0.4) {
+            stroke_ << p;
+            emit strokeChanged();
+        }
+        break;
+    }
+    case Drag::Erasing: {
+        QPointF from = dragStart_;  // (a quick move skips places: all along the way)
+        qreal way = std::hypot(at.x() - from.x(), at.y() - from.y());
+        for (int i = 1, n = std::max(1, int(way / 5)); i <= n; ++i)
+            eraseAt(from + (at - from) * i / n);
+        dragStart_ = at;
+        break;
+    }
+    case Drag::Moving: {
+        QRectF r = dragFrom_.translated(at - dragStart_);
+        r.moveLeft(std::clamp(r.left(), 0.0, std::max(0.0, paper.width() - r.width())));
+        r.moveTop(std::clamp(r.top(), 0.0, std::max(0.0, paper.height() - r.height())));
+        dragFrame_ = onDocument(dragPage_, r);
+        emit dragChanged();
+        break;
+    }
+    case Drag::Resizing: {
+        auto* a = ann(selected_);
+        QSizeF s = QSizeF(dragFrom_.width() + at.x() - dragStart_.x(), dragFrom_.height() + at.y() - dragStart_.y());
+        s = s.expandedTo({12, 12}).boundedTo({paper.width() - dragFrom_.left(), paper.height() - dragFrom_.top()});
+        if (a && a->picture)
+            s = dragFrom_.size().scaled(s, Qt::KeepAspectRatio);
+        dragFrame_ = onDocument(dragPage_, QRectF(dragFrom_.topLeft(), s));
+        emit dragChanged();
+        break;
+    }
+    case Drag::None: break;
+    }
+}
+
+void Reader::end()
+{
+    auto drag = std::exchange(drag_, Drag::None);
+    ++group_;
+    switch (drag) {
+    case Drag::Marking: {
+        auto s = selection_;
+        clearSelection();
+        // a tap or a slip of the finger marks the word
+        if (s.to - s.from < 1)
+            if (auto [a, b] = doc_->text(s.page).wordNear(toP(onPage(s.page, dragStart_))); a >= 0)
+                s = {s.page, a, b};
+        mark(s, tool_ == Underline);
+        break;
+    }
+    case Drag::Ink: {
+        auto line = std::exchange(stroke_, {});
+        if (line.size() == 1)
+            line << line[0] + QPointF(0.1, 0.1);  // a dot
+        Json path = Json::array();
+        qreal top = line[0].y();
+        for (auto& p : line) {
+            QPointF pt = onPage(dragPage_, p);
+            top = std::min(top, pt.y());
+            auto pp = doc_->pageToPdf(dragPage_, toP(pt));
+            path.push_back(r3(pp.x));
+            path.push_back(r3(pp.y));
+        }
+        auto data = newAnnotation("ink", dragPage_, 0, top);
+        data["annotationPosition"] = Json{{"pageIndex", dragPage_}, {"width", strokeWidth()}, {"paths", Json::array({path})}};
+        edit(std::nullopt, data);
+        emit strokeChanged();
+        break;
+    }
+    case Drag::Erasing: {
+        auto erased = erased_;
+        for (auto& [key, paths] : erased) {
+            auto* a = ann(key);
+            if (!a)
+                continue;
+            Json before = a->data;
+            if (paths.empty()) {
+                edit(before, std::nullopt);
+                continue;
+            }
+            Ann kept = *a;
+            kept.paths = paths;
+            edit(before, moved(kept, kept.bounds));
+        }
+        erased_.clear();
+        redraw(dragPage_);
+        break;
+    }
+    case Drag::Moving:
+    case Drag::Resizing: {
+        auto* a = ann(selected_);
+        QRectF to = dragFrame_.translated(-places_[dragPage_].topLeft());
+        dragFrame_ = {};
+        emit dragChanged();
+        QPointF by = to.topLeft() - dragFrom_.topLeft(), grown = to.bottomRight() - dragFrom_.bottomRight();
+        if (a && std::max(std::hypot(by.x(), by.y()), std::hypot(grown.x(), grown.y())) >= 1) {
+            Json before = a->data;
+            edit(before, moved(*a, to));
+        }
+        break;
+    }
+    case Drag::None: break;
+    }
+    dragPage_ = -1;
+}
+
+void Reader::cancel()
+{
+    auto drag = std::exchange(drag_, Drag::None);
+    if (drag == Drag::None)
+        return;
+    if (drag == Drag::Marking)
+        clearSelection();
+    stroke_.clear();
+    bool erased = !erased_.empty();
+    erased_.clear();
+    dragFrame_ = {};
+    emit strokeChanged();
+    emit dragChanged();
+    if (erased)
+        redraw(dragPage_);
+    dragPage_ = -1;
+}
+
+void Reader::eraseAt(QPointF at)
+{
+    QPointF pt = onPage(dragPage_, at);
+    bool any = false;
+    for (auto& a : anns_) {
+        if (a.page != dragPage_ || a.type != "ink" || a.external)
+            continue;
+        auto it = erased_.find(a.key);
+        auto& paths = it != erased_.end() ? it->second : a.paths;
+        std::vector<QPolygonF> kept;
+        bool changed = false;
+        qreal reach = 7 + a.width;
+        for (auto& path : paths) {
+            QPolygonF part;
+            auto flush = [&] {
+                if (part.size() > 1)
+                    kept.push_back(part);
+                part.clear();
+            };
+            for (int i = 0; i < path.size(); ++i) {
+                bool hit = std::hypot(path[i].x() - pt.x(), path[i].y() - pt.y()) < reach;
+                // (between two points far apart, as a straight line has)
+                bool cut = !hit && i > 0 && toSegment(pt, path[i - 1], path[i]) < reach;
+                if (hit || cut) {
+                    changed = true;
+                    flush();
+                }
+                if (!hit)
+                    part << path[i];
+            }
+            flush();
+        }
+        if (changed) {
+            erased_[a.key] = std::move(kept);
+            any = true;
+        }
+    }
+    if (any)
+        redraw(dragPage_);
+}
+
+void Reader::tap(qreal x, qreal y, qreal reach)
+{
+    if (!doc_ || places_.empty())
+        return;
+    int page = pageAt(y);
+    QPointF pt = onPage(page, {x, y});
+    if (tool_ == Text || tool_ == Note || tool_ == Picture) {
+        if (!editable_)
+            return;
+        if (tool_ == Text)
+            emit textWanted(x, y);
+        else if (tool_ == Note)
+            emit noteWanted(x, y);
+        else
+            emit pictureWanted(x, y);
+        return;
+    }
+    if (hasSelection()) {
+        clearSelection();
+        return;
+    }
+    if (auto* a = annotationAt(page, pt, reach)) {
+        select(a->key);
+        return;
+    }
+    if (!selected_.isEmpty()) {
+        select({});
+        return;
+    }
+    for (auto& link : doc_->links(page)) {
+        if (!toQ(link.rect).adjusted(-3, -3, 3, 3).contains(pt))
+            continue;
+        if (link.page >= 0)
+            emit goTo(pageTop(link.page) + (std::isfinite(link.y) ? link.y : 0));
+        else
+            emit linkTapped(qs(link.uri));
+        return;
+    }
+}
+
+void Reader::selectWord(qreal x, qreal y)
+{
+    if (!doc_ || places_.empty())
+        return;
+    int page = pageAt(y);
+    auto [a, b] = doc_->text(page).wordNear(toP(onPage(page, {x, y})));
+    if (a < 0)
+        return;
+    select({});
+    selection_ = {page, a, b};
+    emit selectionChanged();
+}
+
+void Reader::moveSelectionEnd(bool first, qreal x, qreal y)
+{
+    if (!hasSelection())
+        return;
+    int c = doc_->text(selection_.page).hitTest(toP(onPage(selection_.page, {x, y})), true);
+    if (c < 0)
+        return;
+    if (first)
+        selection_.from = std::min(c, selection_.to);
+    else
+        selection_.to = std::max(c, selection_.from);
+    emit selectionChanged();
+}
+
+// --- selection -------------------------------------------------------------------------------------
+
+QString Reader::selectedText() const
+{
+    return hasSelection() ? qs(doc_->text(selection_.page).textOf(selection_.from, selection_.to)) : QString();
+}
+
+QVariantList Reader::marks() const
+{
+    QVariantList out;
+    if (hasSelection())
+        for (auto& r : doc_->text(selection_.page).rectsOf(selection_.from, selection_.to))
+            out << onDocument(selection_.page, toQ(r));
+    return out;
+}
+
+void Reader::mark(const Selection& s, bool underline)
+{
+    if (s.from < 0 || !editable_)
+        return;
+    auto& text = doc_->text(s.page);
+    std::vector<QRectF> rects;
+    qreal top = 1e9;
+    for (auto& r : text.rectsOf(s.from, s.to)) {
+        rects.push_back(toQ(r));
+        top = std::min(top, rects.back().top());
+    }
+    if (rects.empty())
+        return;
+    auto data = newAnnotation(underline ? "underline" : "highlight", s.page, s.from, top);
+    data["annotationText"] = text.textOf(s.from, s.to);
+    data["annotationPosition"] = position(s.page, rects);
+    edit(std::nullopt, data);
+}
+
+void Reader::markSelection(bool underline)
+{
+    auto s = selection_;
+    clearSelection();
+    ++group_;
+    mark(s, underline);
+}
+
+void Reader::copySelection()
+{
+    auto* a = ann(selected_);
+    auto text = hasSelection() ? selectedText() : a ? jqs(a->data, "annotationText") : QString();
+    if (!text.isEmpty())
+        QGuiApplication::clipboard()->setText(text);
+    clearSelection();
+}
+
+void Reader::clearSelection()
+{
+    if (!hasSelection())
+        return;
+    selection_ = {};
+    emit selectionChanged();
+}
+
+void Reader::select(const QString& key)
+{
+    if (key == selected_)
+        return;
+    selected_ = key;
+    clearSelection();
+    emit selectedChanged();
+}
+
+QVariantMap Reader::selected() const
+{
+    auto* a = ann(selected_);
+    if (!a)
+        return {};
+    bool box = a->type == "text" || a->type == "image";
+    return {{"key", a->key},
+            {"type", a->type},
+            {"color", a->color.name()},
+            {"comment", a->comment},
+            {"text", jqs(a->data, "annotationText")},
+            {"picture", a->picture},
+            {"editable", editable_ && !a->external},
+            {"resizable", box && editable_ && !a->external}};
+}
+
+QRectF Reader::selectedFrame() const
+{
+    auto* a = ann(selected_);
+    return a ? onDocument(a->page, a->bounds) : QRectF();
+}
+
+void Reader::setSelectedColor(const QString& color)
+{
+    auto* a = ann(selected_);
+    if (!a || a->external || !QColor(color).isValid())
+        return;
+    Json before = a->data, after = before;
+    after["annotationColor"] = ss(color);
+    ++group_;
+    if (after != before)
+        edit(before, after);
+}
+
+void Reader::setComment(const QString& key, const QString& text)
+{
+    auto* a = ann(key);
+    if (!a || a->external)
+        return;
+    Json before = a->data, after = before;
+    after["annotationComment"] = ss(text);
+    ++group_;
+    if (a->type == "text" && text.trimmed().isEmpty())
+        edit(before, std::nullopt);  // (an empty text box could not be found again)
+    else if (after != before)
+        edit(before, after);
+}
+
+void Reader::removeAnnotation(const QString& key)
+{
+    auto* a = ann(key);
+    if (!a || a->external)
+        return;
+    ++group_;
+    edit(Json(a->data), std::nullopt);
+}
+
+void Reader::addText(qreal x, qreal y, const QString& text)
+{
+    if (!doc_ || text.trimmed().isEmpty())
+        return;
+    int page = pageAt(y);
+    QPointF pt = onPage(page, {x, y});
+    auto& paper = places_[page];
+    // as wide as it needs, up to the page's edge; as high as its lines
+    constexpr qreal kFont = 14;
+    QFont f = QGuiApplication::font();
+    f.setPixelSize(int(kFont * 4));  // (laid out larger, for widths finer than a pixel)
+    qreal room = std::max(60.0, paper.width() - pt.x() - 6);
+    QFontMetricsF fm(f);
+    qreal wide = 0;
+    for (auto& line : text.split('\n'))
+        wide = std::max(wide, fm.horizontalAdvance(line) / 4 + 4);
+    qreal width = std::clamp(wide, 24.0, room);
+    qreal height = gui::drawMathText(nullptr, QRectF(0, 0, width * 4, 1e6), text, f, Qt::black, 1) / 4 + 2;
+    QRectF r(pt, QSizeF(width, height));
+    r.moveLeft(std::max(0.0, std::min(r.left(), paper.width() - r.width())));
+    r.moveTop(std::max(0.0, std::min(r.top(), paper.height() - r.height())));
+    auto data = newAnnotation("text", page, 0, r.top());
+    data["annotationComment"] = ss(text);
+    data["annotationPosition"] = position(page, {r});
+    data["annotationPosition"]["fontSize"] = kFont;
+    data["annotationPosition"]["rotation"] = 0;
+    ++group_;
+    edit(std::nullopt, data);
+    setTool(Select);
+    select(jqs(data, "key"));
+}
+
+void Reader::addNote(qreal x, qreal y, const QString& text)
+{
+    if (!doc_)
+        return;
+    int page = pageAt(y);
+    QPointF pt = onPage(page, {x, y}) - QPointF(kNoteSize / 2, kNoteSize / 2);
+    pt = {std::clamp(pt.x(), 0.0, places_[page].width() - kNoteSize),
+          std::clamp(pt.y(), 0.0, places_[page].height() - kNoteSize)};
+    auto data = newAnnotation("note", page, 0, pt.y());
+    data["annotationComment"] = ss(text);
+    data["annotationPosition"] = position(page, {QRectF(pt, QSizeF(kNoteSize, kNoteSize))});
+    ++group_;
+    edit(std::nullopt, data);
+    setTool(Select);
+}
+
+bool Reader::clipboardHasPicture() const
+{
+    return !gui::pictureFromMime(QGuiApplication::clipboard()->mimeData()).isNull();
+}
+
+void Reader::pastePicture(qreal x, qreal y)
+{
+    placePicture(x, y, gui::pictureFromMime(QGuiApplication::clipboard()->mimeData()));
+}
+
+void Reader::addPicture(qreal x, qreal y, const QUrl& file)
+{
+    QString error;
+    auto picture = gui::pictureFromFile(file.isLocalFile() ? file.toLocalFile() : file.toString(), &error);
+    if (picture.isNull())
+        emit failed(tr("This picture cannot be put on the page: %1").arg(error));
+    else
+        placePicture(x, y, picture);
+}
+
+void Reader::placePicture(qreal x, qreal y, const gui::PictureFile& picture)
+{
+    if (!doc_ || !editable_ || picture.isNull())
+        return;
+    int page = pageAt(y);
+    QPointF pt = onPage(page, {x, y});
+    QSizeF paper = places_[page].size(), size = QSizeF(picture.size) * 0.75;  // (96 pixels an inch)
+    if (size.width() > paper.width() / 2 || size.height() > paper.height() / 2)
+        size.scale(paper / 2, Qt::KeepAspectRatio);
+    if (qreal least = std::min(size.width(), size.height()); least > 0 && least < 8)
+        size *= 8 / least;
+    QRectF r(pt - QPointF(size.width() / 2, size.height() / 2), size);
+    r.moveLeft(std::max(0.0, std::min(r.left(), paper.width() - r.width())));
+    r.moveTop(std::max(0.0, std::min(r.top(), paper.height() - r.height())));
+    auto data = newAnnotation("image", page, doc_->text(page).hitTest(toP(r.topLeft()), true), r.top());
+    data["annotationPosition"] = position(page, {r});
+    data["annotationPicture"] = newKey();
+    ++group_;
+    edit(std::nullopt, data, picture);
+    setTool(Select);
+    select(jqs(data, "key"));
+}
+
+// --- lists -----------------------------------------------------------------------------------------
+
+QVariantList Reader::annotationList() const
+{
+    std::vector<const Ann*> sorted;
+    for (auto& a : anns_)
+        if (a.page >= 0)
+            sorted.push_back(&a);
+    std::stable_sort(sorted.begin(), sorted.end(), [](auto* a, auto* b) {
+        return jstr(a->data, "annotationSortIndex") < jstr(b->data, "annotationSortIndex");
+    });
+    QVariantList out;
+    for (auto* a : sorted)
+        out << QVariantMap{{"key", a->key},
+                           {"type", a->type},
+                           {"color", a->color.name()},
+                           {"text", jqs(a->data, "annotationText")},
+                           {"comment", a->comment},
+                           {"picture", a->picture},
+                           {"page", pageLabel(a->page)},
+                           {"y", places_[a->page].top() + a->bounds.top()}};
+    return out;
+}
+
+QVariantList Reader::outline() const
+{
+    QVariantList out;
+    if (!doc_)
+        return out;
+    std::function<void(const std::vector<pdf::OutlineEntry>&, int)> add = [&](const auto& entries, int depth) {
+        for (auto& e : entries) {
+            if (e.page >= 0 && e.page < pageCount())
+                out << QVariantMap{{"title", qs(e.title)},
+                                   {"depth", depth},
+                                   {"page", pageLabel(e.page)},
+                                   {"y", pageTop(e.page) + (std::isfinite(e.y) ? e.y : 0)}};
+            add(e.children, depth + 1);
+        }
+    };
+    try {
+        add(doc_->outline(), 0);
+    } catch (const std::exception&) {
+    }
+    return out;
+}
+
+void Reader::find(const QString& text, bool backwards)
+{
+    if (!doc_ || text.isEmpty() || places_.empty()) {
+        clearFind();
+        return;
+    }
+    if (text != findText_) {
+        findText_ = text;
+        findPage_ = pageAt(view_.center().y());
+        findHit_ = -1;
+    }
+    findBackwards_ = backwards;
+    findLeft_ = pageCount();
+    findStatus_ = tr("Searching…");
+    emit findChanged();
+    findTimer_.start(0);
+}
+
+void Reader::clearFind()
+{
+    findTimer_.stop();
+    findText_.clear();
+    findStatus_.clear();
+    foundPlace_ = {};
+    findHit_ = -1;
+    emit findChanged();
+}
+
+} // namespace on::mobile

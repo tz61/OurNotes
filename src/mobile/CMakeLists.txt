@@ -1,0 +1,91 @@
+# The app for phones and tablets (Android, iOS): a touch interface in QML over the same
+# library, sync and PDF code as the desktop's. It also builds and runs on a desktop, for
+# its tests (tests/mobile).
+find_package(Qt6 6.8 REQUIRED COMPONENTS Quick QuickControls2 Svg Widgets)
+qt_standard_project_setup(REQUIRES 6.8)
+include(MicroTeX)
+
+# From the desktop's interface: what draws or syncs without its windows
+set(_shared app_context icons math_render math_text note_html rich_text_images sync_controller theme
+    reader/picture_source)
+list(TRANSFORM _shared PREPEND "${PROJECT_SOURCE_DIR}/src/gui/")
+list(TRANSFORM _shared APPEND ".cpp")
+add_library(ournotes_mobile_shared STATIC ${_shared})
+set_target_properties(ournotes_mobile_shared PROPERTIES AUTOMOC ON)
+target_link_libraries(ournotes_mobile_shared PUBLIC ournotes_core ournotes_sync ournotes_pdf Qt6::Widgets Qt6::Svg
+    PRIVATE on_microtex)
+
+qt_add_library(ournotes_mobile STATIC)
+qt_add_qml_module(ournotes_mobile
+    URI OurNotesMobile
+    VERSION 1.0
+    OUTPUT_DIRECTORY "${CMAKE_CURRENT_BINARY_DIR}/OurNotesMobile"
+    SOURCES
+        app.cpp app.h
+        items_model.cpp items_model.h
+        page_items.cpp page_items.h
+        page_renderer.cpp page_renderer.h
+        reader.cpp reader.h
+        setup.cpp setup.h
+        touch_area.cpp touch_area.h
+    QML_FILES
+        qml/Main.qml
+        qml/LibraryPage.qml
+        qml/LibraryPanel.qml
+        qml/ItemPage.qml
+        qml/NotePage.qml
+        qml/ReaderPage.qml
+        qml/SettingsPage.qml
+        qml/IconButton.qml
+        qml/TextDialog.qml)
+target_include_directories(ournotes_mobile PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}")
+target_link_libraries(ournotes_mobile PUBLIC ournotes_mobile_shared Qt6::Quick Qt6::QuickControls2)
+
+# Certificate authorities (Mozilla's, as curl publishes them): a phone has none OpenSSL finds
+set(_cacert "${CMAKE_BINARY_DIR}/mobile-files/cacert.pem")
+set(OURNOTES_CACERT "" CACHE FILEPATH "A cacert.pem to use instead of downloading one")
+if(OURNOTES_CACERT)
+    configure_file("${OURNOTES_CACERT}" "${_cacert}" COPYONLY)
+else()
+    file(DOWNLOAD https://curl.se/ca/cacert-2026-12-03.pem "${_cacert}"
+        EXPECTED_HASH SHA256=e356a5219f234da64b8589947e3a6f1ed9fc0906358c8d354d804bf3c0ff2f12)
+endif()
+file(GLOB_RECURSE _microtex RELATIVE "${OURNOTES_MICROTEX_RES}" "${OURNOTES_MICROTEX_RES}/*" "${OURNOTES_MICROTEX_RES}/.*")
+set(_microtex_files)
+foreach(file ${_microtex})
+    set_source_files_properties("${OURNOTES_MICROTEX_RES}/${file}" PROPERTIES QT_RESOURCE_ALIAS "microtex/${file}")
+    list(APPEND _microtex_files "${OURNOTES_MICROTEX_RES}/${file}")
+endforeach()
+set_source_files_properties("${_cacert}" PROPERTIES QT_RESOURCE_ALIAS cacert.pem)
+qt_add_resources(ournotes_mobile ournotes_mobile_files PREFIX "/ournotes/files" FILES ${_microtex_files} "${_cacert}")
+
+qt_add_executable(ournotes_app MANUAL_FINALIZATION main.cpp)
+target_link_libraries(ournotes_app PRIVATE ournotes_mobile ournotes_mobileplugin)
+string(REPLACE "." ";" _v "${PROJECT_VERSION}")
+list(GET _v 0 _major)
+list(GET _v 1 _minor)
+list(GET _v 2 _patch)
+math(EXPR _code "${_major} * 1000000 + ${_minor} * 1000 + ${_patch}")
+set_target_properties(ournotes_app PROPERTIES
+    OUTPUT_NAME OurNotes
+    QT_ANDROID_PACKAGE_NAME org.ournotes.app
+    QT_ANDROID_PACKAGE_SOURCE_DIR "${CMAKE_CURRENT_SOURCE_DIR}/android"
+    QT_ANDROID_VERSION_NAME "${PROJECT_VERSION}"
+    QT_ANDROID_VERSION_CODE "${_code}"
+    QT_ANDROID_MIN_SDK_VERSION 28
+    QT_ANDROID_TARGET_SDK_VERSION 36)
+if(IOS)
+    set(_assets "${CMAKE_CURRENT_SOURCE_DIR}/ios/Assets.xcassets")
+    target_sources(ournotes_app PRIVATE "${_assets}")
+    set_source_files_properties("${_assets}" PROPERTIES MACOSX_PACKAGE_LOCATION Resources)
+    set_target_properties(ournotes_app PROPERTIES
+        MACOSX_BUNDLE TRUE
+        MACOSX_BUNDLE_INFO_PLIST "${CMAKE_CURRENT_SOURCE_DIR}/ios/Info.plist.in"
+        MACOSX_BUNDLE_GUI_IDENTIFIER org.ournotes.app
+        MACOSX_BUNDLE_BUNDLE_VERSION "${PROJECT_VERSION}"
+        MACOSX_BUNDLE_SHORT_VERSION_STRING "${PROJECT_VERSION}"
+        XCODE_ATTRIBUTE_PRODUCT_BUNDLE_IDENTIFIER org.ournotes.app
+        XCODE_ATTRIBUTE_TARGETED_DEVICE_FAMILY "1,2"
+        XCODE_ATTRIBUTE_ASSETCATALOG_COMPILER_APPICON_NAME AppIcon)
+endif()
+qt_finalize_executable(ournotes_app)

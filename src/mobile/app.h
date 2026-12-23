@@ -1,0 +1,119 @@
+#pragma once
+
+#include <QObject>
+#include <QQuickTextDocument>
+#include <QTimer>
+#include <QVariantList>
+#include <QVariantMap>
+#include <QtQmlIntegration/qqmlintegration.h>
+
+#include "gui/sync_controller.h"
+#include "mobile/items_model.h"
+
+class QQmlEngine;
+class QJSEngine;
+
+namespace on::mobile {
+
+// What the QML shows of the library, its sync and the settings. AppContext exists before it.
+class App : public QObject {
+    Q_OBJECT
+    QML_ELEMENT
+    QML_SINGLETON
+    Q_PROPERTY(QVariantList libraries READ libraries NOTIFY libraryChanged)
+    Q_PROPERTY(qint64 libraryId READ libraryId WRITE setLibraryId NOTIFY libraryChanged)
+    Q_PROPERTY(QString libraryName READ libraryName NOTIFY libraryChanged)
+    Q_PROPERTY(QVariantList collections READ collections NOTIFY libraryChanged)
+    Q_PROPERTY(QString collection READ collection WRITE setCollection NOTIFY scopeChanged)
+    Q_PROPERTY(QString collectionName READ collectionName NOTIFY scopeChanged)
+    Q_PROPERTY(QString query READ query WRITE setQuery NOTIFY scopeChanged)
+    Q_PROPERTY(int sort READ sort WRITE setSort NOTIFY scopeChanged)
+    Q_PROPERTY(QAbstractItemModel* items READ items CONSTANT)
+    Q_PROPERTY(int revision READ revision NOTIFY revisionChanged)  // of the library: what shows items reads them again
+
+    Q_PROPERTY(bool signedIn READ signedIn NOTIFY accountChanged)
+    Q_PROPERTY(QString server READ server NOTIFY accountChanged)
+    Q_PROPERTY(QString username READ username NOTIFY accountChanged)
+    Q_PROPERTY(bool signingIn READ signingIn NOTIFY accountChanged)
+    Q_PROPERTY(bool syncing READ syncing NOTIFY syncChanged)
+    Q_PROPERTY(QString syncStatus READ syncStatus NOTIFY syncChanged)
+    Q_PROPERTY(bool syncFailed READ syncFailed NOTIFY syncChanged)
+    Q_PROPERTY(bool downloadAll READ downloadAll WRITE setDownloadAll NOTIFY settingsChanged)
+    Q_PROPERTY(bool penOnly READ penOnly WRITE setPenOnly NOTIFY settingsChanged)
+    Q_PROPERTY(QString version READ version CONSTANT)
+
+public:
+    explicit App(QObject* parent = nullptr);
+    static App* create(QQmlEngine*, QJSEngine*);
+
+    QVariantList libraries() const;
+    qint64 libraryId() const { return libraryId_; }
+    void setLibraryId(qint64 id);
+    QString libraryName() const;
+    QVariantList collections() const;  // {key, name, depth}, in order
+    QString collection() const { return collection_; }
+    void setCollection(const QString& key);
+    QString collectionName() const;
+    QString query() const { return query_; }
+    void setQuery(const QString& query);
+    int sort() const { return sort_; }
+    void setSort(int sort);
+    QAbstractItemModel* items() { return &items_; }
+    int revision() const { return revision_; }
+
+    Q_INVOKABLE QVariantMap item(const QString& key) const;
+    // The PDF an item opens with a tap; empty if none.
+    Q_INVOKABLE QString pdfOf(const QString& key) const;
+    Q_INVOKABLE bool fileHere(const QString& key) const;
+    Q_INVOKABLE void fetchFile(const QString& key);  // then fileReady or fileFailed
+    // A note's text into a TextEdit: with its pictures and formulas.
+    Q_INVOKABLE void showNote(QQuickTextDocument* document, const QString& key, const QColor& textColor);
+    Q_INVOKABLE QString noteTitle(const QString& key) const;
+
+    bool signedIn() const { return sync_.hasTarget(); }
+    QString server() const;
+    QString username() const;
+    bool signingIn() const { return signingIn_; }
+    // The server's address, "https://" added if it names no scheme. Only a token is kept.
+    Q_INVOKABLE void signIn(const QString& server, const QString& user, const QString& password, bool verifyTls);
+    Q_INVOKABLE void signOut();  // what is synced stays on this device
+    Q_INVOKABLE void sync() { sync_.syncNow(); }
+    bool syncing() const { return sync_.isRunning(); }
+    QString syncStatus() const { return syncStatus_; }
+    bool syncFailed() const { return syncFailed_; }
+    bool downloadAll() const;
+    void setDownloadAll(bool all);
+    bool penOnly() const;  // a finger scrolls, only a pen draws
+    void setPenOnly(bool on);
+    QString version() const;
+    // The screen's light or dark, for what is drawn in C++ (icons, formulas, PDF pages).
+    Q_INVOKABLE void setDarkTheme(bool dark);
+    gui::SyncController& controller() { return sync_; }
+
+signals:
+    void libraryChanged();
+    void scopeChanged();
+    void revisionChanged();
+    void accountChanged();
+    void signInFailed(const QString& message);
+    void syncChanged();
+    void settingsChanged();
+    void fileReady(const QString& key);
+    void fileFailed(const QString& key, const QString& message);
+
+private:
+    void refresh();
+    void chooseLibrary();
+    void loadItems();
+
+    gui::SyncController sync_;
+    ItemsModel items_;
+    QTimer refreshTimer_, searchTimer_;
+    qint64 libraryId_ = 0;
+    QString collection_, query_;
+    int sort_ = 0, revision_ = 0;
+    bool signingIn_ = false, syncFailed_ = false;
+    QString syncStatus_;
+};
+
+} // namespace on::mobile
