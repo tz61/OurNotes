@@ -137,8 +137,28 @@ struct Rig {
         INFO(name);
         REQUIRE(item);
         REQUIRE(item->isVisible());
-        touch(middle(item));
+        // where it stays: what was just shown is laid out with the next frame, and a page
+        // slides in
+        QPoint at = middle(item), before;
+        for (int i = 0; i < 100 && at != before; ++i) {
+            before = at;
+            QTest::qWait(40);
+            at = middle(item);
+        }
+        touch(at);
         QTest::qWait(30);
+    }
+    // OK in the dialog, once it is open
+    void accept()
+    {
+        QObject* open = nullptr;
+        REQUIRE(QTest::qWaitFor([&] {
+            for (auto* d : window->findChildren<QObject*>())
+                if (d->property("standardButtons").isValid() && d->property("opened").toBool())
+                    open = d;
+            return open != nullptr;
+        }));
+        QMetaObject::invokeMethod(open, "accept");
     }
     void drag(QPoint from, QPoint to, int steps = 12, int pause = 0)
     {
@@ -311,9 +331,7 @@ TEST_CASE("reader: a finger highlights; the highlight is selected, recoloured, c
     text->setProperty("text", "my comment");
     rig.shot("comment");
     QMetaObject::invokeMethod(rig.view(), "forceActiveFocus");
-    for (auto* d : rig.window->findChildren<QObject*>())
-        if (d->property("standardButtons").isValid() && d->property("opened").toBool())
-            QMetaObject::invokeMethod(d, "accept");
+    rig.accept();
     CHECK(jstr(rig.annotations(pdf)[0], "annotationComment") == "my comment");
 
     rig.reader->undo();
