@@ -25,7 +25,10 @@ Page {
         return Qt.rect(r.x * zoom + leftEdge - flick.contentX, r.y * zoom + topEdge - flick.contentY, r.width * zoom, r.height * zoom)
     }
     function scrollTo(x, y) {
-        flick.cancelFlick()
+        glide.stop()
+        moveTo(x, y)
+    }
+    function moveTo(x, y) {
         flick.contentX = Math.max(0, Math.min(x, flick.contentWidth - flick.width))
         flick.contentY = Math.max(0, Math.min(y, flick.contentHeight - flick.height))
     }
@@ -65,11 +68,36 @@ Page {
                     zoom * Screen.devicePixelRatio, settled)
     }
 
+    // Goes on after the finger has let go, slowing down as iOS's own views do. (Flickable's own
+    // way stops soon after a light push, and its steps are uneven when the screen's rate is not
+    // the one Qt was told.)
+    FrameAnimation {
+        id: glide
+        property real vx: 0  // pixels a second
+        property real vy: 0
+        function go(x, y) {
+            vx = x
+            vy = y
+            restart()
+        }
+        onTriggered: {
+            const t = Math.min(frameTime, 0.05), slowing = 2
+            if (t <= 0)
+                return
+            const left = Math.exp(-slowing * t), x = flick.contentX, y = flick.contentY
+            view.moveTo(x - vx * (1 - left) / slowing, y - vy * (1 - left) / slowing)
+            vx *= left
+            vy *= left
+            if (Math.max(Math.abs(vx), Math.abs(vy)) < 15 || (flick.contentX === x && flick.contentY === y))
+                stop()
+        }
+    }
+
     Timer {
         id: settle
         interval: 140
         onTriggered: {
-            if (area.busy || flick.flicking) {
+            if (area.busy || glide.running) {
                 restart()
                 return
             }
@@ -91,12 +119,14 @@ Page {
         onPictureWanted: (x, y) => {
             view.pictureX = x
             view.pictureY = y
-            if (pdf.clipboardHasPicture())
+            view.pastes = pdf.clipboardHasPicture()
+            if (view.pastes || pdf.hasPhotoLibrary())
                 pictureMenu.popup((view.width - pictureMenu.width) / 2, view.height / 3)
             else
                 pictures.open()
         }
     }
+    property bool pastes: false
     property real pictureX: 0
     property real pictureY: 0
 
@@ -222,8 +252,6 @@ Page {
         clip: true
         contentWidth: Math.max(width, pdf.contentWidth * view.zoom)
         contentHeight: Math.max(height, pdf.contentHeight * view.zoom + 2 * view.topEdge)
-        flickDeceleration: 2500
-        maximumFlickVelocity: 9000
         onContentXChanged: view.look()
         onContentYChanged: view.look()
         onWidthChanged: Qt.callLater(view.refit)
@@ -243,7 +271,7 @@ Page {
                 height: pageHeight * view.zoom
             }
         }
-        ScrollBar.vertical: ScrollBar { interactive: true }
+        ScrollBar.vertical: ScrollBar { interactive: true; active: settle.running || pressed }
     }
 
     Item {  // over the pages, in the view's coordinates
@@ -257,7 +285,7 @@ Page {
             anchors.fill: parent
             property bool penSeen: false
             begin: (x, y, pen) => {
-                flick.cancelFlick()
+                glide.stop()
                 if (pen)
                     penSeen = true
                 else if (pdf.tool !== Reader.Select && App.penOnly)
@@ -279,7 +307,7 @@ Page {
                 if (Math.abs(vy) > 2 * Math.abs(vx) || flick.contentWidth <= flick.width)
                     vx = 0
                 if (Math.max(Math.abs(vx), Math.abs(vy)) > 80)
-                    flick.flick(vx, vy)
+                    glide.go(Math.max(-9000, Math.min(vx, 9000)), Math.max(-9000, Math.min(vy, 9000)))
             }
             onPinched: (x, y, factor) => view.zoomAt(x, y, view.zoom * factor)
         }
@@ -368,7 +396,8 @@ Page {
             visible: pdf.ready
             opacity: settle.running ? 0.9 : 0
             Behavior on opacity { NumberAnimation { duration: 300 } }
-            text: pdf.pageLabel(pdf.pageAt(view.topY + 40)) + " / " + pdf.pageCount
+            readonly property int page: pdf.pageAt(view.topY + 40)
+            text: pdf.pageLabel(page) + " / " + pdf.pageCount
             color: "white"
             font.pixelSize: 13
             background: Rectangle { color: "#b0202024"; radius: 8 }
@@ -547,14 +576,25 @@ Page {
     Menu {
         id: pictureMenu
         onAboutToShow: window.popup = pictureMenu
-        MenuItem { text: qsTr("Paste from the Clipboard"); onTriggered: pdf.pastePicture(view.pictureX, view.pictureY) }
-        MenuItem { text: qsTr("Choose a Picture…"); onTriggered: pictures.open() }
+        MenuItem {
+            text: qsTr("Paste from the Clipboard")
+            visible: view.pastes
+            height: visible ? implicitHeight : 0
+            onTriggered: pdf.pastePicture(view.pictureX, view.pictureY)
+        }
+        MenuItem {
+            text: qsTr("Photo Library…")
+            visible: pdf.hasPhotoLibrary()
+            height: visible ? implicitHeight : 0
+            onTriggered: pdf.choosePhoto(view.pictureX, view.pictureY)
+        }
+        MenuItem { text: pdf.hasPhotoLibrary() ? qsTr("Files…") : qsTr("Choose a Picture…"); onTriggered: pictures.open() }
     }
     FileDialog {
         id: pictures
         nameFilters: [qsTr("Pictures (*.png *.jpg *.jpeg *.gif *.webp *.bmp *.svg)")]
-        // (on iOS this place is the photo library)
-        currentFolder: StandardPaths.standardLocations(StandardPaths.PicturesLocation).slice(-1)[0] ?? ""
+        // (where that would be iOS's photo library, which has a picker of its own: none)
+        currentFolder: pdf.hasPhotoLibrary() ? "" : StandardPaths.standardLocations(StandardPaths.PicturesLocation)[0] ?? ""
         onAccepted: pdf.addPicture(view.pictureX, view.pictureY, selectedFile)
     }
 
@@ -586,6 +626,7 @@ Page {
             StackLayout {
                 currentIndex: tabs.currentIndex
                 ListView {
+                    maximumFlickVelocity: 8000  // (iOS: 2500 without it)
                     id: outline
                     objectName: "outline"
                     clip: true
@@ -607,6 +648,7 @@ Page {
                     }
                 }
                 ListView {
+                    maximumFlickVelocity: 8000  // (iOS: 2500 without it)
                     id: annotations
                     objectName: "annotations"
                     clip: true

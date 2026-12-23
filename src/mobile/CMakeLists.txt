@@ -39,6 +39,11 @@ qt_add_qml_module(ournotes_mobile
         qml/IconButton.qml
         qml/SearchField.qml
         qml/TextDialog.qml)
+if(IOS)
+    target_sources(ournotes_mobile PRIVATE ios/photo_picker.mm photo_picker.h)
+    set_source_files_properties(ios/photo_picker.mm PROPERTIES COMPILE_OPTIONS "-fobjc-arc" SKIP_PRECOMPILE_HEADERS ON)
+    target_link_libraries(ournotes_mobile PUBLIC "-framework PhotosUI" "-framework UniformTypeIdentifiers" "-framework UIKit")
+endif()
 target_include_directories(ournotes_mobile PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}")
 target_link_libraries(ournotes_mobile PUBLIC ournotes_mobile_shared Qt6::Quick Qt6::QuickControls2)
 

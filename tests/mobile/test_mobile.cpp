@@ -13,6 +13,7 @@
 #include <QQuickStyle>
 #include <QQuickTextDocument>
 #include <QQuickWindow>
+#include <QStyleHints>
 #include <QTest>
 #include <QTextDocument>
 #include <QtPlugin>
@@ -501,14 +502,23 @@ TEST_CASE("reader: scrolling, a fling, zooming; a sharp part when far in; where 
     auto y = [&] { return flick->property("contentY").toReal(); };
     CHECK(y() == 0);
     rig.drag({200, 600}, {200, 400}, 12, 150);  // held still at its end
-    CHECK(y() == doctest::Approx(200).epsilon(0.02));
+    int least = QGuiApplication::styleHints()->startDragDistance();  // (no jump by it: as far less)
+    CHECK(y() == doctest::Approx(200 - least).epsilon(0.02));
     QTest::qWait(200);
-    CHECK(y() == doctest::Approx(200).epsilon(0.02));
+    CHECK(y() == doctest::Approx(200 - least).epsilon(0.02));
     rig.drag({200, 700}, {200, 300}, 6);
     qreal after = y();
     REQUIRE(QTest::qWaitFor([&] { return y() > after + 100; }));  // goes on by itself
     // a touch stops it
     rig.drag({200, 400}, {200, 401}, 1, 150);
+    // a light push goes on for about half a second's way, and comes to rest
+    after = y();
+    rig.drag({200, 500}, {200, 440}, 6);
+    qreal let = y();
+    REQUIRE(QTest::qWaitFor([&] { qreal was = y(); QTest::qWait(60); return y() == was; }, 6000));
+    CHECK(let > after + 30);
+    CHECK(y() > let + 60);
+    CHECK(y() < let + 1500);
     after = y();
     QTest::qWait(150);
     CHECK(y() == doctest::Approx(after));
@@ -589,7 +599,8 @@ TEST_CASE("reader: a pen draws, and fingers then only scroll when the user says 
     rig.app->setPenOnly(true);
     auto* flick = rig.find("flick");
     rig.drag({200, 600}, {200, 400}, 12, 150);
-    CHECK(flick->property("contentY").toReal() == doctest::Approx(200).epsilon(0.02));
+    CHECK(flick->property("contentY").toReal() ==
+          doctest::Approx(200 - QGuiApplication::styleHints()->startDragDistance()).epsilon(0.02));
     CHECK(rig.annotations(pdf).empty());
     QPointingDevice pen("pen", 77, QInputDevice::DeviceType::Stylus, QPointingDevice::PointerType::Pen,
                         QInputDevice::Capability::Position, 1, 1);

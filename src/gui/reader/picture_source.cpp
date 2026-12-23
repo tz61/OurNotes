@@ -14,12 +14,12 @@ namespace on::gui {
 
 namespace {
 
-QByteArray pngOf(const QImage& image)
+QByteArray fileOf(const QImage& image, const char* format = "PNG", int quality = -1)
 {
     QByteArray bytes;
     QBuffer buffer(&bytes);
     buffer.open(QIODevice::WriteOnly);
-    return image.save(&buffer, "PNG") ? bytes : QByteArray();
+    return image.save(&buffer, format, quality) ? bytes : QByteArray();
 }
 
 // The file a text names, if it is nothing but the path of a file there is.
@@ -67,8 +67,11 @@ PictureFile pictureFromFile(const QString& path, QString* error)
         file.seek(0);
         picture.bytes = file.readAll();
         picture.filename = name + (format == "png" ? ".png" : ".jpg");
+    } else if (format == "jpeg") {  // (a photo: many times as large as a PNG)
+        picture.bytes = fileOf(image, "JPEG", 92);
+        picture.filename = name + ".jpg";
     } else {
-        picture.bytes = pngOf(image);
+        picture.bytes = fileOf(image);
         picture.filename = name + ".png";
     }
     if (picture.bytes.isEmpty())
@@ -88,7 +91,7 @@ PictureFile pictureFromMime(const QMimeData* mime)
     if (mime->hasImage()) {
         auto image = qvariant_cast<QImage>(mime->imageData());
         if (!image.isNull())
-            return {pngOf(image), "picture.png", image.size()};
+            return {fileOf(image), "picture.png", image.size()};
     }
     if (mime->hasText())
         if (auto path = fileNamed(mime->text()); !path.isEmpty())

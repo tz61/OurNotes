@@ -54,6 +54,7 @@ Page {
     }
 
     Flickable {
+        maximumFlickVelocity: 8000  // (iOS: 2500 without it)
         anchors.fill: parent
         contentHeight: column.height + 32 + window.safeBottom
         ColumnLayout {

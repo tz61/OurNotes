@@ -16,8 +16,8 @@ struct PictureFile {
     bool isNull() const { return bytes.isEmpty(); }
 };
 
-// From an image file: a PNG or JPEG as it is, any other kind Qt reads (and a JPEG turned by
-// its camera's orientation) as a PNG. Null, with why in `error`, when it is no picture.
+// From an image file: a PNG or JPEG as it is (one turned by its camera's orientation is saved
+// again, upright), any other kind Qt reads as a PNG. Null, with why in `error`, when it is no picture.
 PictureFile pictureFromFile(const QString& path, QString* error = nullptr);
 
 // The one on the clipboard: an image (a screenshot tool's, a browser's), an image file copied

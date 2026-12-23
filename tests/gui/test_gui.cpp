@@ -3,6 +3,9 @@
 #define DOCTEST_CONFIG_IMPLEMENT
 #include <doctest.h>
 
+#include <QImageWriter>
+#include <QImageReader>
+#include <QBuffer>
 #include <QApplication>
 #include <QComboBox>
 #include <QDateTime>
@@ -12206,6 +12209,18 @@ TEST_CASE("pictures for a page: from a file, the clipboard's image, file or path
     CHECK(png.filename == "a.png");
     CHECK(png.size == QSize(60, 30));
     CHECK(pictureFromFile(path("b.jpg")).bytes.toStdString() == readFile(tmp.path / "b.jpg"));
+    // a photo the camera marked as turned: upright, and still a JPEG
+    QImageWriter turned(path("t.jpg"), "jpeg");
+    turned.setTransformation(QImageIOHandler::TransformationRotate90);
+    REQUIRE(turned.write(image));
+    auto upright = pictureFromFile(path("t.jpg"));
+    CHECK(upright.filename == "t.jpg");
+    CHECK(upright.size == QSize(30, 60));
+    QBuffer kept(&upright.bytes);
+    QImageReader reader(&kept);
+    CHECK(reader.format() == "jpeg");
+    CHECK(reader.transformation() == QImageIOHandler::TransformationNone);
+    CHECK(reader.size() == QSize(30, 60));
     auto bmp = pictureFromFile(path("c.bmp"));
     CHECK(bmp.filename == "c.png");
     CHECK(QImage::fromData(bmp.bytes, "PNG").size() == QSize(60, 30));

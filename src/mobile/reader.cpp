@@ -1,9 +1,11 @@
 #include "mobile/reader.h"
 
 #include <QClipboard>
+#include <QFile>
 #include <QGuiApplication>
 #include <QImageReader>
 #include <QPainter>
+#include <QPointer>
 
 #include <algorithm>
 #include <cmath>
@@ -15,6 +17,9 @@
 #include "gui/math_text.h"
 #include "gui/sync_controller.h"
 #include "gui/theme.h"
+#ifdef Q_OS_IOS
+#include "mobile/photo_picker.h"
+#endif
 
 namespace on::mobile {
 
@@ -412,6 +417,14 @@ void Reader::requestPages()
     renderer_->setQueue(std::move(pages));
 }
 
+// Whether something is drawn on a page (none: its image is shown as it is, not copied)
+bool Reader::marked(int page) const
+{
+    return std::any_of(anns_.begin(), anns_.end(), [&](auto& a) {
+        return a.page == page || (a.page == page - 1 && !a.nextRects.empty());
+    });
+}
+
 QImage Reader::pageImage(int page)
 {
     auto it = images_.find(page);
@@ -419,9 +432,11 @@ QImage Reader::pageImage(int page)
         return {};
     auto& p = it->second;
     if (p.drawn.isNull()) {
-        p.drawn = p.image.copy();
-        QPainter painter(&p.drawn);
-        paint(painter, page, p.image.width() / places_[page].width());
+        p.drawn = p.image;
+        if (marked(page)) {
+            QPainter painter(&p.drawn);
+            paint(painter, page, p.image.width() / places_[page].width());
+        }
     }
     return p.drawn;
 }
@@ -433,11 +448,13 @@ QImage Reader::detailImage(int page, QRectF* place)
         return {};
     auto& p = it->second;
     if (p.detailDrawn.isNull()) {
-        p.detailDrawn = p.detail.copy();
-        QPainter painter(&p.detailDrawn);
-        qreal scale = p.detail.width() / p.detailPlace.width();
-        painter.translate(-p.detailPlace.topLeft() * scale);
-        paint(painter, page, scale);
+        p.detailDrawn = p.detail;
+        if (marked(page)) {
+            QPainter painter(&p.detailDrawn);
+            qreal scale = p.detail.width() / p.detailPlace.width();
+            painter.translate(-p.detailPlace.topLeft() * scale);
+            paint(painter, page, scale);
+        }
     }
     *place = p.detailPlace;
     return p.detailDrawn;
@@ -1285,7 +1302,11 @@ void Reader::addNote(qreal x, qreal y, const QString& text)
 
 bool Reader::clipboardHasPicture() const
 {
+#ifdef Q_OS_IOS
+    return clipboardHoldsPicture();
+#else
     return !gui::pictureFromMime(QGuiApplication::clipboard()->mimeData()).isNull();
+#endif
 }
 
 void Reader::pastePicture(qreal x, qreal y)
@@ -1301,6 +1322,28 @@ void Reader::addPicture(qreal x, qreal y, const QUrl& file)
         emit failed(tr("This picture cannot be put on the page: %1").arg(error));
     else
         placePicture(x, y, picture);
+}
+
+bool Reader::hasPhotoLibrary() const
+{
+#ifdef Q_OS_IOS
+    return true;
+#else
+    return false;
+#endif
+}
+
+void Reader::choosePhoto([[maybe_unused]] qreal x, [[maybe_unused]] qreal y)
+{
+#ifdef Q_OS_IOS
+    pickPhoto([self = QPointer<Reader>(this), x, y](const QString& file, const QString& error) {
+        if (self && !error.isEmpty())
+            emit self->failed(tr("This picture cannot be put on the page: %1").arg(error));
+        else if (self)
+            self->addPicture(x, y, QUrl::fromLocalFile(file));
+        QFile::remove(file);
+    });
+#endif
 }
 
 void Reader::placePicture(qreal x, qreal y, const gui::PictureFile& picture)

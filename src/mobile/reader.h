@@ -148,6 +148,9 @@ public:
     Q_INVOKABLE bool clipboardHasPicture() const;
     Q_INVOKABLE void pastePicture(qreal x, qreal y);
     Q_INVOKABLE void addPicture(qreal x, qreal y, const QUrl& file);
+    // From the system's photo picker, where it is not one with the files' (iOS)
+    Q_INVOKABLE bool hasPhotoLibrary() const;
+    Q_INVOKABLE void choosePhoto(qreal x, qreal y);
     void placePicture(qreal x, qreal y, const gui::PictureFile& picture);
     QRectF dragFrame() const { return dragFrame_; }
 
@@ -226,6 +229,7 @@ private:
     QRectF onDocument(int page, const QRectF& r) const;
     void redraw(int page);  // -1: all
     void paint(QPainter& p, int page, qreal scale);
+    bool marked(int page) const;
     void requestPages();
     void eraseAt(QPointF at);
     Json newAnnotation(const char* type, int page, int offset, qreal top) const;

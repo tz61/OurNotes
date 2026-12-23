@@ -34,6 +34,7 @@ Page {
     }
 
     Flickable {
+        maximumFlickVelocity: 8000  // (iOS: 2500 without it)
         id: flick
         anchors.fill: parent
         contentWidth: width

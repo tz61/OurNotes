@@ -60,7 +60,8 @@ void TouchArea::move(QPointF at)
         return;
     if (state_ == Pending && length(at - first_) >= QGuiApplication::styleHints()->startDragDistance()) {
         set(Panning);
-        last_ = first_;
+        // (from where it counts as a scroll, not from the touch: that would be a jump)
+        last_ = first_ + (at - first_) * (QGuiApplication::styleHints()->startDragDistance() / length(at - first_));
     }
     if (state_ == Drawing)
         emit drawn(at.x(), at.y());

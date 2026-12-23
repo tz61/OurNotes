@@ -27,8 +27,7 @@
         <string>UIInterfaceOrientationLandscapeLeft</string>
         <string>UIInterfaceOrientationLandscapeRight</string>
     </array>
-    <key>NSPhotoLibraryUsageDescription</key>
-    <string>To put a picture of yours on a PDF's page.</string>
+    <key>CADisableMinimumFrameDurationOnPhone</key><true/>
     <key>NSLocalNetworkUsageDescription</key>
     <string>To sync with an OurNotes server in your own network.</string>
     <key>ITSAppUsesNonExemptEncryption</key><false/>

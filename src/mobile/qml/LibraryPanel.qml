@@ -38,6 +38,7 @@ Item {
             elide: Text.ElideRight
         }
         ListView {
+            maximumFlickVelocity: 8000  // (iOS: 2500 without it)
             id: list
             objectName: "collections"
             Layout.fillWidth: true

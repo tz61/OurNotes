@@ -106,6 +106,7 @@ Page {
             color: Qt.alpha(page.Material.foreground, 0.12)
         }
         ListView {
+            maximumFlickVelocity: 8000  // (iOS: 2500 without it)
             id: list
             objectName: "items"
             Layout.fillWidth: true
