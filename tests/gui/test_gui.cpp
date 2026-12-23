@@ -7982,6 +7982,7 @@ TEST_CASE("sync: what another computer changed shows in the open PDF, beside it 
     REQUIRE(title());
     CHECK(view->commentBadgeRect(qs(annKey)).isEmpty());
     int notes = tab.findChild<QListWidget*>()->count();
+    view->setFocus();  // (with the focus in the info form, it would wait until that is left)
 
     // there: a comment, the note edited, a new note, the title changed
     other.updateItem(there, annKey, [](Json& d) { d["annotationComment"] = "Why?"; });
