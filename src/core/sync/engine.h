@@ -76,7 +76,10 @@ public:
 private:
     void pull(LibraryInfo& lib, SyncReport& report);
     bool push(LibraryInfo& lib, SyncReport& report);
-    void syncFiles(LibraryInfo& lib, SyncReport& report);
+    // Files go before the items they are of. One whose item was deleted on the target, and is
+    // here again (the deletion undone), is refused there until the item is: then true, and
+    // they are sent once more after the push (again: refused now, an error).
+    bool syncFiles(LibraryInfo& lib, SyncReport& report, bool again = false);
     void applyRemote(int64_t lib, const RemoteObject& o, SyncReport& report);
     void syncName(const LibraryInfo& local, RemoteLibrary& remote);
     void record(SyncReport& report, int64_t lib, const std::string& type, const std::string& key, const Json& data,

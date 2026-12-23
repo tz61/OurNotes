@@ -208,13 +208,14 @@ void SyncEngine::syncLibrary(int64_t libraryId, SyncReport& report)
         ~Compacted() { engine->compact(report); }
     } compacted{this, report};
     pull(*lib, report);
-    if (options_.syncFiles && !cancelled())
-        syncFiles(*lib, report);
+    bool refused = options_.syncFiles && !cancelled() && syncFiles(*lib, report);
     for (int round = 0; round < kMaxRounds && !cancelled(); ++round) {
         if (!push(*lib, report))
             break;
         pull(*lib, report);
     }
+    if (refused && !cancelled())
+        syncFiles(*lib, report, true);
     if (cancelled())
         report.cancelled = true;
 }
@@ -480,8 +481,9 @@ bool SyncEngine::push(LibraryInfo& lib, SyncReport& report)
 
 // --- files --------------------------------------------------------------------------------
 
-void SyncEngine::syncFiles(LibraryInfo& lib, SyncReport& report)
+bool SyncEngine::syncFiles(LibraryInfo& lib, SyncReport& report, bool again)
 {
+    bool refused = false;
     std::map<std::string, FileInfo> remote;
     for (auto& f : transport_.files(lib.uid))
         remote[f.key] = f;
@@ -500,7 +502,7 @@ void SyncEngine::syncFiles(LibraryInfo& lib, SyncReport& report)
     int done = 0;
     for (auto& att : attachments) {
         if (cancelled())
-            return;
+            return refused;
         progress("Syncing files", ++done, (int)attachments.size());
         auto key = jstr(att, "key");
         auto path = library_.attachmentFile(lib.id, att);
@@ -584,11 +586,18 @@ void SyncEngine::syncFiles(LibraryInfo& lib, SyncReport& report)
                 ++report.conflicts;
             }
         } catch (const std::exception& e) {
+            auto* se = dynamic_cast<const SyncError*>(&e);
+            if (se && se->status == 409 && !again)
+                if (auto object = library_.getObject(lib.id, "item", key); object && !object->synced) {
+                    refused = true;
+                    continue;
+                }
             report.errors.push_back(jstr(att, "filename") + ": " + e.what());
-            if (auto* se = dynamic_cast<const SyncError*>(&e); se && se->status == 0)
+            if (se && se->status == 0)
                 throw;
         }
     }
+    return refused;
 }
 
 bool SyncEngine::downloadAttachment(int64_t libraryId, const std::string& key)

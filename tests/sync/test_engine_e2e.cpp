@@ -200,3 +200,59 @@ TEST_CASE("e2e: a PDF replaced on one computer is replaced on the others, no con
     REQUIRE(SyncEngine(c, tc, "folder").downloadAttachment(lc, key));
     CHECK(readFile(fileOf(c, lc)) == "%PDF number four, longer");
 }
+
+TEST_CASE("e2e: a picture put on a page reaches the other computer, goes with its annotation, and comes back undone")
+{
+    // through a folder, and through ournotesd
+    bool http = false;
+    SUBCASE("folder") {}
+    SUBCASE("server") { http = true; }
+    TempDir tmp;
+    Server server;
+    std::string token;
+    if (http) {
+        server.store.createUser("alice", "secret");
+        token = HttpTransport::login(server.url, "alice", "secret", "laptop");
+    }
+    Library a(tmp / "a"), b(tmp / "b");
+    auto sync = [&](Library& lib) {
+        std::unique_ptr<Transport> t;
+        if (http)
+            t = std::make_unique<HttpTransport>(server.url, token);
+        else
+            t = std::make_unique<LocalTransport>(tmp / "shared");
+        CHECK(run(lib, *t, "target").errors.empty());
+    };
+    auto la = a.defaultLibrary();
+    writeBytes(tmp / "one.pdf", "%PDF first");
+    auto pdf = jstr(a.importAttachment(la, tmp / "one.pdf"), "key");
+    auto picture = jstr(a.storeAnnotationPicture(la, pdf, "PNGBYTES", "picture.png"), "key");
+    auto annotation = a.createItem(la, Json{{"itemType", "annotation"},
+                                            {"annotationType", "image"},
+                                            {"parentItem", pdf},
+                                            {"annotationPicture", picture},
+                                            {"annotationPosition", {{"pageIndex", 0}, {"rects", {{1, 1, 9, 9}}}}}});
+    sync(a);
+    sync(b);
+    auto lb = b.libraryByUid(a.library(la)->uid)->id;
+    auto shown = [&] {
+        auto drawn = b.annotationsToDraw(lb, pdf);
+        return drawn.size() == 1 ? readFile(u8path(jstr(drawn[0], "annotationPictureFile", "none"))) : std::string("none");
+    };
+    CHECK(shown() == "PNGBYTES");
+
+    // deleted here, and synced: gone there, its file too
+    a.eraseItems(la, {jstr(annotation, "key")});
+    sync(a);
+    sync(b);
+    CHECK(b.annotations(lb, pdf).empty());
+    CHECK(!b.item(lb, picture));
+    CHECK(b.item(lb, pdf));
+
+    // the deletion undone after that sync: the file is sent again
+    a.storeAnnotationPicture(la, pdf, "PNGBYTES", "picture.png", picture);
+    a.createItem(la, annotation);
+    sync(a);
+    sync(b);
+    CHECK(shown() == "PNGBYTES");
+}
