@@ -225,6 +225,17 @@ public:
     // Recompute md5/mtime of a stored attachment after the file changed on disk.
     bool refreshAttachmentFile(int64_t lib, const std::string& key);
     std::string fileMd5(int64_t lib, const std::string& key, const fs::path& path);  // cached by size+mtime
+    // A stored attachment's file replaced by a copy of src, under src's name (and with
+    // `title`, if given); its key and all that hangs on it stay. The file it had is kept, on
+    // this computer, in storage/<KEY>/.previous/<number>-<time>/. Returns where (empty: src is the
+    // same file, byte for byte). Throws when the file it has is not on this computer.
+    fs::path replaceAttachmentFile(int64_t lib, const std::string& key, const fs::path& src,
+                                   const std::string& title = {});
+    // The files kept so, the one replaced last first.
+    std::vector<fs::path> previousFiles(const std::string& key) const;
+    // Puts the first of them back, with the title it had; the one it takes the place of is
+    // kept in its turn. Returns where.
+    fs::path restorePreviousFile(int64_t lib, const std::string& key);
 
     // What the library takes on disk, and room left: {dataDir, database, fulltextIndex
     // (bytes), storage {files, bytes} (everything in storage/), disk (see diskSpace),

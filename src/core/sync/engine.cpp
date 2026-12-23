@@ -558,7 +558,10 @@ void SyncEngine::syncFiles(LibraryInfo& lib, SyncReport& report)
                 if (synced != localMd5)
                     library_.setSyncedMd5(lib.id, key, localMd5);
             } else if (localMd5 == synced) {
-                download(it->second);
+                if (options_.downloadFiles)
+                    download(it->second);
+                else  // on demand: replaced elsewhere, the new one fetched when opened
+                    fs::remove(path, ec);
             } else if (it->second.md5 == synced) {
                 adoptLocal();
                 upload(localMd5);

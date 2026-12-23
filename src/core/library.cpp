@@ -1364,6 +1364,124 @@ bool Library::refreshAttachmentFile(int64_t lib, const std::string& key)
     return true;
 }
 
+namespace {
+
+constexpr const char* kPreviousDir = ".previous";
+constexpr const char* kPreviousInfo = ".info.json";  // beside a previous file: the title it had
+
+// "paper.pdf" in dir, or "paper (2).pdf" and so on when that is taken.
+fs::path freeName(const fs::path& dir, const std::string& filename)
+{
+    auto name = u8path(filename);
+    auto stem = pathString(name.stem()), extension = pathString(name.extension());
+    auto path = dir / name;
+    std::error_code ec;
+    for (int i = 2; fs::exists(path, ec); ++i)
+        path = dir / u8path(stem + " (" + std::to_string(i) + ")" + extension);
+    return path;
+}
+
+} // namespace
+
+fs::path Library::replaceAttachmentFile(int64_t lib, const std::string& key, const fs::path& src,
+                                        const std::string& title)
+{
+    auto att = item(lib, key);
+    if (!att || jstr(*att, "itemType") != "attachment" || !schema::isStoredLinkMode(jstr(*att, "linkMode")))
+        throw Error(key + " has no file kept in the library");
+    if (!fs::is_regular_file(src))
+        throw Error("not a file: " + pathString(src));
+    auto old = attachmentFile(lib, *att);
+    std::error_code ec;
+    if (old.empty() || !fs::is_regular_file(old, ec))
+        throw Error("the file of " + key + " is not on this computer (not downloaded)");
+    if (fs::equivalent(src, old, ec))
+        throw Error("that is the attachment's own file: give another");
+
+    auto dir = old.parent_path();
+    auto incoming = dir / ".replacing";
+    fs::path previous;
+    fs::path dest;
+    std::string md5;
+    try {
+        fs::copy_file(src, incoming, fs::copy_options::overwrite_existing);
+        fs::permissions(incoming, fs::perms::owner_read | fs::perms::owner_write, fs::perm_options::add, ec);
+        md5 = md5File(incoming);
+        if (md5 != md5File(old)) {
+            int number = 1;  // one more than the last: in their order, whatever the clock says
+            for (auto& e : fs::directory_iterator(dir / kPreviousDir, ec))
+                number = std::max(number, std::atoi(pathString(e.path().filename()).c_str()) + 1);
+            auto digits = std::to_string(number);
+            auto name = std::string(digits.size() < 4 ? 4 - digits.size() : 0, '0') + digits + "-";
+            for (char c : nowIso())
+                if (std::isalnum((unsigned char)c))
+                    name += c;  // 0001-20260131T120000Z
+            auto kept = dir / kPreviousDir / name;
+            fs::create_directories(kept);
+            fs::copy_file(old, kept / old.filename());
+            writeFileAtomic(kept / kPreviousInfo, Json{{"title", jstr(*att, "title")}}.dump());
+            previous = kept / old.filename();
+        }
+        // Moved into place whole: a program that has the old one open keeps reading that.
+        auto filename = safeFilename(pathString(src.filename()));
+        dest = dir / u8path(filename);
+        if (fs::exists(dest, ec) && !fs::equivalent(dest, old, ec))
+            dest = freeName(dir, filename);  // (another file of the attachment's)
+        fs::rename(incoming, dest, ec);
+        if (ec) {  // Windows, with the old one open in the app: beside it, under another name
+            dest = freeName(dir, filename);
+            fs::rename(incoming, dest);
+        }
+    } catch (...) {
+        fs::remove(incoming, ec);
+        throw;
+    }
+    auto d = *att;
+    d["filename"] = pathString(dest.filename());
+    d["md5"] = md5;
+    d["mtime"] = fileMtimeMs(dest);
+    if (!title.empty())
+        d["title"] = title;
+    fileMd5(lib, key, dest);  // (so the next sync finds it changed since the last)
+    saveItem(lib, d);
+    if (!fs::equivalent(dest, old, ec))
+        fs::remove(old, ec);  // (kept above; one still open on Windows stays)
+    return previous;
+}
+
+std::vector<fs::path> Library::previousFiles(const std::string& key) const
+{
+    std::vector<fs::path> out;
+    if (!isValidKey(key))
+        return out;
+    std::error_code ec;
+    std::vector<fs::path> times;
+    for (auto& e : fs::directory_iterator(storageDir() / key / kPreviousDir, ec))
+        times.push_back(e.path());
+    std::sort(times.rbegin(), times.rend());
+    for (auto& t : times)
+        for (auto& e : fs::directory_iterator(t, ec))
+            if (e.is_regular_file(ec) && e.path().filename() != kPreviousInfo)
+                out.push_back(e.path());
+    return out;
+}
+
+fs::path Library::restorePreviousFile(int64_t lib, const std::string& key)
+{
+    auto files = previousFiles(key);
+    if (files.empty())
+        throw Error("no previous file of " + key + " is kept on this computer");
+    std::string title;
+    try {
+        title = jstr(Json::parse(readFile(files[0].parent_path() / kPreviousInfo)), "title");
+    } catch (const std::exception&) {
+    }
+    auto previous = replaceAttachmentFile(lib, key, files[0], title);
+    std::error_code ec;
+    fs::remove_all(files[0].parent_path(), ec);  // (it is the attachment's file again)
+    return previous;
+}
+
 // --- collections ------------------------------------------------------------------------
 
 std::vector<Json> Library::collections(int64_t lib)

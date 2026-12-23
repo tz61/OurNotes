@@ -96,6 +96,10 @@ Notes and attachments:
                                     own or side by side (--row), a caption under them
   attach KEY FILE... [--link] [--title T]
                                     files under an item (--link: linked to, not copied)
+  replace-file KEY FILE [--title T]
+                                    another PDF in a PDF's place: its key, annotations, links
+                                    and page stay (those that no longer fit are listed)
+  replace-file KEY --restore        the previous file back (each one replaced is kept)
   attach-url [KEY] URL [--title T] [--collection C]
                                     a link under an item, or of its own
   move KEY... --to ITEM | --standalone [--collection C]

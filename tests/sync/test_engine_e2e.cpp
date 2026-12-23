@@ -148,3 +148,55 @@ TEST_CASE("e2e: switching targets re-uploads everything")
     CHECK(r.errors.empty());
     CHECK(r.pushed == 1);
 }
+
+TEST_CASE("e2e: a PDF replaced on one computer is replaced on the others, no conflict")
+{
+    TempDir tmp;
+    auto folder = tmp / "shared";
+    Library a(tmp / "a"), b(tmp / "b"), c(tmp / "c");
+    LocalTransport ta(folder), tb(folder), tc(folder);
+    auto la = a.defaultLibrary();
+    writeBytes(tmp / "one.pdf", "%PDF first");
+    writeBytes(tmp / "two.pdf", "%PDF the second");
+    auto key = jstr(a.importAttachment(la, tmp / "one.pdf"), "key");
+    run(a, ta, "folder");
+    run(b, tb, "folder");
+    auto onDemand = [&] {
+        SyncOptions options;
+        options.downloadFiles = false;
+        SyncEngine engine(c, tc, "folder", options);
+        return engine.syncAll();
+    };
+    onDemand();
+    auto uid = a.library(la)->uid;
+    auto lb = b.libraryByUid(uid)->id, lc = c.libraryByUid(uid)->id;
+    auto fileOf = [&](Library& lib, int64_t id) { return lib.attachmentFile(id, *lib.item(id, key)); };
+    CHECK(readFile(fileOf(b, lb)) == "%PDF first");
+    SyncEngine(c, tc, "folder").downloadAttachment(lc, key);
+    CHECK(readFile(fileOf(c, lc)) == "%PDF first");
+
+    a.replaceAttachmentFile(la, key, tmp / "two.pdf");
+    CHECK(run(a, ta, "folder").uploaded == 1);
+    CHECK(run(b, tb, "folder").conflicts == 0);
+    CHECK(jstr(*b.item(lb, key), "filename") == "two.pdf");
+    CHECK(readFile(fileOf(b, lb)) == "%PDF the second");
+    // under the same name
+    fs::create_directories(tmp / "new");
+    writeBytes(tmp / "new/two.pdf", "%PDF number three");
+    a.replaceAttachmentFile(la, key, tmp / "new/two.pdf");
+    CHECK(run(a, ta, "folder").uploaded == 1);
+    CHECK(run(b, tb, "folder").conflicts == 0);
+    CHECK(readFile(fileOf(b, lb)) == "%PDF number three");
+    CHECK(b.allItems(lb).size() == 1);
+
+    // on demand: an old copy does not stay for the new file
+    SyncEngine(c, tc, "folder").downloadAttachment(lc, key);
+    onDemand();
+    writeBytes(tmp / "new/two.pdf", "%PDF number four, longer");
+    a.replaceAttachmentFile(la, key, tmp / "new/two.pdf");
+    run(a, ta, "folder");
+    onDemand();
+    CHECK(!c.attachmentFileExists(lc, *c.item(lc, key)));
+    REQUIRE(SyncEngine(c, tc, "folder").downloadAttachment(lc, key));
+    CHECK(readFile(fileOf(c, lc)) == "%PDF number four, longer");
+}

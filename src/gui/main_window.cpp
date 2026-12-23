@@ -258,6 +258,8 @@ MainWindow::MainWindow()
     if (!state.isEmpty())
         library_->restoreState(state);
     indexer_->schedule(8000);
+    // (a PDF replaced on another computer: its new text)
+    connect(sync_, &SyncController::filesDownloaded, indexer_, [this] { indexer_->schedule(5000); });
     if (sync_->hasTarget() && cfg.get("/sync/auto", true).get<bool>())
         QTimer::singleShot(3000, sync_, &SyncController::syncNow);
     updateTabActions();

@@ -115,6 +115,7 @@ ournotes-cli new-item book title="Deep Learning" date=2016 --collection "FA26/CS
 ournotes-cli creators ABCD2345 "Goodfellow, Ian" "editor:Bengio, Yoshua" "OpenAI"  # replaces; --add
 ournotes-cli set-type ABCD2345 bookSection                  # --force if it loses fields
 ournotes-cli attach ABCD2345 slides.pdf                     # a file under the item; --link
+ournotes-cli replace-file PDF23456 slides-v2.pdf            # another PDF in its place; --restore
 ournotes-cli attach-url ABCD2345 https://arxiv.org/abs/1706.03762 --title "arXiv"
 ournotes-cli move NOTE2345 --to EFGH6789                    # a note or attachment elsewhere
 ournotes-cli related ABCD2345 --add EFGH6789                # --remove
@@ -128,6 +129,10 @@ ournotes-cli rename-tag todo later     # tag-color later red
   wrong. Authors are changed with `creators` ("Last, First", or one name for an
   organisation; `editor:` and the like before it), the type with `set-type`, a note's
   text with `edit-note`.
+- `replace-file` is for a new version of a PDF: the attachment keeps its key, annotations,
+  links and page, and an open tab shows the new file. Annotations on pages the new PDF has
+  not, or of another size, are kept and listed on standard error: tell the user. The file
+  replaced is kept on this computer; `replace-file KEY --restore` puts it back.
 - A tag is renamed, coloured or deleted in one library, as in the app: when several have
   it, say which with `--library`.
 - Text for a note: an argument, or standard input with `-` (best for anything longer than a

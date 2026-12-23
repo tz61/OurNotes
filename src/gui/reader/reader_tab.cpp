@@ -60,7 +60,8 @@ ReaderTab::ReaderTab(int64_t libraryId, const QString& attachmentKey, QWidget* p
     editable_ = AppContext::get().editable(libraryId);
 
     view_ = new PdfView(this);
-    view_->open(lib.attachmentFile(libraryId, *att));  // throws when the file is unreadable
+    fileShown_ = fileAt(lib.attachmentFile(libraryId, *att));
+    view_->open(fileShown_.path);  // throws when the file is unreadable
     view_->setEditable(editable_);
 
     auto* layout = new QVBoxLayout(this);
@@ -256,32 +257,13 @@ void ReaderTab::buildSidebar()
     // until the list was resized.
     thumbnails_->setUniformItemSizes(true);
     thumbnails_->setGridSize(QSize(120 + 12, 160 + thumbnails_->fontMetrics().height() + 12));
-    auto* doc = view_->document();
-    auto first = doc->pageCount() > 0 ? doc->pageSize(0) : pdf::Size{};
-    QSize blankSize = QSizeF(std::max(1.0f, first.width), std::max(1.0f, first.height))
-                          .scaled(120, 160, Qt::KeepAspectRatio)
-                          .toSize();
-    QPixmap blank(blankSize);
-    blank.fill(darkPdfPages() ? darkPageColor() : QColor(Qt::white));
-    QIcon blankIcon(blank);
-    for (int i = 0; i < doc->pageCount(); ++i)
-        new QListWidgetItem(blankIcon, qs(doc->pageLabel(i)), thumbnails_);
-    thumbnailsDone_.assign(doc->pageCount(), false);
-    connect(thumbnails_, &QListWidget::currentRowChanged, this, [this](int row) { view_->goToPage(row); });
+    connect(thumbnails_, &QListWidget::currentRowChanged, this, [this](int row) {
+        if (row >= 0)
+            view_->goToPage(row);
+    });
     outline_ = new QTreeWidget(sidebar_);
     outline_->setHeaderHidden(true);
-    std::function<void(QTreeWidgetItem*, const std::vector<pdf::OutlineEntry>&)> fill =
-        [&](QTreeWidgetItem* parent, const std::vector<pdf::OutlineEntry>& entries) {
-            for (auto& e : entries) {
-                auto* item = parent ? new QTreeWidgetItem(parent) : new QTreeWidgetItem(outline_);
-                item->setText(0, qs(e.title));
-                item->setData(0, Qt::UserRole, e.page);
-                item->setData(0, Qt::UserRole + 1, (double)e.y);
-                fill(item, e.children);
-            }
-        };
-    fill(nullptr, doc->outline());
-    outline_->expandToDepth(0);
+    fillFromDocument();
     connect(outline_, &QTreeWidget::itemClicked, this, [this](QTreeWidgetItem* item) {
         int page = item->data(0, Qt::UserRole).toInt();
         if (page >= 0)
@@ -310,11 +292,42 @@ void ReaderTab::buildSidebar()
     };
     addSwitch("annotations", tr("Annotations"), annotations_)->setChecked(true);
     addSwitch("thumbnails", tr("Thumbnails"), thumbnails_);
-    addSwitch("outline", tr("Outline"), outline_)->setEnabled(outline_->topLevelItemCount() > 0);
+    outlineSwitch_ = addSwitch("outline", tr("Outline"), outline_);
+    outlineSwitch_->setEnabled(outline_->topLevelItemCount() > 0);
     switcher->addStretch();
     v->addLayout(switcher);
     v->addWidget(sidebar_, 1);
     splitter_->addWidget(side);
+}
+
+void ReaderTab::fillFromDocument()
+{
+    QSignalBlocker block(thumbnails_);  // (its row, of itself, turned the page)
+    thumbnails_->clear();
+    outline_->clear();
+    auto* doc = view_->document();
+    auto first = doc->pageCount() > 0 ? doc->pageSize(0) : pdf::Size{};
+    QSize blankSize = QSizeF(std::max(1.0f, first.width), std::max(1.0f, first.height))
+                          .scaled(120, 160, Qt::KeepAspectRatio)
+                          .toSize();
+    QPixmap blank(blankSize);
+    blank.fill(darkPdfPages() ? darkPageColor() : QColor(Qt::white));
+    QIcon blankIcon(blank);
+    for (int i = 0; i < doc->pageCount(); ++i)
+        new QListWidgetItem(blankIcon, qs(doc->pageLabel(i)), thumbnails_);
+    thumbnailsDone_.assign(doc->pageCount(), false);
+    std::function<void(QTreeWidgetItem*, const std::vector<pdf::OutlineEntry>&)> fill =
+        [&](QTreeWidgetItem* parent, const std::vector<pdf::OutlineEntry>& entries) {
+            for (auto& e : entries) {
+                auto* item = parent ? new QTreeWidgetItem(parent) : new QTreeWidgetItem(outline_);
+                item->setText(0, qs(e.title));
+                item->setData(0, Qt::UserRole, e.page);
+                item->setData(0, Qt::UserRole + 1, (double)e.y);
+                fill(item, e.children);
+            }
+        };
+    fill(nullptr, doc->outline());
+    outline_->expandToDepth(0);
 }
 
 void ReaderTab::buildContextPane()
@@ -767,8 +780,43 @@ void ReaderTab::reload()
         parentKey_ = jqs(*att, "parentItem");
         followParent();
     }
+    followFile();
     reloadAnnotations();
     reloadNotes();
+}
+
+ReaderTab::FileShown ReaderTab::fileAt(const fs::path& path)
+{
+    std::error_code ec;
+    FileShown f;
+    f.path = path;
+    f.size = fs::file_size(path, ec);
+    f.time = fs::last_write_time(path, ec);
+    return f;
+}
+
+void ReaderTab::followFile()
+{
+    auto& lib = AppContext::get().library();
+    auto att = lib.item(libraryId_, ss(key_));
+    if (!att || !schema::isStoredLinkMode(jstr(*att, "linkMode")) || !lib.attachmentFileExists(libraryId_, *att))
+        return;  // (not downloaded yet: the one shown stays)
+    auto now = fileAt(lib.attachmentFile(libraryId_, *att));
+    if (now == fileShown_)
+        return;
+    try {
+        view_->reopen(now.path);
+    } catch (const std::exception&) {
+        return;  // (looked at again after the next change)
+    }
+    fileShown_ = now;
+    fillFromDocument();
+    outlineSwitch_->setEnabled(outline_->topLevelItemCount() > 0);
+    findStatus_->clear();
+    updatePageLabel(view_->currentPage());
+    if (thumbnailsRequested_)
+        requestThumbnails();
+    QTimer::singleShot(0, this, &ReaderTab::importEmbeddedAnnotations);
 }
 
 void ReaderTab::reloadAnnotations()
@@ -817,21 +865,13 @@ void ReaderTab::importEmbeddedAnnotations()
     }
     // skip annotations already known (e.g. imported from Zotero)
     auto existing = lib.annotations(libraryId_, ss(key_));
-    auto signature = [](const Json& a) {
-        auto pos = a.value("annotationPosition", Json::object());
-        std::string sig = jstr(a, "annotationType") + "|" + std::to_string(jint(pos, "pageIndex"));
-        for (auto& r : pos.value("rects", Json::array()))
-            for (auto& v : r)
-                sig += "|" + std::to_string((long)std::lround(v.get<double>()));
-        return sig;
-    };
+    // (the library's own too: a PDF exported with them, put in the place of this one)
     std::set<std::string> known;
     for (auto& e : existing)
-        if (jbool(e, "annotationIsExternal"))
-            known.insert(signature(e));
+        known.insert(pdf::annotationSignature(e));
     Library::BatchGuard batch(lib);
     for (auto& a : found) {
-        if (known.count(signature(a)))
+        if (known.count(pdf::annotationSignature(a)))
             continue;
         a["parentItem"] = ss(key_);
         lib.createItem(libraryId_, a);

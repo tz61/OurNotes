@@ -80,6 +80,8 @@ private:
     void buildContextPane();
     void followParent();  // the pane and "Add to Note" for parentKey_, or none without one
     void reload();  // after a change in the library: the parent, the annotations, the notes
+    void followFile();     // the PDF's file replaced (ournotes-cli replace-file, a sync): shown
+    void fillFromDocument();  // the thumbnails' list and the outline
     void reloadAnnotations();
     void reloadNotes();
     void importEmbeddedAnnotations();
@@ -116,6 +118,7 @@ private:
     AnnotationSidebar* annotations_;
     QListWidget* thumbnails_;
     QTreeWidget* outline_;
+    QAction* outlineSwitch_ = nullptr;
     QWidget* contextPane_;
     QTabWidget* contextTabs_;  // Info, Notes
     InfoEditor* info_;
@@ -133,6 +136,13 @@ private:
     QMenu* paletteMenus_[3] = {};
     QActionGroup* tools_;
     QTimer reloadTimer_;
+    struct FileShown {
+        fs::path path;
+        uintmax_t size = 0;
+        fs::file_time_type time;
+        bool operator==(const FileShown& o) const { return path == o.path && size == o.size && time == o.time; }
+    } fileShown_;
+    static FileShown fileAt(const fs::path& path);
     bool stale_ = false;  // changed while hidden: reloaded when shown
     QTimer positionTimer_;  // the synced last page, after page changes
     QTimer stateTimer_;     // the local view state, after scrolling or zooming

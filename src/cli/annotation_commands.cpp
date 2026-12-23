@@ -1,15 +1,19 @@
 // ournotes-cli commands for a PDF's annotations, as made in the app's reader
 // (docs/agents.md): a passage highlighted or underlined, a note, a text box, an area or a
 // drawing put on a page; an annotation's comment, colour, text and tags changed; a note
-// made from them; a copy of the PDF with them in it; where the PDF is opened (page, zoom).
+// made from them; a copy of the PDF with them in it; where the PDF is opened (page, zoom);
+// a PDF's file replaced under them.
 
 #include <cctype>
 #include <cmath>
 #include <ctime>
 #include <cwctype>
 #include <iostream>
+#include <map>
+#include <set>
 
 #include "cli/commands.h"
+#include "core/fulltext.h"
 #include "core/links.h"
 #include "core/schema.h"
 #include "pdf/document.h"
@@ -645,6 +649,160 @@ int cmdRender(Library& lib, Args& args)
     return 0;
 }
 
+// "KEY  highlight  p. 5  "its text"  comment: ..." of an annotation, for a warning.
+std::string described(const Json& a, int page)
+{
+    auto shortened = [](std::string s) {
+        for (auto& c : s)
+            if (c == '\n' || c == '\r')
+                c = ' ';
+        if (s.size() > 80) {
+            size_t end = 80;
+            while (end > 0 && ((unsigned char)s[end] & 0xC0) == 0x80)
+                --end;
+            s = s.substr(0, end) + "...";
+        }
+        return s;
+    };
+    auto line = "  " + jstr(a, "key") + "  " + jstr(a, "annotationType") + "  p. " + std::to_string(page + 1);
+    if (auto text = jstr(a, "annotationText"); !text.empty())
+        line += "  \"" + shortened(text) + "\"";
+    if (auto comment = jstr(a, "annotationComment"); !comment.empty())
+        line += "  comment: " + shortened(comment);
+    return line;
+}
+
+// Whether a page is as large in both, with its corners at the same places (its size, its
+// rotation, its MediaBox's origin): a place on it is where it was.
+bool samePage(pdf::Document& a, pdf::Document& b, int page)
+{
+    auto sa = a.pageSize(page), sb = b.pageSize(page);
+    auto alike = [](float x, float y) { return std::fabs(x - y) < 1; };
+    if (!alike(sa.width, sb.width) || !alike(sa.height, sb.height))
+        return false;
+    for (auto corner : {pdf::Point{0, 0}, pdf::Point{sa.width, sa.height}}) {
+        auto pa = a.pageToPdf(page, corner), pb = b.pageToPdf(page, corner);
+        if (!alike(pa.x, pb.x) || !alike(pa.y, pb.y))
+            return false;
+    }
+    return true;
+}
+
+// A PDF attachment's file replaced in place: the attachment, its annotations, the links to it
+// and the page read last stay. Annotations the new PDF has no place for are kept, and listed.
+int cmdReplaceFile(Library& lib, Args& args, Config& config)
+{
+    bool restore = args.flag("--restore");
+    requirePositionals(args, restore ? 1 : 2);
+    auto [id, att] = pdfAttachment(lib, args);
+    auto key = jstr(att, "key");
+    requireEditable(lib, id);
+    if (!schema::isStoredLinkMode(jstr(att, "linkMode")))
+        throw Error(key + " is a link to " + pathString(lib.attachmentFile(id, att)) +
+                    ", not a file kept in the library: replace that file itself");
+    requireFile(lib, id, att);
+    fs::path src;
+    std::error_code ec;
+    if (restore) {
+        if (!args.option("--title").empty())
+            throw Error("--restore brings the title back too: --title is for a new file");
+        auto kept = lib.previousFiles(key);
+        if (kept.empty())
+            throw Error("no previous file of " + key + " is kept on this computer");
+        src = kept[0];
+    } else {
+        if (args.positional(1).empty())
+            throw Error("give the new PDF (or --restore, for the previous one)");
+        src = fs::absolute(u8path(args.positional(1)), ec);
+        if (!fs::is_regular_file(src, ec))
+            throw Error("no file " + args.positional(1));
+    }
+
+    // what changes for the annotations, before anything is changed
+    std::vector<std::string> gone, moved;  // annotations on pages it has not, or other pages
+    std::vector<Json> freed;               // the old file's own, not in the new one
+    int oldPages = 0, newPages = 0;
+    std::string text;
+    {
+        auto next = pdf::Document::open(src);
+        if (!next->isPdf())
+            throw Error(pathString(src) + " is not a PDF");
+        if (next->needsPassword())
+            throw Error(pathString(src) + " is protected by a password: the app could not open it");
+        newPages = next->pageCount();
+        if (newPages < 1)
+            throw Error(pathString(src) + " has no pages");
+        std::unique_ptr<pdf::Document> old;
+        try {
+            old = pdf::Document::open(lib.attachmentFile(id, att));
+            oldPages = old->pageCount();
+        } catch (const std::exception&) {
+            // (a broken file, replaced by a good one: nothing to compare with)
+        }
+        std::set<std::string> embedded;
+        for (auto& a : next->embeddedAnnotations())
+            embedded.insert(pdf::annotationSignature(a));
+        std::map<int, bool> same;
+        auto annotations = lib.annotations(id, key);
+        for (auto& a : annotations) {
+            auto pos = a.value("annotationPosition", Json::object());
+            if (!pos.is_object())
+                continue;
+            int page = (int)jint(pos, "pageIndex", -1);
+            if (page < 0)
+                continue;
+            auto rest = pos.value("nextPageRects", Json::array());
+            int last = rest.is_array() && !rest.empty() ? page + 1 : page;  // (across two pages)
+            if (last >= newPages) {
+                gone.push_back(described(a, page));
+            } else {
+                for (int p = page; old && p <= last; ++p)
+                    if (p < oldPages && !same.count(p))
+                        same[p] = samePage(*old, *next, p);
+                if ((same.count(page) && !same[page]) || (same.count(last) && !same[last]))
+                    moved.push_back(described(a, page));
+            }
+            if (jbool(a, "annotationIsExternal") && !embedded.count(pdf::annotationSignature(a)))
+                freed.push_back(a);
+        }
+        text = next->fullText();
+    }
+
+    fs::path previous;
+    {
+        Library::BatchGuard batch(lib);
+        previous = restore ? lib.restorePreviousFile(id, key)
+                           : lib.replaceAttachmentFile(id, key, src, args.option("--title"));
+        // Those read from the old PDF are drawn by the file itself, it was taken for granted;
+        // the new one does not have them, so they are the library's now.
+        for (auto& a : freed)
+            lib.updateItem(id, jstr(a, "key"), [](Json& d) { d.erase("annotationIsExternal"); });
+    }
+    if (config.get("/fulltext/enabled", true).get<bool>())
+        lib.fulltext().store(id, key, jstr(*lib.item(id, key), "md5"), text, newPages);
+    else
+        lib.fulltext().remove(id, key);  // (the old one's text)
+
+    std::cout << key << "\n" << std::flush;
+    if (previous.empty())
+        std::cerr << "the file is the same as before\n";
+    else
+        std::cerr << "the previous file is kept at " << pathString(previous) << " (back with: replace-file " << key
+                  << " --restore)\n";
+    if (oldPages > newPages)
+        std::cerr << "warning: the new PDF has " << newPages << " page(s), the previous one " << oldPages << "\n";
+    auto warn = [](const std::vector<std::string>& lines, const std::string& what) {
+        if (lines.empty())
+            return;
+        std::cerr << "warning: " << lines.size() << " annotation(s) " << what << "\n";
+        for (auto& l : lines)
+            std::cerr << l << "\n";
+    };
+    warn(gone, "on pages the new PDF does not have (kept in the library, not shown):");
+    warn(moved, "on pages of another size than before (kept where they were on the page; they may be off):");
+    return 0;
+}
+
 // Zotero's view state: "scale" is a percentage, or "page-width" or "page-fit".
 std::string zoomText(const Json& scale)
 {
@@ -716,5 +874,6 @@ void registerAnnotationCommands(CommandMap& commands, Config& config)
     commands["note-from-annotations"] = cmdNoteFromAnnotations;
     commands["export-pdf"] = cmdExportPdf;
     commands["render"] = cmdRender;
+    commands["replace-file"] = [&config](Library& lib, Args& args) { return cmdReplaceFile(lib, args, config); };
     commands["view-state"] = cmdViewState;
 }

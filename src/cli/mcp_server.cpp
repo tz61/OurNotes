@@ -489,6 +489,32 @@ const std::vector<Tool>& tools()
                          l.positionals = {text(a, "key", true)};
                          return l.words("annotate");
                      }, {}});
+        t.push_back({"replace_file", "Replace a PDF's file",
+                     "Puts another PDF (a file on the user's computer) in the place of a PDF attachment's file: a "
+                     "new version of slides or of a paper. The attachment keeps its key, its item, its "
+                     "annotations (same pages and places), the links to it and the page read last; an open tab "
+                     "shows the new file. The previous file is kept: restore (without file) puts it back. "
+                     "Annotations on pages the new PDF does not have, or on pages of another size, are kept and "
+                     "listed in the answer: tell the user about them.",
+                     schema({{"key", prop("string", "The key of the PDF attachment (or of the item it is under)")},
+                             {"file", prop("string", "The new PDF: its full path on the user's computer")},
+                             {"title", prop("string", "A new title for the attachment (default: as it was)")},
+                             {"restore", prop("boolean", "Instead of a new file: the previous one back")}},
+                            {"key"}),
+                     true, true, false,
+                     [](const Json& a) {
+                         Line l;
+                         bool restore = yes(a, "restore");
+                         auto file = text(a, "file");
+                         if (restore == !file.empty())
+                             throw ToolError(restore ? "give a file or restore, not both" : "missing argument: file");
+                         l.flag("--restore", restore);
+                         l.option("--title", text(a, "title"));
+                         l.positionals = {text(a, "key", true)};
+                         if (!restore)
+                             l.positionals.push_back(file);
+                         return l.words("replace-file");
+                     }, {}});
         t.push_back({"add_items", "Add items by identifier",
                      "Adds items by DOI, arXiv ID, ISBN or PMID (\"PMID:...\"); their details, and an arXiv "
                      "paper's PDF, are looked up online. Answers with what was added.",

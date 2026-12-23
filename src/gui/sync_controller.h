@@ -58,6 +58,7 @@ signals:
     void started();
     void progress(const QString& message);
     void finished(bool ok, const QString& summary);
+    void filesDownloaded();  // a sync brought files: new ones, or others in their place
     void fileDownloaded(qint64 libraryId, const QString& key, bool ok, const QString& error);
     void remoteLibraryDeleted(qint64 libraryId, bool ok, const QString& error);
     void historyChanged();

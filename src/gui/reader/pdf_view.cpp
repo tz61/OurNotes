@@ -425,15 +425,17 @@ PdfView::~PdfView()
 
 void PdfView::open(const fs::path& path)
 {
-    doc_ = pdf::Document::open(path);
-    if (doc_->needsPassword())
+    auto doc = pdf::Document::open(path);
+    if (doc->needsPassword())
         throw Error("This PDF is password-protected.");
+    doc_ = std::move(doc);
     pageSizes_.clear();
     for (int i = 0; i < doc_->pageCount(); ++i) {
         auto s = doc_->pageSize(i);
         pageSizes_.push_back(QSizeF(s.width, s.height));
     }
     path_ = path;
+    ++files_;
     hideTranslation();
     cache_.clear();
     links_.clear();
@@ -443,10 +445,42 @@ void PdfView::open(const fs::path& path)
     relayout(false);
 }
 
+void PdfView::reopen(const fs::path& path)
+{
+    bubble_->finish(true);  // (what is being written, saved while its page is there)
+    closeTextEditor(true);
+    auto state = viewState();
+    auto before = std::move(doc_);
+    try {
+        open(path);
+    } catch (...) {
+        doc_ = std::move(before);
+        throw;
+    }
+    // nothing of the old pages' text or places
+    drag_ = Drag::None;
+    dragPage_ = -1;
+    pressedLink_.clear();
+    pressedAnn_.clear();
+    placePage_ = -1;
+    back_.clear();
+    forward_.clear();
+    hideLinkPreview();
+    hidePopup();
+    clearTextSelection();
+    clearFind();
+    ++generation_;  // (pages of the old file still on their way are not shown)
+    restoreViewState(state);
+}
+
 void PdfView::startWorker()
 {
     worker_ = std::make_unique<RenderWorker>(path_);
-    connect(worker_.get(), &RenderWorker::rendered, this, &PdfView::onRendered);
+    connect(worker_.get(), &RenderWorker::rendered, this,
+            [this, file = files_](int page, double scale, quint64 generation, bool thumbnail, bool dark, const QImage& image) {
+                if (file == files_)  // (not a page of the file shown before)
+                    onRendered(page, scale, generation, thumbnail, dark, image);
+            });
 }
 
 void PdfView::setReleaseDelays(int imagesMs, int allMs)

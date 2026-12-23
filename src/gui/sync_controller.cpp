@@ -164,6 +164,7 @@ void SyncController::syncNow()
         QMetaObject::invokeMethod(
             this,
             [this, ok, summary, report = std::move(report), target = t.name] {
+                bool files = report && report->downloaded > 0;
                 if (report)
                     history_->add(target, *report, ok, ss(summary.section('\n', 0, 0)));
                 else
@@ -175,6 +176,8 @@ void SyncController::syncNow()
                 AppContext::get().library().notifyRefresh();
                 emit AppContext::get().syncFinished();
                 emit finished(ok, summary);
+                if (files)
+                    emit filesDownloaded();
                 if (pendingAfterRun_)
                     autoTimer_.start(2000);
             },

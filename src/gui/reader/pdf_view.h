@@ -95,6 +95,9 @@ public:
     // Saves a comment being edited and closes it (before the view goes away).
     void finishComment();
     CommentBubble* commentBubble() const { return bubble_; }
+    // Another file in the place of the one shown (replaced in the library), at the same
+    // place. Throws, showing what it showed, when it cannot be opened.
+    void reopen(const fs::path& path);
     QImage annotationImage(const Json& annotation, double scale);
 
     bool hasTextSelection() const { return selAnchorPage_ >= 0 && selFocusPage_ >= 0; }
@@ -272,6 +275,7 @@ private:
     std::unique_ptr<pdf::Document> doc_;
     std::unique_ptr<RenderWorker> worker_;
     fs::path path_;
+    int files_ = 0;  // how many were opened (see reopen)
     QTimer releaseTimer_;  // hidden for a while: everything
     QTimer imagesTimer_;   // hidden for a moment: the rendered pages
     std::vector<QSizeF> pageSizes_;

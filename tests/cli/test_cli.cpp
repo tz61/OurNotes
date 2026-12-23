@@ -17,6 +17,7 @@
 #include "cli/commands.h"
 #include "cli/mcp_server.h"
 #include "core/config.h"
+#include "core/fulltext.h"
 #include "core/library.h"
 #include "core/sync/history.h"
 #include "pdf/document.h"
@@ -1483,4 +1484,93 @@ TEST_CASE("cli: mcp: annotations deleted, and only annotations, each told what i
     CHECK(!lib.item(mine, two));
     CHECK(lib.item(mine, kept));
     CHECK(lib.item(mine, pdf));
+}
+
+TEST_CASE("cli: replace-file: annotations, links and page stay; what no longer fits is listed; restored")
+{
+    Cli cli;
+    auto& lib = cli.lib;
+    auto mine = lib.defaultLibrary();
+    auto paper = jstr(lib.createItem(mine, Json{{"itemType", "journalArticle"}, {"title", "Slides"}}), "key");
+    auto three = cli.dir.path / "three.pdf", two = cli.dir.path / "two.pdf", turned = cli.dir.path / "turned.pdf";
+    writeManyPagesPdf(three, 3);
+    writeManyPagesPdf(two, 2);
+    writeSamplePdf(turned, 90);
+    auto pdf = jstr(lib.importAttachment(mine, three, paper), "key");
+    auto mark = [&](int page, const std::string& text, bool external = false) {
+        Json a{{"itemType", "annotation"},
+               {"parentItem", pdf},
+               {"annotationType", "highlight"},
+               {"annotationText", text},
+               {"annotationPosition", {{"pageIndex", page}, {"rects", Json::array({{72, 590, 200, 640}})}}}};
+        if (external)
+            a["annotationIsExternal"] = true;
+        return jstr(lib.createItem(mine, a), "key");
+    };
+    auto first = mark(0, "Page 1"), last = mark(2, "Page 3"), external = mark(1, "from the file", true);
+    lib.setSetting(mine, "lastPageIndex_" + pdf, 1);
+    auto positions = [&] {
+        std::map<std::string, Json> p;
+        for (auto& a : lib.annotations(mine, pdf))
+            p[jstr(a, "key")] = a["annotationPosition"];
+        return p;
+    };
+    auto before = positions();
+    auto link = cli.run({"link", pdf, "--page", "2"}).second;
+    auto run = [&](std::vector<std::string> words) {
+        std::ostringstream err;
+        auto* old = std::cerr.rdbuf(err.rdbuf());
+        auto [code, out] = cli.run(words);
+        std::cerr.rdbuf(old);
+        return std::tuple(code, out, err.str());
+    };
+
+    // by the item's key; the page the last annotation is on is gone
+    auto [code, out, err] = run({"replace-file", paper, pathString(two), "--title", "Slides v2"});
+    INFO(out << err);
+    CHECK(code == 0);
+    CHECK(out == pdf + "\n");
+    CHECK(err.find("1 annotation(s) on pages the new PDF does not have") != std::string::npos);
+    CHECK(err.find(last + "  highlight  p. 3") != std::string::npos);
+    CHECK(err.find(first) == std::string::npos);
+    CHECK(positions() == before);
+    CHECK(cli.run({"link", pdf, "--page", "2"}).second == link);
+    CHECK(lib.setting(mine, "lastPageIndex_" + pdf) == 1);
+    auto att = *lib.item(mine, pdf);
+    CHECK(jstr(att, "title") == "Slides v2");
+    CHECK(jstr(att, "filename") == "two.pdf");
+    CHECK(jstr(att, "parentItem") == paper);
+    CHECK(lib.fulltext().isIndexed(mine, pdf, jstr(att, "md5")));
+    CHECK(lib.fulltext().text(mine, pdf).find("Page 3") == std::string::npos);
+    CHECK(!jbool(*lib.item(mine, external), "annotationIsExternal"));  // (the new file does not draw it)
+
+    // the previous one back, by the tool
+    auto r = mcp(cli, {call(1, "replace_file", Json{{"key", pdf}, {"restore", true}}),
+                       call(2, "replace_file", Json{{"key", pdf}}),
+                       call(3, "replace_file", Json{{"key", pdf}, {"file", pathString(turned)}})},
+                 true);
+    REQUIRE(r.size() == 3);
+    CHECK(!answer(r[0]).second);
+    CHECK(answer(r[1]).second);  // no file
+    auto [text, failed] = answer(r[2]);
+    INFO(text);
+    CHECK(!failed);
+    CHECK(text.find("on pages of another size") != std::string::npos);
+    CHECK(text.find(first) != std::string::npos);
+    CHECK(positions() == before);
+    CHECK(mcp(cli, {call(1, "replace_file", Json{{"key", pdf}, {"restore", true}})})[0].contains("error"));
+    CHECK(std::get<0>(run({"replace-file", pdf, "--restore"})) == 0);
+    CHECK(jstr(*lib.item(mine, pdf), "filename") == "three.pdf");
+    CHECK(jstr(*lib.item(mine, pdf), "title") == "PDF");
+
+    // refused, and nothing changed: not a PDF, no file, a linked file
+    auto words = cli.dir.path / "words.pdf";
+    std::ofstream(words) << "not a PDF";
+    auto linked = jstr(lib.importAttachment(mine, two, paper, true), "key");
+    auto md5 = jstr(*lib.item(mine, pdf), "md5");
+    CHECK(std::get<0>(run({"replace-file", pdf, pathString(words)})) == 1);
+    CHECK(std::get<0>(run({"replace-file", pdf, pathString(cli.dir.path / "none.pdf")})) == 1);
+    CHECK(std::get<0>(run({"replace-file", pdf})) == 1);
+    CHECK(std::get<0>(run({"replace-file", linked, pathString(three)})) == 1);
+    CHECK(jstr(*lib.item(mine, pdf), "md5") == md5);
 }

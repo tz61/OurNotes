@@ -572,3 +572,58 @@ TEST_CASE("items: a stored file kept under its own long name (as Zotero's import
     std::ofstream(lib.storageDir() / (std::string(250, 'x') + ".pdf")) << "x";
     CHECK(lib.attachmentFile(id, out).parent_path() == dir);
 }
+
+TEST_CASE("an attachment's file replaced: the attachment stays, the files it had are kept and come back")
+{
+    TempDir tmp;
+    Library lib(tmp.path / "data");
+    auto id = lib.defaultLibrary();
+    auto write = [&](const char* name, const std::string& text) {
+        auto p = tmp.path / name;
+        std::ofstream(p, std::ios::binary) << text;
+        return p;
+    };
+    auto item = jstr(lib.createItem(id, Json{{"itemType", "journalArticle"}, {"title", "Paper"}}), "key");
+    auto key = jstr(lib.importAttachment(id, write("one.pdf", "first"), item, false, "Draft"), "key");
+    auto fileNow = [&] { return lib.attachmentFile(id, *lib.item(id, key)); };
+    auto first = fileNow();
+    lib.setReaderState(key, Json{{"pageIndex", 3}});
+
+    auto kept = lib.replaceAttachmentFile(id, key, write("two.pdf", "the second"), "Final");
+    auto att = *lib.item(id, key);
+    CHECK(jstr(att, "filename") == "two.pdf");
+    CHECK(jstr(att, "title") == "Final");
+    CHECK(jstr(att, "parentItem") == item);
+    CHECK(jstr(att, "md5") == md5Hex("the second"));
+    CHECK(readFile(fileNow()) == "the second");
+    CHECK(!fs::exists(first));
+    CHECK(readFile(kept) == "first");
+    CHECK(lib.readerState(key)["pageIndex"] == 3);
+
+    // the same name again; the last one replaced comes back first, with its title
+    auto same = tmp.path / "new" / "two.pdf";
+    fs::create_directories(same.parent_path());
+    std::ofstream(same) << "third";
+    lib.replaceAttachmentFile(id, key, same);
+    CHECK(jstr(*lib.item(id, key), "filename") == "two.pdf");
+    CHECK(jstr(*lib.item(id, key), "title") == "Final");
+    CHECK(readFile(fileNow()) == "third");
+    REQUIRE(lib.previousFiles(key).size() == 2);
+    CHECK(readFile(lib.previousFiles(key)[0]) == "the second");
+    lib.restorePreviousFile(id, key);
+    CHECK(readFile(fileNow()) == "the second");
+    REQUIRE(lib.previousFiles(key).size() == 2);
+    CHECK(readFile(lib.previousFiles(key)[0]) == "third");  // (and back again)
+    CHECK(readFile(lib.previousFiles(key)[1]) == "first");
+
+    // the same bytes: only the name; nothing more is kept
+    CHECK(lib.replaceAttachmentFile(id, key, write("renamed.pdf", "the second")).empty());
+    CHECK(jstr(*lib.item(id, key), "filename") == "renamed.pdf");
+    CHECK(lib.previousFiles(key).size() == 2);
+
+    CHECK_THROWS(lib.replaceAttachmentFile(id, key, fileNow()));
+    CHECK_THROWS(lib.replaceAttachmentFile(id, key, tmp.path / "none.pdf"));
+    CHECK_THROWS(lib.replaceAttachmentFile(id, item, same));
+    fs::remove(fileNow());  // not downloaded: nothing to keep
+    CHECK_THROWS(lib.replaceAttachmentFile(id, key, same));
+}
