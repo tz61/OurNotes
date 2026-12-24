@@ -1373,6 +1373,45 @@ TEST_CASE("a note's formulas, and a picture that is not here: Qt Quick goes to f
     rig.shot("note-not-here");
 }
 
+TEST_CASE("a formula in a line stands on it as its words do")
+{
+    Rig rig(false);
+    for (std::string before : {"", "\xE4\xB8\xAD\xE6\x96\x87 "}) {
+        CAPTURE(before);
+        // an x of the text, and one of a formula
+        auto note = jstr(rig.lib.createItem(rig.library, Json{{"itemType", "note"},
+            {"note", "<p>" + before + "xx <span class=\"math\">$\\mathrm{xx}$</span></p>"}}), "key");
+        if (before.empty())
+            rig.begin();
+        QMetaObject::invokeMethod(rig.window, "openNote", Q_ARG(QVariant, qs(note)));
+        REQUIRE(QTest::qWaitFor([&] { return rig.find("noteText") && rig.find("noteText")->isVisible(); }));
+        QTest::qWait(700);
+        auto* text = rig.find("noteText");
+        auto* doc = text->property("textDocument").value<QQuickTextDocument*>()->textDocument();
+        const int length = doc->characterCount() - 1;
+        auto lowest = [&](int from, int to, const QImage& seen) {
+            QRectF start, end;
+            QMetaObject::invokeMethod(text, "positionToRectangle", Q_RETURN_ARG(QRectF, start), Q_ARG(int, from));
+            QMetaObject::invokeMethod(text, "positionToRectangle", Q_RETURN_ARG(QRectF, end), Q_ARG(int, to));
+            QPointF p = text->mapToScene(start.topLeft()), q = text->mapToScene(end.topLeft());
+            for (int y = int(p.y() + 40); y > p.y() - 10; --y)
+                for (int x = int(p.x()) + 2; x < q.x() - 2; ++x)
+                    if (seen.pixelColor(x, y).lightness() < 120)
+                        return y;
+            return -1;
+        };
+        auto seen = rig.window->grabWindow().convertToFormat(QImage::Format_RGB32);
+        int words = lowest(length - 4, length - 2, seen), formula = lowest(length - 1, length, seen);
+        CHECK(words > 0);
+        CAPTURE(words);
+        CAPTURE(formula);
+        CHECK(std::abs(words - formula) <= 1);
+        rig.shot(before.empty() ? "on-the-line" : "on-the-line-chinese");
+        QMetaObject::invokeMethod(rig.window, "back");
+        QTest::qWait(500);
+    }
+}
+
 TEST_CASE("Android: the font of Chinese characters is that of the device's languages")
 {
     CHECK(hanFont({"en-US", "en"}) == "Noto Sans CJK SC");

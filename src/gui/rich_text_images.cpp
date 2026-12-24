@@ -172,7 +172,7 @@ FittedImageHandler::Geometry FittedImageHandler::geometry(QTextDocument* doc, in
     if (parseMathResourceName(img.name(), &latex, &display)) {
         QFont font = formatFont(doc, format);
         auto m = renderMath(latex, display, QFontInfo(font).pixelSize() * 1.2, color(format), dpr);
-        // Qt centres AlignMiddle objects on half the x-height; pad the box so that
+        // Qt centres AlignMiddle objects a quarter of the x-height above the line; pad the box so that
         // the formula's own baseline lands on the text baseline.
         QFontMetricsF metrics(font);
         qreal halfX = metrics.xHeight() / 2;
@@ -233,6 +233,16 @@ FittedImageHandler::Geometry FittedImageHandler::geometry(QTextDocument* doc, in
         if (block.length() == 2 && (block.blockFormat().alignment() & Qt::AlignHCenter) && avail - 1 > g.size.width()) {
             g.left = (avail - 1 - g.size.width()) / 2;
             g.size.setWidth(avail - 1);
+        }
+        // Qt Quick puts the middle of it in the middle of its line, not where the layout did
+        // (a quarter of the x-height over what the words stand on): a little above them, and
+        // more with Chinese characters in the line. Room over it (or under it) brings it back.
+        // (Being laid out, its line is none yet.)
+        auto line = block.layout() ? block.layout()->lineForTextPosition(pos - block.position()) : QTextLine();
+        if (line.isValid() && img.verticalAlignment() == QTextCharFormat::AlignMiddle) {
+            qreal high = (line.ascent() - line.descent() - QFontMetricsF(formatFont(doc, format)).xHeight() / 2) / 2;
+            g.size.rheight() += 2 * std::abs(high);
+            g.top += std::max<qreal>(0, 2 * high);
         }
     }
     return g;
