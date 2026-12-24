@@ -216,6 +216,21 @@ std::optional<Json> HttpTransport::status()
     }
 }
 
+std::optional<HttpTransport::Translated> HttpTransport::translate(const std::string& text, const std::string& target)
+{
+    client_->set_connection_timeout(5);  // (someone waits for it)
+    client_->set_read_timeout(40);
+    try {
+        Json body{{"text", text}, {"target", target}};
+        auto j = request("POST", apiPath("/translate"), &body);
+        return Translated{jstr(j, "text"), jstr(j, "source")};
+    } catch (const SyncError& e) {
+        if (e.status == 404 || e.status == 501)
+            return std::nullopt;
+        throw;
+    }
+}
+
 void HttpTransport::abort()
 {
     aborted_ = true;

@@ -4,5 +4,6 @@ add_library(ournotes_sync STATIC
     http_transport.cpp
     server_api.cpp
     change_watcher.cpp
+    translation_service.cpp
 )
 target_link_libraries(ournotes_sync PUBLIC ournotes_core on_httplib)

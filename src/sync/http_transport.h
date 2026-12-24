@@ -43,6 +43,12 @@ public:
     std::optional<LibrariesState> awaitLibraries(const std::string& known, int wait) override;
     void abort() override;  // (the one call that may come from another thread)
     std::optional<Json> status() override;
+    struct Translated {
+        std::string text;
+        std::string source;  // the language it was in
+    };
+    // By the server with its owner's key; nullopt: it has none, or is from before 0.3.5
+    std::optional<Translated> translate(const std::string& text, const std::string& target);
 
 private:
     std::string apiPath(const std::string& path) const;

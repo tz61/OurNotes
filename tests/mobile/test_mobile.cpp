@@ -61,6 +61,7 @@
 #include "sync/http_transport.h"
 #include "sync/server_api.h"
 #include "sync/store.h"
+#include "sync/translation_service.h"
 #include "sync/sync_test_util.h"
 
 using namespace on;
@@ -3916,10 +3917,10 @@ struct Served {
     TempDir dir;
     sync::Store store{dir / "server"};
     httplib::Server http;
-    sync::ApiServer api{store};
+    sync::ApiServer api;
     std::string url;
     std::thread thread;
-    explicit Served(const std::string& user)
+    explicit Served(const std::string& user, sync::ServerOptions options = {}) : api(store, std::move(options))
     {
         store.createUser(user, "secret-word");
         api.mount(http);
@@ -3986,6 +3987,141 @@ void openTool(Rig& rig, const char* row, const char* page)
 }
 
 } // namespace
+
+static QStringList crowded(QQuickWindow* window, qreal cut);
+
+TEST_CASE("what the server has translated this month, in the settings and on the storage page")
+{
+    TempDir keys;
+    sync::ServerOptions options;
+    options.translation = std::make_shared<sync::TranslationService>(keys.path, [](const std::string&, const std::string& text, const std::string&) {
+        return sync::TranslationService::Answer{text, "en"};
+    });
+    Served server("ada", options);
+    Rig rig;
+    rig.config.set("/sync/auto", false);
+    SyncTarget target;
+    target.id = "t";
+    target.kind = "remote";
+    target.url = server.url;
+    target.username = "ada";
+    target.token = sync::HttpTransport::login(server.url, "ada", "secret-word", "phone");
+    rig.config.upsertTarget(target);
+    rig.config.setActiveTarget("t");
+    auto settings = [&] {
+        rig.call("openSettings");
+        REQUIRE(QTest::qWaitFor([&] { return rig.find("translatedThisMonth") != nullptr; }));
+        QTest::qWait(700);
+        return rig.find("translatedThisMonth");
+    };
+    auto back = [&] { rig.call("back"); QTest::qWait(450); };
+    // no key: nothing is said of it
+    CHECK_FALSE(settings()->isVisible());
+    back();
+    options.translation->setKey("k", 480000);
+    REQUIRE(options.translation->translate(std::string(4800, 'a'), "en").source == "en");
+    for (int i = 0; i < 24; ++i)
+        options.translation->translate(std::string(4800, 'a'), "en");  // a quarter of it
+    auto* row = settings();
+    REQUIRE(QTest::qWaitFor([&] { return row->isVisible(); }));
+    CHECK(row->property("value").toString() == "120,000 of 480,000 characters");
+    CHECK(row->property("part").toDouble() == doctest::Approx(0.25));
+    CHECK(row->property("subtitle").toString().contains("starts anew on 1 "));
+    auto* page = rig.find("settingsPage");
+    for (auto* f : page->findChildren<QQuickItem*>())
+        if (f->inherits("QQuickFlickable") && f->height() > 400)
+            f->setProperty("contentY", row->mapToItem(f, {0, 0}).y() + f->property("contentY").toReal() - 400);
+    QTest::qWait(200);
+    rig.shot("settings-allowance");
+    CHECK(crowded(rig.window, 0).isEmpty());
+    back();
+    openTool(rig, "toolStorage", "storagePage");
+    REQUIRE(QTest::qWaitFor([&] { return !rig.app->tools()->looking(); }, 10000));
+    REQUIRE(QTest::qWaitFor([&] { return rig.find("serverTranslated")->isVisible(); }));
+    CHECK(rig.find("serverTranslated")->property("value").toString() == "120,000 of 480,000 characters");
+    for (auto* f : rig.find("storagePage")->findChildren<QQuickItem*>())
+        if (f->inherits("QQuickFlickable") && f->height() > 400)
+            f->setProperty("contentY", rig.find("serverTranslated")->mapToItem(f, {0, 0}).y() + f->property("contentY").toReal() - 500);
+    QTest::qWait(200);
+    rig.shot("storage-allowance");
+}
+
+TEST_CASE("translated by the server that has a key for it, else as the device can by itself")
+{
+    TempDir keys;
+    std::atomic<int> byServer{0}, byOther{0};
+    std::atomic<bool> refuses{false}, otherFails{false};
+    sync::ServerOptions options;
+    options.translation = std::make_shared<sync::TranslationService>(keys.path, [&](const std::string&, const std::string& text, const std::string& target) {
+        ++byServer;
+        if (refuses)
+            throw sync::SyncError("Google does not translate for this server: no", 502);
+        return sync::TranslationService::Answer{target + " of " + text + " by the server", "en"};
+    });
+    Served with("ada", options), without("ada");
+    auto other = [&](const std::string& text, const std::string&) {
+        ++byOther;
+        if (otherFails)
+            throw Error("the other way fails");
+        formats::Translation t;
+        t.text = text + " by the other";
+        t.source = "en";
+        return t;
+    };
+    Rig rig;
+    auto use = [&](const Served* server) {
+        rig.config.setActiveTarget("");
+        if (!server)
+            return;
+        SyncTarget target;
+        target.id = "t";
+        target.kind = "remote";
+        target.url = server->url;
+        target.username = "ada";
+        target.token = sync::HttpTransport::login(server->url, "ada", "secret-word", "phone");
+        rig.config.upsertTarget(target);
+        rig.config.setActiveTarget("t");
+    };
+    auto ask = [&] {
+        byServer = byOther = 0;
+        return gui::usualTranslate(other)("motion", "zh-CN").text;
+    };
+    // no server, one from before, one without a key
+    CHECK(ask() == "motion by the other");
+    use(&without);
+    CHECK(ask() == "motion by the other");
+    options.translation->setKey("k", 1000);
+    use(&with);
+    CHECK(ask() == "zh-CN of motion by the server");
+    CHECK(byOther == 0);
+    // it refuses: the other way; that fails as well: what the server said, the first asked
+    refuses = true;
+    CHECK(ask() == "motion by the other");
+    CHECK(byServer == 1);
+    otherFails = true;
+    CHECK_THROWS_WITH(ask(), doctest::Contains("for this server: no"));
+    // one without is not asked each time
+    otherFails = refuses = false;
+    use(&without);
+    options.translation->setKey("", 0);
+    use(&with);
+    CHECK(ask() == "motion by the other");
+    options.translation->setKey("k", 1000);
+    CHECK(ask() == "motion by the other");
+    CHECK(byServer == 0);
+    // one that is not there: neither, and what the other way says is what went wrong
+    Served* gone = new Served("ada", options);
+    use(gone);
+    delete gone;
+    CHECK(ask() == "motion by the other");
+    otherFails = true;
+    CHECK_THROWS_WITH(ask(), "the other way fails");
+    otherFails = false;
+#ifndef Q_OS_IOS
+    // from the reader, with nothing put in place
+    CHECK_FALSE(Translator::service());
+#endif
+}
 
 TEST_CASE("two servers: each has its own library here; a touch goes from one to the other, and nothing goes with it")
 {

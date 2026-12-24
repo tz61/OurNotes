@@ -1,9 +1,16 @@
 #include "gui/translation.h"
 
+#include <QDateTime>
 #include <QLocale>
+#include <QObject>
+
+#include <chrono>
+#include <map>
+#include <mutex>
 
 #include "gui/app_context.h"
 #include "gui/common.h"
+#include "sync/http_transport.h"
 
 namespace on::gui {
 
@@ -85,6 +92,76 @@ QString cleanForTranslation(const QString& text, int most, bool* cut)
     if (cut)
         *cut = longer;
     return out;
+}
+
+QString TranslationAllowance::inWords() const
+{
+    QLocale english(QLocale::English);
+    return QObject::tr("%1 of %2 characters").arg(english.toString(used), english.toString(limit));
+}
+
+QString TranslationAllowance::startsAnew()
+{
+    auto today = QDateTime::currentDateTimeUtc().date();  // (the server counts by it)
+    return QLocale(QLocale::English).toString(QDate(today.year(), today.month(), 1).addMonths(1), "d MMMM");
+}
+
+std::optional<TranslationAllowance> translationAllowance(const Json& status)
+{
+    if (!status.is_object() || !status.contains("translation") || !status["translation"].is_object())
+        return std::nullopt;
+    auto& t = status["translation"];
+    return TranslationAllowance{(qint64)jint(t, "used"), (qint64)jint(t, "limit")};
+}
+
+Translate usualTranslate(Translate otherwise)
+{
+    if (!otherwise)
+        otherwise = [](const std::string& text, const std::string& target) { return formats::translate(text, target); };
+    auto* ctx = AppContext::tryGet();
+    auto server = ctx ? ctx->config().activeTarget() : std::nullopt;
+    if (!server || server->kind != "remote")
+        return otherwise;
+    return [server = *server, otherwise](const std::string& text, const std::string& target) {
+        // One that has no key, or is out of reach, is not asked again for a while
+        using Clock = std::chrono::steady_clock;
+        static std::mutex mutex;
+        static std::map<std::string, Clock::time_point> notUntil;
+        auto notFor = [&](std::chrono::seconds time) {
+            std::lock_guard lock(mutex);
+            notUntil[server.url] = Clock::now() + time;
+        };
+        bool ask = [&] {
+            std::lock_guard lock(mutex);
+            auto it = notUntil.find(server.url);
+            return it == notUntil.end() || Clock::now() >= it->second;
+        }();
+        std::string said;
+        if (ask) {
+            try {
+                if (auto answer = sync::HttpTransport(server.url, server.token, server.verifyTls).translate(text, target)) {
+                    formats::Translation t;
+                    t.text = answer->text;
+                    t.source = answer->source;
+                    t.target = target;
+                    return t;
+                }
+                notFor(std::chrono::minutes(2));
+            } catch (const sync::SyncError& e) {
+                if (e.status == 0)
+                    notFor(std::chrono::seconds(30));
+                else
+                    said = e.what();  // (that the server is away is known, or shown elsewhere)
+            }
+        }
+        try {
+            return otherwise(text, target);
+        } catch (const std::exception&) {
+            if (said.empty())
+                throw;
+        }
+        throw Error(said);
+    };
 }
 
 Translated translateText(const std::string& text, const std::string& target, const Translate& translate,

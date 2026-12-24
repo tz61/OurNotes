@@ -297,7 +297,11 @@ AppPage {
                 title: qsTr("Translation")
                 remark: translating.otherName === "" ? qsTr("Of words chosen in a PDF, by %1.").arg(translating.by)
                     : qsTr("Of words chosen in a PDF, by %1. What is in %2 already is translated into %3.").arg(translating.by).arg(translating.targetName).arg(translating.otherName)
-                Translator { id: translating }
+                Translator { id: translating; Component.onCompleted: askAllowance() }
+                Connections {
+                    target: App
+                    function onAccountChanged() { translating.askAllowance() }
+                }
                 CardRow {
                     objectName: "translateTo"
                     icon_: "translate"
@@ -305,6 +309,14 @@ AppPage {
                     value: translating.targetName
                     leads: true
                     onClicked: languages.open()
+                }
+                PartRow {
+                    objectName: "translatedThisMonth"
+                    visible: translating.allowance.said !== undefined
+                    text: qsTr("This month")
+                    value: translating.allowance.said ?? ""
+                    part: translating.allowance.part ?? 0
+                    subtitle: visible ? qsTr("Your server's, starts anew on %1").arg(translating.allowance.again) : ""
                 }
             }
 

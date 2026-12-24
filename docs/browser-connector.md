@@ -21,6 +21,9 @@ Click the OurNotes button, or press **Alt+Shift+O** (changeable at
 `chrome://extensions/shortcuts`). The popup shows what the page would be saved as and
 where: the library or collection selected in OurNotes' library tab, or another one (of
 any library you can change), with the page's keywords as tags, which you can change.
+To choose another one, click the field: the collections are a tree, closed until you open
+one with the arrow before it; a click on a name chooses it. Type to find one by its name.
+With the keyboard, ↑ and ↓ go through them, → and ← open and close, Enter chooses.
 Nothing is saved until you click **Done** (or press Enter in the tags field): *Cancel*,
 Esc, or clicking elsewhere in the browser (which closes the popup) saves nothing, so a
 click on the button by mistake costs nothing. Once Done is clicked the page is saved

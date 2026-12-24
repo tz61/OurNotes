@@ -23,6 +23,7 @@
 #include "gui/common.h"
 #include "gui/fancy_progress.h"
 #include "gui/sync_controller.h"
+#include "gui/translation.h"
 
 namespace on::gui {
 
@@ -148,6 +149,11 @@ StorageWindow::StorageWindow(QWidget* parent) : QDialog(parent)
     targetFiles_ = new QLabel(targetDetails_);
     targetFiles_->setObjectName("targetFiles");
     tf->addRow(tr("Attachment files:"), targetFiles_);
+    targetTranslated_ = new QLabel(targetDetails_);
+    targetTranslated_->setObjectName("targetTranslated");
+    targetTranslated_->setToolTip(tr("What the server has translated with its key for Google's Cloud Translation"));
+    tf->addRow(tr("Translations:"), targetTranslated_);
+    targetForm_ = tf;
     dv->addLayout(tf);
     targetLibraries_ = newTable({tr("Library"), tr("Access"), tr("Version"), tr("Items"), tr("Notes"),
                                  tr("Annotations"), tr("Files"), tr("Size")},
@@ -326,6 +332,10 @@ void StorageWindow::showTarget(const Json& status, const Json& info, const QStri
     targetDatabase_->setText(bytes(status, "database"));
     auto stored = status.value("files", Json::object());
     targetFiles_->setText(tr("%1, %2 (everyone's)").arg(files(stored, "count"), bytes(stored, "bytes")));
+    auto translated = translationAllowance(status);
+    targetForm_->setRowVisible(targetTranslated_, translated.has_value());
+    if (translated)
+        targetTranslated_->setText(tr("%1 this month; starts anew on %2").arg(translated->inWords(), translated->startsAnew()));
     for (auto& l : status.value("libraries", Json::array())) {
         auto* row = new QTreeWidgetItem(targetLibraries_,
                                         {jqs(l, "name"), jqs(l, "role"), number(l, "version"), number(l, "items"),

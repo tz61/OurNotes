@@ -4,6 +4,7 @@
 
 #include "core/json.h"
 
+class QFormLayout;
 class QGroupBox;
 class QLabel;
 class QTreeWidget;
@@ -51,6 +52,8 @@ private:
     QLabel* server_;
     Disk targetDisk_;
     QLabel* targetDatabase_;
+    QLabel* targetTranslated_;
+    QFormLayout* targetForm_;
     QLabel* targetFiles_;
     QTreeWidget* targetLibraries_;
 

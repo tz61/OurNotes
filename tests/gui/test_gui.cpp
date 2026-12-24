@@ -122,6 +122,7 @@
 #include "gui/reader/reader_tab.h"
 #include "gui/reader/translation_popup.h"
 #include "gui/update_check.h"
+#include "gui/translation.h"
 #include "sync/local_transport.h"
 
 using namespace on;
@@ -8029,6 +8030,7 @@ TEST_CASE("storage window: this computer's disk and libraries, and the sync targ
     CHECK(there->topLevelItem(0)->text(3) == "1");  // items
     CHECK(there->topLevelItem(0)->text(6) == "1");  // files
     CHECK(window.findChild<QLabel*>("server")->text().startsWith("a folder"));
+    CHECK_FALSE(window.findChild<QLabel*>("targetTranslated")->isVisible());  // (only a server does that)
     CHECK(window.findChild<QLabel*>("targetDisk")->text().contains("free of"));
     // an attachment whose file is not here: counted apart, named in its tooltip
     env.library.createItem(env.lib, Json{{"itemType", "attachment"},
@@ -8047,6 +8049,19 @@ TEST_CASE("storage window: this computer's disk and libraries, and the sync targ
         CHECK(bar->fraction() > 0);
     if (auto dir = qEnvironmentVariable("OURNOTES_TEST_SNAPSHOT_DIR"); !dir.isEmpty())
         window.grab().save(dir + "/storage-window.png");
+}
+
+TEST_CASE("what a server has translated this month, from its status")
+{
+    CHECK_FALSE(translationAllowance(Json()));
+    CHECK_FALSE(translationAllowance(Json{{"version", "0.2.4"}}));
+    CHECK_FALSE(translationAllowance(Json{{"translation", nullptr}}));  // (no key)
+    auto a = translationAllowance(Json{{"translation", {{"used", 1234}, {"limit", 480000}}}});
+    REQUIRE(a);
+    CHECK(a->inWords() == "1,234 of 480,000 characters");
+    CHECK(a->part() == doctest::Approx(0.00257).epsilon(0.01));
+    CHECK(TranslationAllowance{5, 0}.part() == 1);
+    CHECK(TranslationAllowance::startsAnew().startsWith("1 "));
 }
 
 TEST_CASE("storage window: the server line has the window's width and shows all of its text, also on macOS")

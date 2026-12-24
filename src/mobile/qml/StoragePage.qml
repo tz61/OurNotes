@@ -149,6 +149,15 @@ ScrollPage {
             value: page.there.database ?? ""
         }
         Room { disk: page.there.disk }
+        PartRow {
+            readonly property var of_: page.there.translated ?? ({})
+            objectName: "serverTranslated"
+            visible: of_.said !== undefined
+            text: qsTr("Translated")
+            value: of_.said ?? ""
+            part: of_.part ?? 0
+            subtitle: visible ? qsTr("This month; starts anew on %1").arg(of_.again) : ""
+        }
     }
     Libraries { title: qsTr("Libraries on the server"); all: page.there.libraries ?? [] }
 }

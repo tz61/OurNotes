@@ -2,9 +2,11 @@
 
 #include <QString>
 
+#include "core/json.h"
 #include "formats/translate.h"
 
 #include <functional>
+#include <optional>
 #include <string>
 
 // What the desktop's translation popup and the phone's translation card have in common.
@@ -27,6 +29,20 @@ struct Translated {
     QString error;             // empty: it went well
 };
 using Translate = std::function<formats::Translation(const std::string& text, const std::string& target)>;
+// What translates, as things are now (to be called on the main thread, the result on another):
+// the ournotesd server in use, if it has a key for that, so that every device gives the same;
+// where it has none or is out of reach, `otherwise`: Google Translate as its own page asks it,
+// unless told.
+Translate usualTranslate(Translate otherwise = {});
+// What the server in use has translated this month with its key, of what it may
+struct TranslationAllowance {
+    qint64 used = 0, limit = 0;  // characters
+    double part() const { return limit > 0 ? double(used) / double(limit) : used > 0 ? 1 : 0; }
+    QString inWords() const;     // "1,234 of 480,000 characters"
+    static QString startsAnew();  // the day it does: "1 January"
+};
+std::optional<TranslationAllowance> translationAllowance(const Json& status);  // of its /status; none: it has no key
+
 // Goes online: from a worker thread. What is in `target` already is translated into `other`
 // (empty: there is none).
 Translated translateText(const std::string& text, const std::string& target, const Translate& translate,

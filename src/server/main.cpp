@@ -28,6 +28,7 @@
 #include "ournotes/version.h"
 #include "sync/server_api.h"
 #include "sync/store.h"
+#include "sync/translation_service.h"
 
 using namespace on;
 using namespace on::sync;
@@ -230,7 +231,7 @@ std::string readSecretLine()
     }
 #endif
     if (!ok)
-        throw UsageError("no password given");
+        throw UsageError("nothing given");
     if (!line.empty() && line.back() == '\r')
         line.pop_back();
     return line;
@@ -310,6 +311,7 @@ int cmdServe(const Args& a)
         opts.maxUploadBytes = parseInt(a.get("max-upload-mb"), "upload limit", 1, 1 << 24) << 20;
 
     Store store(dir);
+    opts.translation = std::make_shared<TranslationService>(dir);
     std::unique_ptr<httplib::Server> svr;
     if (!cert.empty()) {
 #ifdef CPPHTTPLIB_SSL_ENABLED
@@ -465,6 +467,40 @@ int cmdUnshare(const Args& a)
     return 0;
 }
 
+int cmdTranslateKey(const Args& a)
+{
+    TranslationService service(dataDir(a));
+    auto state = [&] {
+        std::printf("%lld of %lld characters used this month\n", (long long)service.used(), (long long)service.limit());
+    };
+    if (a.has("remove")) {
+        service.setKey({}, 0);
+        std::printf("the key is removed; this server does not translate any more\n");
+        return 0;
+    }
+    if (a.has("status")) {
+        std::printf(service.configured() ? "there is a key\n" : "there is no key\n");
+        state();
+        return 0;
+    }
+    int64_t limit = a.has("limit") ? parseInt(a.get("limit"), "limit", 0, 1000000000) : TranslationService::kMonthlyLimit;
+    if (stdinIsTerminal())
+        std::cerr << "Google Cloud API key (it is not shown): " << std::flush;
+    auto key = trim(readSecretLine());
+    if (key.empty() || key.find_first_of(" \t\"'") != std::string::npos)
+        throw UsageError("that is not a key");
+    service.setKey(key, limit);
+    std::printf("the key is kept in the data directory, for this account alone; at most %lld characters a month\n", (long long)limit);
+    try {
+        auto answer = service.translate("Good morning", "zh-CN");
+        std::printf("it works: Good morning -> %s\n", answer.text.c_str());
+    } catch (const SyncError& e) {
+        std::printf("but it does not work yet: %s\n", e.what());
+        return 1;
+    }
+    return 0;
+}
+
 int cmdVersion(const Args&)
 {
 #ifdef CPPHTTPLIB_SSL_ENABLED
@@ -503,6 +539,12 @@ const std::vector<Command>& commands()
         {"share", "share UID USER [--role read|write]", "Give a user access to a library (default role: write).",
          {"role"}, {}, 2, 2, cmdShare},
         {"unshare", "unshare UID USER", "Remove a user's access to a library.", {}, {}, 2, 2, cmdUnshare},
+        {"translate-key", "translate-key [--limit N | --status | --remove]",
+         "Give the server a key of Google's Cloud Translation API, with which it translates for\n"
+         "those signed in to it. The key is asked for (or one line is read from stdin when it is\n"
+         "not a terminal), kept in the data directory and tried once. --limit: at most N characters\n"
+         "a month (default 480000; Google gives 500000 for nothing). No restart is needed.",
+         {"limit"}, {"status", "remove"}, 0, 0, cmdTranslateKey},
         {"version", "version", "Print the version.", {}, {}, 0, 0, cmdVersion},
     };
     return cmds;

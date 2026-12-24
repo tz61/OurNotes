@@ -40,9 +40,7 @@ QString dim(const QWidget* w) { return w->palette().color(QPalette::PlaceholderT
 
 TranslationPopup::Translator& TranslationPopup::translator()
 {
-    static Translator t = [](const std::string& text, const std::string& target) {
-        return formats::translate(text, target);
-    };
+    static Translator t;
     return t;
 }
 
@@ -169,7 +167,7 @@ void TranslationPopup::request()
     showBody(QStringLiteral("<span style=\"color:%1\">%2</span>").arg(dim(this), tr("Translating…")));
     QPointer<TranslationPopup> self(this);
     auto target = ss(to_->currentData().toString());
-    std::thread([self, generation, text = ss(text_), target, fn = translator()] {
+    std::thread([self, generation, text = ss(text_), target, fn = translator() ? translator() : usualTranslate()] {
         auto t = translateText(text, target, fn);
         auto* app = QCoreApplication::instance();
         if (!app)

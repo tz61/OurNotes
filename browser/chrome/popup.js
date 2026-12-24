@@ -100,15 +100,8 @@ async function prepare() {
   $('form').hidden = false;
   $('title').textContent = title;
   $('kind').textContent = typeLabels[page.isPdf ? 'attachment' : page.item.itemType] || '';
-  const select = $('target');
-  select.textContent = '';
-  for (const t of places.targets || []) {
-    const option = document.createElement('option');
-    option.value = t.id;
-    option.textContent = ' '.repeat(t.depth) + t.name;  // collections indented under their library
-    select.append(option);
-  }
-  select.value = places.target;
+  $('target').places = places.targets || [];
+  $('target').value = places.target;
   $('tags').value = page.isPdf ? '' : (page.item.tags || []).join(', ');
   if (page.isPdf) pdfStatus('The PDF; OurNotes looks up its details.');
   else if (page.pdfUrl) pdfStatus('With its PDF.');
@@ -147,5 +140,6 @@ $('cancel').addEventListener('click', () => window.close());
 $('tags').addEventListener('keydown', (e) => {
   if (e.key === 'Enter') save();
 });
+$('target').addEventListener('change', () => $('done').focus());  // (Enter saves it there)
 $('retry').addEventListener('click', prepare);
 prepare();

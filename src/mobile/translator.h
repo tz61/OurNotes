@@ -3,14 +3,15 @@
 #include <QObject>
 #include <QStringList>
 #include <QVariantList>
+#include <QVariantMap>
 #include <QtQmlIntegration/qqmlintegration.h>
 
 #include "gui/translation.h"
 
 namespace on::mobile {
 
-// Words out of a PDF, translated by Google Translate as on the desktop (gui/translation.h), on
-// iOS by the system itself (Google takes the app's requests there for automated ones): into
+// Words out of a PDF, translated as on the desktop (gui/translation.h): by the server, if it has
+// a key for Google Translate; else on iOS by the system itself, elsewhere as Google's page does: into
 // the language that was chosen, else into English; what is in it already, into the next of the
 // device's own languages (else an English paper would be given back as it is).
 class Translator : public QObject {
@@ -30,9 +31,12 @@ class Translator : public QObject {
     Q_PROPERTY(QString intoName READ intoName NOTIFY changed)    // which of the two it was put into
     Q_PROPERTY(QVariantList languages READ languages CONSTANT)  // [{code, name}]
     Q_PROPERTY(QString by READ by CONSTANT)  // whom it is translated by
+    // What the server has translated this month: {said, part, again}; empty: it has no key, or
+    // askAllowance() has not been answered
+    Q_PROPERTY(QVariantMap allowance READ allowance NOTIFY allowanceChanged)
 public:
     using QObject::QObject;
-    static gui::Translate& service();  // (tests put one of their own)
+    static gui::Translate& service();  // in place of the usual one, for tests
     static QStringList& deviceLanguages();  // as the user has put them in order
 
     bool busy() const { return busy_; }
@@ -52,12 +56,16 @@ public:
     QVariantList languages() const;
     QString by() const;
 
+    QVariantMap allowance() const { return allowance_; }
+    Q_INVOKABLE void askAllowance();
+    static QVariantMap allowanceOf(const Json& status);
     Q_INVOKABLE void translate(const QString& text);
     Q_INVOKABLE void clear();
     Q_INVOKABLE QString page() const;  // Google's own, with the text
 
 signals:
     void changed();
+    void allowanceChanged();
 
 private:
     void ask();
@@ -65,6 +73,7 @@ private:
     bool cut_ = false, busy_ = false;
     quint64 turn_ = 0;
     gui::Translated result_;
+    QVariantMap allowance_;
 };
 
 #ifdef Q_OS_IOS
