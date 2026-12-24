@@ -542,6 +542,17 @@ bool App::copyReference(const QString& key)
 }
 
 void App::letScroll(QQuickItem* text) { text->setKeepMouseGrab(false); }
+
+bool App::stepBack()
+{
+#ifdef Q_OS_ANDROID
+    if (QNativeInterface::QAndroidApplication::isActivityContext()) {
+        QJniObject activity = QNativeInterface::QAndroidApplication::context();
+        return activity.callMethod<jboolean>("moveTaskToBack", "(Z)Z", jboolean(true));
+    }
+#endif
+    return false;
+}
 void App::copy(const QString& text) { QGuiApplication::clipboard()->setText(text); }
 
 QDateTime App::lastSync() const

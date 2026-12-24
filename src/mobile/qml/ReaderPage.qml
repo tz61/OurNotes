@@ -553,6 +553,14 @@ AppPage {
     }
 
     // --- at the top -----------------------------------------------------------------------------
+    // The bar away: under the system's clock no words of the page, in what it can be read on
+    Rectangle {
+        objectName: "underClock"
+        z: 9
+        width: parent.width
+        height: window.safeTop
+        color: !Theme.dark ? "white" : pdf.dark ? "black" : Theme.ground
+    }
     TopBar {
         id: bar
         objectName: "readerBar"

@@ -7,6 +7,8 @@
 #include <QQuickStyle>
 #include <QStandardPaths>
 
+#include <cstdlib>
+
 #include "gui/app_context.h"
 #include "gui/common.h"
 #include "mobile/app.h"
@@ -29,6 +31,7 @@ int main(int argc, char** argv)
     mobile::chooseFonts();
     mobile::App::setBuildTime(QString::fromLatin1(kOurNotesBuildTime));
 
+    int result = 1;
     try {
         // the app's own directory (its path can change with an update: never kept in the settings)
         auto dir = qEnvironmentVariableIsSet("OURNOTES_MOBILE_DIR")
@@ -52,9 +55,14 @@ int main(int argc, char** argv)
         QObject::connect(&engine, &QQmlApplicationEngine::objectCreationFailed, &app, [] { QCoreApplication::exit(1); },
                          Qt::QueuedConnection);
         engine.loadFromModule("OurNotesMobile", "Main");
-        return app.exec();
+        result = app.exec();
     } catch (const std::exception& e) {
         QMessageBox::critical(nullptr, "OurNotes", QObject::tr("Could not open the library:\n\n%1").arg(gui::qs(e.what())));
-        return 1;
     }
+#ifdef Q_OS_ANDROID
+    // (all is saved. Qt unloads libraries, OpenSSL's too, before it calls exit(), which then
+    // calls what they had registered: a crash.)
+    std::_Exit(result);
+#endif
+    return result;
 }

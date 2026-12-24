@@ -211,7 +211,7 @@ ApplicationWindow {
             anchors.fill: parent
             initialItem: LibraryPage {}
             focus: true
-            Keys.onBackPressed: event => event.accepted = window.back()
+            Keys.onBackPressed: event => event.accepted = window.back() || App.stepBack()
             Keys.onEscapePressed: window.back()
 
             component Move: NumberAnimation {
@@ -233,7 +233,7 @@ ApplicationWindow {
     }
 
     // (also where Android's back goes when nothing took the key, as with a popup open)
-    onClosing: close => { if (back()) close.accepted = false }
+    onClosing: close => { if (back() || App.stepBack()) close.accepted = false }
 
     Popup {
         id: toast

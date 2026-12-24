@@ -340,10 +340,14 @@ TEST_CASE("library: items, search, collections, sorting, an item's page")
     rig.shot("item");
     QTest::keyClick(rig.window, Qt::Key_Back);
     REQUIRE(QTest::qWaitFor([&] { return rig.find("itemPage") == nullptr; }));
-    // a tap opens the PDF
+    // a tap opens the PDF, two quick ones no other page on it
+    rig.touch(row);
+    QTest::qWait(60);
+    rig.touch(row + QPoint(0, 70));
     rig.touch(row);
     REQUIRE(QTest::qWaitFor([&] { return rig.find("readerPage") != nullptr; }));
     QTest::qWait(500);
+    CHECK(rig.find("stack")->property("depth").toInt() == 2);
 }
 
 TEST_CASE("a tablet shows the collections beside the items")

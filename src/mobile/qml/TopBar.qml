@@ -18,10 +18,7 @@ Item {
     width: parent ? parent.width : 0
     height: window.safeTop + Theme.bar
     z: 10
-    Rectangle {
-        anchors.fill: parent
-        color: Qt.alpha(bar.ground, bar.raised ? 0.96 : 1)
-    }
+    Rectangle { anchors.fill: parent; color: bar.ground }
     Rectangle {
         anchors.bottom: parent.bottom
         width: parent.width

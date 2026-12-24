@@ -22,6 +22,12 @@ T.Page {
             }
         }
     }
+    MouseArea {  // once left it is not touched any more: two quick taps opened two pages
+        parent: page
+        z: 1001
+        anchors.fill: parent
+        visible: page.T.StackView.status === T.StackView.Deactivating
+    }
     Rectangle {
         parent: page
         z: 1000
