@@ -25,9 +25,15 @@ AppPage {
     // (the whole page, or its text with a little room at its sides)
     property rect span: Qt.rect(0, 0, 0, 0)
     readonly property bool byText: App.fitsText && span.width > 0
-    readonly property real pageZoom: pdf.contentWidth > 0 ? flick.width / pdf.contentWidth : 1
-    readonly property real fitZoom: byText ? Math.max(pageZoom, Math.min(flick.width / (span.width + 2 * beside), pageZoom * 3)) : pageZoom
-    readonly property real fitX: byText ? Math.max(0, (span.x + span.width / 2) * fitZoom - flick.width / 2) : 0
+    // (between what is cut out of a turned phone's screen: words under a camera cannot be read. A
+    // page larger than that goes on under it, and can be moved out from there)
+    readonly property real clearLeft: window.safeLeft
+    readonly property real clear: Math.max(1, flick.width - window.safeLeft - window.safeRight)
+    onClearChanged: Qt.callLater(refit)
+    onClearLeftChanged: Qt.callLater(refit)
+    readonly property real pageZoom: pdf.contentWidth > 0 ? clear / pdf.contentWidth : 1
+    readonly property real fitZoom: byText ? Math.max(pageZoom, Math.min(clear / (span.width + 2 * beside), pageZoom * 3)) : pageZoom
+    readonly property real fitX: byText ? Math.max(0, (span.x + span.width / 2) * fitZoom - clear / 2) : 0
     readonly property real beside: 9  // points
     function fitText(on) {
         App.fitsText = on
@@ -39,7 +45,7 @@ AppPage {
         look()
     }
     function lookForText() { span = App.fitsText && pdf.ready ? pdf.textSpan() : Qt.rect(0, 0, 0, 0) }
-    readonly property real leftEdge: Math.max(0, (flick.width - pdf.contentWidth * zoom) / 2)
+    readonly property real leftEdge: clearLeft + Math.max(0, (clear - pdf.contentWidth * zoom) / 2)
     readonly property real topEdge: bar.height + 6
     readonly property real bottomEdge: window.safeBottom + 92
     property bool placed: false
@@ -74,10 +80,10 @@ AppPage {
     // Two taps: the column under them as wide as the screen; again: the page
     function zoomInto(x, y) {
         const column = zoom < fitZoom * 1.15 || zoom < pageZoom * 1.15 ? pdf.columnAt(docX(x), docY(y)) : Qt.rect(0, 0, 0, 0)
-        const to = column.width > 60 ? Math.min(flick.width / (column.width + 2 * beside), pageZoom * 4) : 0
+        const to = column.width > 60 ? Math.min(clear / (column.width + 2 * beside), pageZoom * 4) : 0
         if (to > zoom * 1.12) {
             // (the point that stays in its place while the column comes to have the screen's width)
-            const at = to * ((flick.contentX - leftEdge) / zoom - (column.x - beside)) / (1 - to / zoom)
+            const at = (clearLeft + to * ((flick.contentX - leftEdge) / zoom - (column.x - beside))) / (1 - to / zoom)
             zoomTo(at, y, to)
         } else {
             zoomTo(x, y, zoom < fitZoom * 1.15 ? pageZoom * 2 : fitZoom)
@@ -363,7 +369,7 @@ AppPage {
         objectName: "flick"
         anchors.fill: parent
         interactive: false  // TouchArea scrolls it
-        contentWidth: Math.max(width, pdf.contentWidth * view.zoom)
+        contentWidth: Math.max(width, pdf.contentWidth * view.zoom + window.safeLeft + window.safeRight)
         contentHeight: Math.max(height, pdf.contentHeight * view.zoom + view.topEdge + view.bottomEdge)
         onContentXChanged: view.look()
         onContentYChanged: view.look()
@@ -568,7 +574,7 @@ AppPage {
             Behavior on opacity { NumberAnimation { duration: Theme.quick } }
             width: choices.width + 16
             height: 52
-            x: Math.max(8, Math.min(parent.width - width - 8, (from.x + to.x + to.width) / 2 - width / 2))
+            x: Math.max(8 + window.safeLeft, Math.min(parent.width - width - 8 - window.safeRight, (from.x + to.x + to.width) / 2 - width / 2))
             y: over > (view.bars ? bar.height : window.safeTop) + 4 ? over
                 : Math.min(to.y + to.height + 30, parent.height - height - window.safeBottom - 16)
             Float { anchors.fill: parent; radius: 18 }

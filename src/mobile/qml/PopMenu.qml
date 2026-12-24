@@ -8,6 +8,8 @@ T.Popup {
     id: menu
     default property alias rows: column.data
     margins: 10
+    leftMargin: 10 + window.safeLeft
+    rightMargin: 10 + window.safeRight
     padding: 0
     topPadding: 6
     bottomPadding: 6

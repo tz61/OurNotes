@@ -76,9 +76,9 @@ T.Drawer {
         Text {
             id: heading
             visible: text !== ""
-            x: 20
+            x: 20 + body.anchors.leftMargin
             y: (sheet.side ? window.safeTop + 14 : 24)
-            width: parent.width - 40
+            width: parent.width - 40 - body.anchors.leftMargin - body.anchors.rightMargin
             text: sheet.title
             textFormat: Text.PlainText
             color: Theme.ink
@@ -90,7 +90,8 @@ T.Drawer {
             id: body
             anchors.fill: parent
             anchors.topMargin: heading.visible ? heading.y + heading.height + 12 : sheet.side ? window.safeTop + 12 : 24
-            anchors.rightMargin: sheet.side ? window.safeRight : 0
+            anchors.leftMargin: sheet.side ? 0 : window.safeLeft
+            anchors.rightMargin: window.safeRight
         }
     }
 }

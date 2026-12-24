@@ -16,6 +16,8 @@
 #include <QPainter>
 #include <QPointingDevice>
 #include <QQmlApplicationEngine>
+#include <QQmlContext>
+#include <QQmlProperty>
 #include <QQuickItem>
 #include <QQuickStyle>
 #include <QQuickTextDocument>
@@ -223,6 +225,15 @@ struct Rig {
         }
         touch(at);
         QTest::qWait(30);
+    }
+    // What the system says is cut out of the screen, or under its bars
+    void cutOut(QMarginsF margins)
+    {
+        QQmlProperty out(window, "SafeArea.additionalMargins", qmlContext(window));
+        REQUIRE(out.isValid());
+        REQUIRE(out.write(QVariant::fromValue(margins)));
+        QTest::qWait(50);
+        REQUIRE(window->property("safeLeft").toReal() == margins.left());
     }
     // What is open over the page
     QObject* popup() const { return window->property("popup").value<QObject*>(); }
@@ -581,6 +592,68 @@ TEST_CASE("reader: a finger highlights; the highlight is selected, recoloured, c
     CHECK(jstr(rig.annotations(pdf)[0], "annotationComment") == "my comment");
     rig.reader->removeAnnotation(gui::jqs(all[0], "key"));
     CHECK(rig.annotations(pdf).empty());
+}
+
+TEST_CASE("reader: on a turned phone the page is between what is cut out of the screen")
+{
+    Rig rig;
+    std::string pdf;
+    rig.addPaper("Paper", 6, &pdf);
+    rig.openPdf(pdf);
+    auto* flick = rig.find("flick");
+    auto real = [&](const char* name) { return rig.view()->property(name).toReal(); };
+    auto left = [&] { return real("leftEdge") - flick->property("contentX").toReal(); };  // of the page, on the screen
+    auto right = [&] { return left() + rig.reader->property("contentWidth").toReal() * real("zoom"); };
+    CHECK(left() == doctest::Approx(0));
+    CHECK(right() == doctest::Approx(420));
+    QMetaObject::invokeMethod(rig.view(), "goToPage", Q_ARG(QVariant, 3));
+    QTest::qWait(250);
+    const qreal at = real("topY");
+    // turned: as wide as what is left, and at the same place
+    rig.window->resize(874, 402);
+    rig.cutOut({62, 0, 62, 21});
+    QTest::qWait(300);
+    CHECK(left() == doctest::Approx(62));
+    CHECK(right() == doctest::Approx(874 - 62));
+    CHECK(real("topY") == doctest::Approx(at).epsilon(0.01));
+    rig.shot("turned");
+    // larger, it can be moved until its ends are clear, and no further
+    QMetaObject::invokeMethod(rig.view(), "zoomAt", Q_ARG(QVariant, 437), Q_ARG(QVariant, 200), Q_ARG(QVariant, real("zoom") * 2));
+    QTest::qWait(100);
+    CHECK(left() < 0);
+    QMetaObject::invokeMethod(rig.view(), "scrollTo", Q_ARG(QVariant, -500), Q_ARG(QVariant, flick->property("contentY")));
+    CHECK(left() == doctest::Approx(62));
+    QMetaObject::invokeMethod(rig.view(), "scrollTo", Q_ARG(QVariant, 9000), Q_ARG(QVariant, flick->property("contentY")));
+    CHECK(right() == doctest::Approx(874 - 62));
+    QMetaObject::invokeMethod(rig.view(), "zoomAt", Q_ARG(QVariant, 437), Q_ARG(QVariant, 200), Q_ARG(QVariant, real("fitZoom")));
+    // the words as wide as the screen: they are clear, their margins need not be
+    rig.app->setFitsText(true);
+    QMetaObject::invokeMethod(rig.view(), "fitText", Q_ARG(QVariant, true));
+    QTest::qWait(300);
+    const auto span = rig.view()->property("span").toRectF();
+    REQUIRE(span.width() > 0);
+    CHECK(left() + span.left() * real("zoom") >= 62);
+    CHECK(left() + span.right() * real("zoom") <= 874 - 62);
+    rig.shot("turned-text");
+    // the camera at one side only
+    rig.cutOut({40, 0, 0, 21});
+    QTest::qWait(300);
+    CHECK(left() + span.left() * real("zoom") >= 40);
+    CHECK(left() + span.right() * real("zoom") <= 874);
+    rig.app->setFitsText(false);
+    QMetaObject::invokeMethod(rig.view(), "fitText", Q_ARG(QVariant, false));
+    QTest::qWait(200);
+    CHECK(left() == doctest::Approx(40));
+    CHECK(right() == doctest::Approx(874));
+    // a column under two taps
+    QMetaObject::invokeMethod(rig.view(), "zoomInto", Q_ARG(QVariant, 200), Q_ARG(QVariant, 200));
+    QTest::qWait(400);
+    CHECK(real("zoom") > 0);
+    // and upright again
+    rig.cutOut({0, 59, 0, 34});
+    rig.window->resize(402, 874);
+    QTest::qWait(300);
+    CHECK(rig.view()->property("byText").toBool() == false);
 }
 
 TEST_CASE("reader: from a held word on without lifting the finger, either way")
@@ -4717,7 +4790,9 @@ TEST_CASE("the trash, in the panel: what is in it, found, restored, deleted for 
 
 // What does not fit: words wider or higher than their place, outside of the window, cut to
 // nothing, or over other words and icons of the same row
-static QStringList crowded(QQuickWindow* window)
+// (`cut`: so much of the screen at each side is not to be seen, as on a turned phone with its
+// camera there)
+static QStringList crowded(QQuickWindow* window, qreal cut = 0)
 {
     struct Seen { QQuickItem* item; QRectF at; QString what; };
     std::vector<Seen> all;
@@ -4748,12 +4823,16 @@ static QStringList crowded(QQuickWindow* window)
                     out << QString("higher than its place (%1 in %2): %3").arg(h).arg(item->height()).arg(text);
                 if (!sideways && (words.left() < -1 || words.right() > screen.right() + 1))
                     out << QString("out of the window (%1 to %2): %3").arg(words.left()).arg(words.right()).arg(text);
+                else if (cut > 0 && !sideways && (words.left() < cut || words.right() > screen.right() - cut))
+                    out << QString("under the camera (%1 to %2): %3").arg(words.left()).arg(words.right()).arg(text);
                 if (item->property("truncated").toBool() && room < 48)
                     out << QString("no room (%1): %2").arg(room).arg(text);
                 all.push_back({item, words & clip, text});
             }
         } else if (name.startsWith("Icon_") && item->property("name").isValid()) {
             all.push_back({item, at & clip, "icon " + item->property("name").toString()});
+            if (cut > 0 && !sideways && !(at & clip & screen).isEmpty() && (at.left() < cut || at.right() > screen.right() - cut))
+                out << QString("under the camera (%1 to %2): icon %3").arg(at.left()).arg(at.right()).arg(item->property("name").toString());
         }
         for (auto* c : item->childItems())
             walk(c, clip, sideways, page);
@@ -4782,7 +4861,7 @@ static QStringList crowded(QQuickWindow* window)
 }
 
 // Every page with the longest names, in a window of a size
-static void lookAtRoom(QSize size)
+static void lookAtRoom(QSize size, int cut = 0)
 {
     const std::string longWord = "Loco-Manipulation_with_underscores_and_no_spaces_that_goes_on_and_on";
     const std::string longTitle = "A Very Long Title about " + longWord + " Whole-Body Control of Humanoid Robots under External Forces, with Appendices";
@@ -4834,13 +4913,13 @@ static void lookAtRoom(QSize size)
     rig.begin();
     auto look = [&](const QString& where) {
         QTest::qWait(450);
-        for (auto& c : crowded(rig.window)) {
+        for (auto& c : crowded(rig.window, cut)) {
             if (where == "row-aside" && c.startsWith("out of the window"))
                 continue;  // (its words go aside, to the left)
             INFO(ss(where), " ", rig.window->width(), "x", rig.window->height(), ": ", ss(c));
             CHECK(false);
         }
-        if (rig.window->width() == 320 || rig.window->width() == 402)
+        if (rig.window->width() == 320 || rig.window->width() == 402 || cut)
             rig.shot(ss(QString("room-%1-%2").arg(rig.window->width()).arg(where)).c_str());
     };
     auto pushed = [&](const char* page) {
@@ -4851,6 +4930,8 @@ static void lookAtRoom(QSize size)
         QTest::qWait(450);
     };
     rig.window->resize(size);
+    if (cut)
+        rig.cutOut({qreal(cut), 0, qreal(cut), 21});
     QTest::qWait(300);
     look("library");
     rig.app->setCollection(qs(deepest));
@@ -4996,4 +5077,6 @@ static void lookAtRoom(QSize size)
 TEST_CASE("everything has room: the longest names on a small phone") { lookAtRoom({320, 640}); }
 TEST_CASE("everything has room: the longest names on a phone") { lookAtRoom({402, 874}); }
 TEST_CASE("everything has room: the longest names on a phone turned") { lookAtRoom({740, 360}); }
+TEST_CASE("everything has room: the longest names on a phone turned, with its camera at the side") { lookAtRoom({874, 402}, 62); }
+TEST_CASE("everything has room: the longest names on a smaller phone turned, with its camera at the side") { lookAtRoom({780, 360}, 50); }
 TEST_CASE("everything has room: the longest names on a tablet") { lookAtRoom({1180, 820}); }
