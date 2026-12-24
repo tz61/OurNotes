@@ -3,6 +3,7 @@
 #include <QAbstractListModel>
 
 #include <string>
+#include <tuple>
 #include <vector>
 
 #include "core/library.h"
@@ -13,7 +14,7 @@ namespace on::mobile {
 class ItemsModel : public QAbstractListModel {
     Q_OBJECT
 public:
-    enum Role { KeyRole = Qt::UserRole + 1, TitleRole, SubtitleRole, KindRole, HasPdfRole };
+    enum Role { KeyRole = Qt::UserRole + 1, TitleRole, SubtitleRole, KindRole, HasPdfRole, HereRole, CoverRole };
     enum Sort { ByAdded, ByTitle, ByCreator, ByYear };
     using QAbstractListModel::QAbstractListModel;
 
@@ -22,16 +23,21 @@ public:
     QHash<int, QByteArray> roleNames() const override;
 
     void load(int64_t libraryId, const std::string& collection, const QString& query, Sort sort);
+    void fileChanged(const QString& attachment);  // downloaded, or replaced
 
 private:
     struct Row {
         QString key, title, subtitle, kind;
         bool pdf = false;
+        std::string file, filename, linkMode, path;  // the PDF: its key, and where it is
         bool operator==(const Row& o) const
         {
-            return key == o.key && title == o.title && subtitle == o.subtitle && kind == o.kind && pdf == o.pdf;
+            return key == o.key && title == o.title && subtitle == o.subtitle && kind == o.kind && pdf == o.pdf &&
+                   file == o.file && filename == o.filename && path == o.path;
         }
     };
+    fs::path fileOf(const Row& r) const;
+    std::tuple<int64_t, std::string, QString, Sort> scope_{0, {}, {}, ByAdded};
     std::vector<Row> rows_;
 };
 

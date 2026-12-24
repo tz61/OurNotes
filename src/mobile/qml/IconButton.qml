@@ -1,34 +1,39 @@
 import QtQuick
-import QtQuick.Controls.Material
+import QtQuick.Templates as T
 import OurNotesMobile
 
 // An icon to touch; `on`: a tool in use.
-ToolButton {
+T.AbstractButton {
     id: button
     property string name
+    property string label: name
     property bool on: false
     property int iconSize: 24
-    property string label: name
+    property color color: Theme.ink
+    property real round: 20  // of what is behind it
     Accessible.name: label
-    implicitWidth: 44
-    implicitHeight: 48
-    padding: 0
-    opacity: enabled ? 1 : 0.35
+    implicitWidth: Theme.touch
+    implicitHeight: Theme.touch
+    opacity: enabled ? 1 : 0.3
     contentItem: Item {
-        Image {
+        Icon {
             anchors.centerIn: parent
-            width: button.iconSize
-            height: button.iconSize
-            source: "image://icon/" + button.name + "/" + App.theme
-            sourceSize: Qt.size(Math.round(width * Screen.devicePixelRatio), Math.round(height * Screen.devicePixelRatio))
+            name: button.name
+            size: button.iconSize
+            color: button.on ? Theme.accent : button.color
+            scale: button.down ? 0.9 : 1
+            Behavior on scale { NumberAnimation { duration: Theme.quick } }
         }
     }
-    background: Rectangle {
-        anchors.centerIn: parent
-        width: 40
-        height: 40
-        radius: 10
-        color: button.on ? Qt.alpha(button.Material.accent, 0.28)
-                         : button.down ? Qt.alpha(button.Material.foreground, 0.12) : "transparent"
+    background: Item {
+        Rectangle {
+            anchors.centerIn: parent
+            width: Math.min(40, button.width)
+            height: 40
+            radius: button.round
+            color: button.on ? Theme.tint : Theme.ink
+            opacity: button.on ? 1 : button.down ? 0.09 : 0
+            Behavior on opacity { NumberAnimation { duration: Theme.quick } }
+        }
     }
 }

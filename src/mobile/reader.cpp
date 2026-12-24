@@ -6,6 +6,7 @@
 #include <QImageReader>
 #include <QPainter>
 #include <QPointer>
+#include <QThreadPool>
 
 #include <algorithm>
 #include <cmath>
@@ -169,6 +170,7 @@ Reader::~Reader() { close(); }
 
 void Reader::close()
 {
+    ++opening_;  // (one on its way is not wanted any more)
     findTimer_.stop();
     renderer_.reset();
     images_.clear();
@@ -181,6 +183,8 @@ void Reader::close()
     doc_.reset();
 }
 
+// The file is opened, and its pages measured, on a thread: the page this is shown on slides in
+// meanwhile. Then `opened`.
 void Reader::open(qint64 libraryId, const QString& key)
 {
     close();
@@ -188,15 +192,52 @@ void Reader::open(qint64 libraryId, const QString& key)
     key_ = key;
     error_.clear();
     auto& lib = AppContext::get().library();
+    fs::path file;
     try {
         auto att = lib.item(libraryId, ss(key));
         if (!att)
             throw Error("This file is no longer in the library.");
         auto parent = lib.item(libraryId, jstr(*att, "parentItem"));
         title_ = parent ? jqs(*parent, "title") : jqs(*att, "title");
-        doc_ = pdf::Document::open(lib.attachmentFile(libraryId, *att));
-        if (doc_->needsPassword())
-            throw Error("This PDF needs a password; open it on a computer.");
+        item_ = parent ? jqs(*parent, "key") : QString();
+        file = lib.attachmentFile(libraryId, *att);
+    } catch (const std::exception& e) {
+        error_ = qs(e.what());
+        emit opened();
+        return;
+    }
+    struct Opening {
+        std::unique_ptr<pdf::Document> doc;
+        std::vector<QSizeF> sizes;
+        QString error;
+    };
+    auto o = std::make_shared<Opening>();
+    QThreadPool::globalInstance()->start([self = QPointer<Reader>(this), o, file, turn = ++opening_] {
+        try {
+            o->doc = pdf::Document::open(file);
+            if (o->doc->needsPassword())
+                throw Error("This PDF needs a password; open it on a computer.");
+            for (int i = 0; i < o->doc->pageCount(); ++i) {
+                auto s = o->doc->pageSize(i);
+                o->sizes.emplace_back(s.width, s.height);
+            }
+        } catch (const std::exception& e) {
+            o->doc.reset();
+            o->error = qs(e.what());
+        }
+        QMetaObject::invokeMethod(QCoreApplication::instance(), [self, o, turn] {
+            if (self && self->opening_ == turn)
+                self->receive(std::move(o->doc), o->sizes, o->error);
+        }, Qt::QueuedConnection);
+    });
+}
+
+void Reader::receive(std::unique_ptr<pdf::Document> doc, const std::vector<QSizeF>& sizes, const QString& error)
+{
+    try {
+        if (!doc)
+            throw Error(ss(error));
+        doc_ = std::move(doc);
         renderer_ = std::make_unique<PageRenderer>(doc_->path());
         connect(renderer_.get(), &PageRenderer::rendered, this,
                 [this](const PageRenderer::Request& r, const QImage& image) {
@@ -216,14 +257,10 @@ void Reader::open(qint64 libraryId, const QString& key)
                     }
                     emit pageChanged(r.page);
                 });
-        editable_ = AppContext::get().editable(libraryId);
+        editable_ = AppContext::get().editable(libraryId_);
         qreal width = 0, y = 0;
-        std::vector<QSizeF> sizes;
-        for (int i = 0; i < doc_->pageCount(); ++i) {
-            auto s = doc_->pageSize(i);
-            sizes.emplace_back(s.width, s.height);
-            width = std::max<qreal>(width, s.width);
-        }
+        for (auto& s : sizes)
+            width = std::max<qreal>(width, s.width());
         for (auto& s : sizes) {
             places_.emplace_back(QPointF((width - s.width()) / 2, y), s);
             y += s.height() + kGap;
@@ -335,11 +372,13 @@ QStringList Reader::colors() const
     return out;
 }
 
-QString Reader::color() const
+QString Reader::color() const { return colorOf(tool_); }
+
+QString Reader::colorOf(Tool tool) const
 {
     // (what is read by itself, a line or words, not in yellow)
-    const char* first = tool_ == Text || tool_ == Underline ? "#ff6666" : tool_ == Ink ? "#2ea8e5" : "#ffd400";
-    return qs(AppContext::get().config().get(std::string("/mobile/colors/") + kToolNames[tool_], first).get<std::string>());
+    const char* first = tool == Text || tool == Underline ? "#ff6666" : tool == Ink ? "#2ea8e5" : "#ffd400";
+    return qs(AppContext::get().config().get(std::string("/mobile/colors/") + kToolNames[tool], first).get<std::string>());
 }
 
 void Reader::setColor(const QString& color)
@@ -348,6 +387,22 @@ void Reader::setColor(const QString& color)
         return;
     auto& config = AppContext::get().config();
     config.set(std::string("/mobile/colors/") + kToolNames[tool_], ss(color));
+    config.save();
+    emit colorChanged();
+}
+
+qreal Reader::strokeWidth() const
+{
+    auto w = AppContext::get().config().get("/mobile/penWidth", 2.0);
+    return w.is_number() ? std::clamp(w.get<double>(), 0.5, 20.0) : 2;
+}
+
+void Reader::setStrokeWidth(qreal width)
+{
+    if (width == strokeWidth())
+        return;
+    auto& config = AppContext::get().config();
+    config.set("/mobile/penWidth", width);
     config.save();
     emit colorChanged();
 }
@@ -368,6 +423,18 @@ qreal Reader::pageTop(int page) const
 QString Reader::pageLabel(int page) const
 {
     return doc_ && page >= 0 && page < pageCount() ? qs(doc_->pageLabel(page)) : QString();
+}
+
+int Reader::pageOf(const QString& label) const
+{
+    if (!doc_ || label.isEmpty())
+        return -1;
+    for (int i = 0; i < pageCount(); ++i)
+        if (pageLabel(i).compare(label, Qt::CaseInsensitive) == 0)
+            return i;
+    bool ok = false;
+    int n = label.toInt(&ok);
+    return ok && n >= 1 && n <= pageCount() ? n - 1 : -1;
 }
 
 void Reader::show(const QRectF& view, qreal scale, bool settled)
@@ -1059,34 +1126,34 @@ void Reader::eraseAt(QPointF at)
         redraw(dragPage_);
 }
 
-void Reader::tap(qreal x, qreal y, qreal reach)
+bool Reader::tap(qreal x, qreal y, qreal reach)
 {
     if (!doc_ || places_.empty())
-        return;
+        return false;
     int page = pageAt(y);
     QPointF pt = onPage(page, {x, y});
     if (tool_ == Text || tool_ == Note || tool_ == Picture) {
         if (!editable_)
-            return;
+            return false;
         if (tool_ == Text)
             emit textWanted(x, y);
         else if (tool_ == Note)
             emit noteWanted(x, y);
         else
             emit pictureWanted(x, y);
-        return;
+        return true;
     }
     if (hasSelection()) {
         clearSelection();
-        return;
+        return true;
     }
     if (auto* a = annotationAt(page, pt, reach)) {
         select(a->key);
-        return;
+        return true;
     }
     if (!selected_.isEmpty()) {
         select({});
-        return;
+        return true;
     }
     for (auto& link : doc_->links(page)) {
         if (!toQ(link.rect).adjusted(-3, -3, 3, 3).contains(pt))
@@ -1095,8 +1162,9 @@ void Reader::tap(qreal x, qreal y, qreal reach)
             emit goTo(pageTop(link.page) + (std::isfinite(link.y) ? link.y : 0));
         else
             emit linkTapped(qs(link.uri));
-        return;
+        return true;
     }
+    return false;
 }
 
 void Reader::selectWord(qreal x, qreal y)
@@ -1142,7 +1210,7 @@ QVariantList Reader::marks() const
     return out;
 }
 
-void Reader::mark(const Selection& s, bool underline)
+void Reader::mark(const Selection& s, bool underline, const QString& color)
 {
     if (s.from < 0 || !editable_)
         return;
@@ -1156,17 +1224,19 @@ void Reader::mark(const Selection& s, bool underline)
     if (rects.empty())
         return;
     auto data = newAnnotation(underline ? "underline" : "highlight", s.page, s.from, top);
+    if (QColor(color).isValid())
+        data["annotationColor"] = ss(color);
     data["annotationText"] = text.textOf(s.from, s.to);
     data["annotationPosition"] = position(s.page, rects);
     edit(std::nullopt, data);
 }
 
-void Reader::markSelection(bool underline)
+void Reader::markSelection(bool underline, const QString& color)
 {
     auto s = selection_;
     clearSelection();
     ++group_;
-    mark(s, underline);
+    mark(s, underline, color);
 }
 
 void Reader::copySelection()

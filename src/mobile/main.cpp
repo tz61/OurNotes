@@ -45,7 +45,7 @@ int main(int argc, char** argv)
         gui::AppContext context(config, library);
 
         QQmlApplicationEngine engine;
-        mobile::addIcons(&engine);
+        mobile::addImages(&engine, dir / "covers");
         QObject::connect(&engine, &QQmlApplicationEngine::objectCreationFailed, &app, [] { QCoreApplication::exit(1); },
                          Qt::QueuedConnection);
         engine.loadFromModule("OurNotesMobile", "Main");

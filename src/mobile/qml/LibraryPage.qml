@@ -1,198 +1,409 @@
 import QtQuick
-import QtQuick.Controls.Material
-import QtQuick.Layouts
+import QtQuick.Effects
+import QtQuick.Templates as T
 import OurNotesMobile
 
-Page {
+AppPage {
     id: page
     objectName: "libraryPage"
+    reach: 0
 
-    header: ToolBar {
-        topPadding: window.safeTop
-        leftPadding: window.safeLeft + 4
-        rightPadding: window.safeRight + 4
-        RowLayout {
-            anchors.fill: parent
-            spacing: 0
-            IconButton {
-                name: "sidebar"
-                label: qsTr("Collections")
-                visible: !window.wide
-                onClicked: drawer.open()
-            }
-            SearchField {
-                id: search
-                objectName: "search"
-                Layout.fillWidth: true
-                Layout.leftMargin: window.wide ? 8 : 2
-                Layout.rightMargin: 2
-                hint: App.collection === "" ? qsTr("Search all items") : qsTr("Search %1").arg(App.collectionName)
-                onTypedChanged: App.query = typed
-            }
-            IconButton {
-                name: App.syncFailed ? "sync-error" : "sync"
-                label: qsTr("Sync")
-                visible: App.signedIn
-                onClicked: App.syncing ? window.say(App.syncStatus) : App.sync()
-                RotationAnimation on rotation {
-                    running: App.syncing
-                    from: 0; to: 360; duration: 1200
-                    loops: Animation.Infinite
-                    onStopped: parent.rotation = 0
-                }
-            }
-            IconButton {
-                name: "menu"
-                label: qsTr("Menu")
-                onClicked: sortMenu.open()
-                Menu {
-                    id: sortMenu
-                    onAboutToShow: window.popup = sortMenu
-                    y: parent.height
-                    Repeater {
-                        model: [qsTr("Newest First"), qsTr("By Title"), qsTr("By Author"), qsTr("By Year")]
-                        MenuItem {
-                            required property string modelData
-                            required property int index
-                            text: modelData
-                            checkable: true
-                            checked: App.sort === index
-                            onTriggered: App.sort = index
-                        }
-                    }
-                    MenuSeparator {}
-                    MenuItem {
-                        objectName: "settingsItem"
-                        text: qsTr("Settings and Sync…")
-                        onTriggered: window.openSettings()
-                    }
-                }
-            }
-        }
+    readonly property string scope: App.collection === "" ? qsTr("All Items") : App.collectionName
+    readonly property var orders: [qsTr("Newest First"), qsTr("By Title"), qsTr("By Author"), qsTr("By Year")]
+    property date now: new Date()
+    Timer { interval: 30000; repeat: true; running: page.visible; onTriggered: page.now = new Date() }
+    function ago(then) {
+        const minutes = Math.floor((page.now - then) / 60000)
+        return minutes < 1 ? qsTr("just now") : minutes < 60 ? qsTr("%1 min ago").arg(minutes)
+            : minutes < 1440 ? qsTr("%1 h ago").arg(Math.floor(minutes / 60)) : then.toLocaleDateString(Qt.locale(), Locale.ShortFormat)
+    }
+    readonly property string state_: !App.signedIn ? "" : App.syncing ? qsTr("Syncing…") : App.syncFailed ? qsTr("Sync failed")
+        : isNaN(App.lastSync) ? "" : qsTr("Synced %1").arg(ago(App.lastSync))
+    onVisibleChanged: now = new Date()
+    Connections {
+        target: App
+        function onSyncChanged() { page.now = new Date() }
     }
 
-    Drawer {
+    T.Drawer {
         id: drawer
+        objectName: "drawer"
+        parent: T.Overlay.overlay
         onAboutToShow: window.popup = drawer
-        // its contents keep clear of the system's bars themselves
-        topPadding: 0
-        bottomPadding: 0
-        leftPadding: 0
-        rightPadding: 0
-        width: Math.min(320, window.width * 0.85)
+        padding: 0
+        width: Math.min(330, window.width * 0.84)
         height: window.height
-        interactive: !window.wide && page.StackView.status === StackView.Active
-        LibraryPanel {
-            anchors.fill: parent
-            above: window.safeTop
-            onChosen: drawer.close()
+        interactive: !window.wide && page.visible && page.x === 0
+        dragMargin: interactive ? window.width : 0  // from anywhere on this page
+        T.Overlay.modal: Rectangle {
+            color: Theme.shade
+            Behavior on opacity { NumberAnimation { duration: 180 } }
         }
+        enter: Transition { NumberAnimation { duration: 300; easing.type: Easing.BezierSpline; easing.bezierCurve: Theme.ease } }
+        exit: Transition { NumberAnimation { duration: 220; easing.type: Easing.OutCubic } }
+        background: Item {
+            clip: true
+            Rectangle { x: -24; width: parent.width + 24; height: parent.height; radius: 24; color: Theme.surface }
+        }
+        contentItem: LibraryPanel { onChosen: drawer.close() }
     }
 
-    RowLayout {
+    Row {
         anchors.fill: parent
-        spacing: 0
         Loader {
+            id: aside
             active: window.wide
             visible: active
-            Layout.preferredWidth: 280
-            Layout.fillHeight: true
-            sourceComponent: LibraryPanel {}
+            width: active ? 300 : 0
+            height: parent.height
+            sourceComponent: Rectangle {
+                color: Theme.surface
+                LibraryPanel { anchors.fill: parent }
+                Rectangle { anchors.right: parent.right; width: 1; height: parent.height; color: Theme.line }
+            }
         }
-        Rectangle {
-            visible: window.wide
-            Layout.preferredWidth: 1
-            Layout.fillHeight: true
-            color: Qt.alpha(page.Material.foreground, 0.12)
-        }
-        ListView {
-            maximumFlickVelocity: 8000  // (iOS: 2500 without it)
-            id: list
-            objectName: "items"
-            Layout.fillWidth: true
-            Layout.fillHeight: true
-            clip: true
-            model: App.items
-            bottomMargin: window.safeBottom
-            rightMargin: window.safeRight
-            delegate: ItemDelegate {
-                id: row
-                required property string key
-                required property string title
-                required property string subtitle
-                required property string kind
-                required property bool hasPdf
-                width: list.width
-                rightPadding: 0
-                onClicked: window.openItem(key)
-                onPressAndHold: stackPush()
-                function stackPush() { page.StackView.view.push("ItemPage.qml", { key: key }) }
-                contentItem: RowLayout {
-                    spacing: 12
-                    Image {
-                        source: "image://icon/" + (row.kind === "attachment" ? "type-pdf" : row.kind === "note" ? "type-note"
-                                                                                       : "type:" + row.kind)
-                        sourceSize: Qt.size(72, 72)
-                        Layout.preferredWidth: 26
-                        Layout.preferredHeight: 26
-                        Layout.alignment: Qt.AlignTop
-                        Layout.topMargin: 4
-                    }
-                    ColumnLayout {
-                        Layout.fillWidth: true
-                        spacing: 2
-                        Label {
-                            Layout.fillWidth: true
-                            text: row.title
-                            textFormat: Text.PlainText
-                            wrapMode: Text.Wrap
-                            maximumLineCount: 2
-                            elide: Text.ElideRight
-                            font.pixelSize: 15
+        Item {
+            width: parent.width - aside.width
+            height: parent.height
+
+            ListView {
+                maximumFlickVelocity: 8000  // (iOS: 2500 without it)
+                id: list
+                objectName: "items"
+                anchors.fill: parent
+                anchors.rightMargin: window.safeRight
+                model: App.items
+                topMargin: bar.height
+                bottomMargin: window.safeBottom + 24
+                cacheBuffer: 600
+                // how far it is from its top; below 0: pulled down
+                readonly property real gone: contentY - originY + topMargin
+                property bool pulls: false
+                onDraggingChanged: {
+                    if (!dragging && pulls && App.signedIn && !App.syncing)
+                        App.sync()
+                }
+                onGoneChanged: if (dragging) pulls = gone < -84
+
+                header: Column {
+                    width: list.width
+                    topPadding: 2
+                    property alias search: search
+                    T.AbstractButton {
+                        id: name
+                        x: Theme.pad
+                        width: parent.width - 2 * Theme.pad
+                        implicitHeight: heading.height
+                        enabled: !window.wide
+                        onClicked: drawer.open()
+                        Accessible.name: heading.text
+                        contentItem: Item {
+                            Text {
+                                id: heading
+                                objectName: "scopeTitle"
+                                width: Math.min(implicitWidth, parent.width - 30)
+                                text: page.scope
+                                textFormat: Text.PlainText
+                                color: Theme.ink
+                                font.pixelSize: Theme.large
+                                font.weight: Font.Bold
+                                elide: Text.ElideRight
+                                Icon {
+                                    visible: !window.wide
+                                    x: parent.width + 6
+                                    anchors.verticalCenter: parent.verticalCenter
+                                    anchors.verticalCenterOffset: 2
+                                    name: "down"
+                                    size: 20
+                                    color: Theme.faint
+                                }
+                            }
                         }
-                        Label {
-                            Layout.fillWidth: true
-                            text: row.subtitle
-                            textFormat: Text.PlainText
-                            elide: Text.ElideRight
-                            opacity: 0.65
+                    }
+                    Item { width: 1; height: 12 }
+                    SearchField {
+                        id: search
+                        objectName: "search"
+                        x: Theme.pad
+                        width: parent.width - 2 * Theme.pad
+                        hint: App.collection === "" ? qsTr("Titles, authors, notes…") : qsTr("Search %1").arg(App.collectionName)
+                        onTypedChanged: App.query = typed
+                    }
+                    Item { width: 1; height: 8 }
+
+                    // what was read last
+                    Column {
+                        objectName: "recent"
+                        width: parent.width
+                        visible: App.collection === "" && search.typed === "" && App.recent.length > 0
+                        Text {
+                            leftPadding: Theme.pad
+                            topPadding: 12
+                            bottomPadding: 12
+                            text: qsTr("Continue Reading")
+                            color: Theme.ink
+                            font.pixelSize: 19
+                            font.weight: Font.Bold
+                        }
+                        ListView {
+                            width: parent.width
+                            height: 206
+                            orientation: ListView.Horizontal
+                            leftMargin: Theme.pad
+                            rightMargin: Theme.pad
+                            spacing: 14
+                            model: App.recent
+                            delegate: T.AbstractButton {
+                                id: card
+                                required property var modelData
+                                width: 104
+                                height: 200
+                                Accessible.name: modelData.title
+                                onClicked: window.openPdf(modelData.key)
+                                contentItem: Item {
+                                    scale: card.down ? 0.97 : 1
+                                    Behavior on scale { NumberAnimation { duration: Theme.quick } }
+                                    RectangularShadow {
+                                        anchors.fill: face
+                                        offset.y: 4
+                                        blur: 14
+                                        radius: 3
+                                        color: Theme.dark ? "#60000000" : "#2a101828"
+                                    }
+                                    Cover {
+                                        id: face
+                                        width: 104
+                                        height: 138
+                                        source: card.modelData.cover
+                                        kind: "pdf"
+                                    }
+                                    Rectangle {
+                                        y: 146
+                                        width: 104
+                                        height: 3
+                                        radius: 2
+                                        color: Theme.fill
+                                        Rectangle {
+                                            width: Math.max(3, parent.width * card.modelData.progress)
+                                            height: 3
+                                            radius: 2
+                                            color: Theme.accent
+                                        }
+                                    }
+                                    Text {
+                                        y: 156
+                                        width: 104
+                                        text: card.modelData.title
+                                        textFormat: Text.PlainText
+                                        color: Theme.ink
+                                        font.pixelSize: 13
+                                        font.weight: Font.Medium
+                                        wrapMode: Text.Wrap
+                                        maximumLineCount: 2
+                                        elide: Text.ElideRight
+                                    }
+                                }
+                            }
+                        }
+                    }
+
+                    Item {
+                        width: parent.width
+                        height: 46
+                        visible: list.count > 0
+                        Text {
+                            x: Theme.pad
+                            anchors.verticalCenter: parent.verticalCenter
+                            text: search.typed !== "" ? qsTr("%1 found").arg(list.count) : list.count === 1 ? qsTr("1 item") : qsTr("%1 items").arg(list.count)
+                            color: Theme.soft
                             font.pixelSize: 13
+                            font.weight: Font.DemiBold
+                        }
+                        T.AbstractButton {
+                            id: order
+                            objectName: "sortButton"
+                            anchors.right: parent.right
+                            anchors.rightMargin: Theme.pad - 6
+                            anchors.verticalCenter: parent.verticalCenter
+                            implicitWidth: words.width + 40
+                            implicitHeight: 40
+                            onClicked: orders.open()
+                            Accessible.name: qsTr("Order: %1").arg(page.orders[App.sort])
+                            contentItem: Item {
+                                Icon { x: 6; anchors.verticalCenter: parent.verticalCenter; name: "sort"; size: 17; color: Theme.accent }
+                                Text {
+                                    id: words
+                                    x: 28
+                                    anchors.verticalCenter: parent.verticalCenter
+                                    text: page.orders[App.sort]
+                                    color: Theme.accent
+                                    font.pixelSize: 13
+                                    font.weight: Font.DemiBold
+                                }
+                            }
+                            PopMenu {
+                                id: orders
+                                x: parent.width - width
+                                y: parent.height
+                                Repeater {
+                                    model: page.orders
+                                    MenuRow {
+                                        required property string modelData
+                                        required property int index
+                                        menu: orders
+                                        text: modelData
+                                        chosen: App.sort === index
+                                        onClicked: App.sort = index
+                                    }
+                                }
+                            }
                         }
                     }
-                    IconButton {  // (its notes, other files, fields)
-                        name: "next"
-                        label: qsTr("Details")
-                        iconSize: 18
-                        visible: row.hasPdf && row.kind !== "attachment"
-                        onClicked: row.stackPush()
+                }
+
+                delegate: ListRow {
+                    width: list.width
+                    onClicked: window.openItem(key)
+                    onPressAndHold: window.openDetails(key)
+                    onMore: window.openDetails(key)
+                }
+
+                T.ScrollIndicator.vertical: Slim {}
+            }
+
+            // nothing in the list
+            Column {
+                anchors.horizontalCenter: parent.horizontalCenter
+                y: Math.max(bar.height + 190, (parent.height - height) / 2)
+                width: Math.min(parent.width - 64, 340)
+                visible: list.count === 0
+                spacing: 12
+                Rectangle {
+                    anchors.horizontalCenter: parent.horizontalCenter
+                    width: 84
+                    height: 84
+                    radius: 42
+                    color: Theme.tint
+                    Icon {
+                        anchors.centerIn: parent
+                        name: App.query !== "" ? "search" : App.signedIn ? App.syncing ? "sync" : "folder" : "cloud"
+                        size: 38
+                        color: Theme.accent
+                        RotationAnimation on rotation {
+                            running: App.syncing && list.count === 0 && App.query === ""
+                            from: 0; to: 360; duration: 1300
+                            loops: Animation.Infinite
+                            onStopped: parent.rotation = 0
+                        }
+                    }
+                }
+                Text {
+                    width: parent.width
+                    topPadding: 6
+                    horizontalAlignment: Text.AlignHCenter
+                    wrapMode: Text.Wrap
+                    text: App.query !== "" ? qsTr("Nothing Found") : App.syncing ? qsTr("Getting Your Library…")
+                        : App.signedIn ? qsTr("Nothing Here Yet") : qsTr("Your Library, Here Too")
+                    color: Theme.ink
+                    font.pixelSize: Theme.title
+                    font.weight: Font.Bold
+                }
+                Text {
+                    width: parent.width
+                    horizontalAlignment: Text.AlignHCenter
+                    wrapMode: Text.Wrap
+                    lineHeight: 1.2
+                    text: App.query !== "" ? qsTr("No title, author, note or comment has these words.") : App.syncing ? App.syncStatus
+                        : App.signedIn ? qsTr("What you add on a computer appears here after a sync.")
+                        : qsTr("Sign in to your ournotesd server to bring your papers, notes and highlights to this device.")
+                    textFormat: Text.PlainText
+                    color: Theme.soft
+                    font.pixelSize: 15
+                }
+                Item { width: 1; height: 4 }
+                PillButton {
+                    objectName: "signInButton"
+                    anchors.horizontalCenter: parent.horizontalCenter
+                    visible: !App.signedIn && App.query === ""
+                    width: 200
+                    text: qsTr("Sign In")
+                    onClicked: window.openSettings()
+                }
+            }
+
+            // pulled down: let go to sync
+            Rectangle {
+                anchors.horizontalCenter: parent.horizontalCenter
+                readonly property real part: Math.min(1, Math.max(0, -list.gone - 20) / 64)
+                visible: App.signedIn && part > 0 && !App.syncing
+                y: bar.height - 8 + part * 22
+                width: 36
+                height: 36
+                radius: 18
+                color: Theme.raised
+                border.color: Theme.line
+                opacity: part
+                Icon {
+                    anchors.centerIn: parent
+                    name: "sync"
+                    size: 20
+                    color: list.pulls ? Theme.accent : Theme.faint
+                    rotation: parent.part * 270
+                }
+            }
+
+            TopBar {
+                id: bar
+                leads: false
+                title: page.scope
+                subtitle: page.state_
+                titleShown: Math.max(0, Math.min(1, (list.gone - 22) / 20))
+                raised: list.gone > 4
+                before: IconButton {
+                    objectName: "menuButton"
+                    visible: !window.wide
+                    name: "menu"
+                    label: qsTr("Collections")
+                    onClicked: drawer.open()
+                }
+                IconButton {
+                    visible: bar.titleShown > 0.5
+                    name: "search"
+                    label: qsTr("Search")
+                    onClicked: {
+                        list.positionViewAtBeginning()
+                        list.contentY = list.originY - list.topMargin
+                        list.headerItem.search.forceActiveFocus()
+                    }
+                }
+                IconButton {
+                    objectName: "syncButton"
+                    visible: App.signedIn
+                    name: App.syncFailed ? "cloud-alert" : "sync"
+                    color: App.syncFailed ? Theme.danger : Theme.ink
+                    label: qsTr("Sync")
+                    onClicked: App.syncing ? window.say(App.syncStatus) : App.syncFailed ? window.openSettings() : App.sync()
+                    RotationAnimation on rotation {
+                        running: App.syncing
+                        from: 0; to: 360; duration: 1200
+                        loops: Animation.Infinite
+                        onStopped: parent.rotation = 0
                     }
                 }
             }
-            ScrollBar.vertical: ScrollBar {}
-
-            ColumnLayout {
-                anchors.centerIn: parent
-                width: Math.min(parent.width - 48, 360)
-                visible: list.count === 0
-                spacing: 12
-                Label {
-                    Layout.fillWidth: true
-                    horizontalAlignment: Text.AlignHCenter
-                    wrapMode: Text.Wrap
-                    text: App.query !== "" ? qsTr("Nothing found.")
-                        : App.syncing ? App.syncStatus
-                        : App.signedIn ? qsTr("No items here.")
-                        : qsTr("Sign in to your ournotesd server to bring your library here.")
-                    textFormat: Text.PlainText
-                }
-                Button {
-                    objectName: "signInButton"
-                    Layout.alignment: Qt.AlignHCenter
-                    visible: !App.signedIn && App.query === ""
-                    text: qsTr("Sign In…")
-                    highlighted: true
-                    onClicked: window.openSettings()
-                }
+            // the state of the sync, at the large title's height
+            Text {
+                visible: bar.titleShown < 1
+                anchors.right: parent.right
+                anchors.rightMargin: (App.signedIn ? 52 : 16) + window.safeRight
+                y: window.safeTop
+                z: 11
+                height: Theme.bar
+                verticalAlignment: Text.AlignVCenter
+                opacity: 1 - bar.titleShown
+                text: page.state_
+                color: App.syncFailed ? Theme.danger : Theme.soft
+                font.pixelSize: 13
             }
         }
     }

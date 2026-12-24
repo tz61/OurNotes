@@ -3,10 +3,12 @@
 #include <algorithm>
 #include <map>
 #include <set>
+#include <tuple>
 
 #include "core/schema.h"
 #include "gui/app_context.h"
 #include "gui/common.h"
+#include "mobile/covers.h"
 
 namespace on::mobile {
 
@@ -26,13 +28,35 @@ QVariant ItemsModel::data(const QModelIndex& index, int role) const
     case SubtitleRole: return r.subtitle;
     case KindRole: return r.kind;
     case HasPdfRole: return r.pdf;
+    case HereRole: {
+        std::error_code ec;
+        auto file = fileOf(r);
+        return !file.empty() && fs::is_regular_file(file, ec);
+    }
+    case CoverRole: return r.pdf ? Covers::url(qs(r.file), fileOf(r)) : QString();
     default: return {};
     }
 }
 
 QHash<int, QByteArray> ItemsModel::roleNames() const
 {
-    return {{KeyRole, "key"}, {TitleRole, "title"}, {SubtitleRole, "subtitle"}, {KindRole, "kind"}, {HasPdfRole, "hasPdf"}};
+    return {{KeyRole, "key"}, {TitleRole, "title"}, {SubtitleRole, "subtitle"}, {KindRole, "kind"},
+            {HasPdfRole, "hasPdf"}, {HereRole, "here"}, {CoverRole, "cover"}};
+}
+
+fs::path ItemsModel::fileOf(const Row& r) const
+{
+    if (r.file.empty())
+        return {};
+    return gui::AppContext::get().library().attachmentFile(
+        std::get<0>(scope_), Json{{"key", r.file}, {"linkMode", r.linkMode}, {"filename", r.filename}, {"path", r.path}});
+}
+
+void ItemsModel::fileChanged(const QString& attachment)
+{
+    for (size_t i = 0; i < rows_.size(); ++i)
+        if (qs(rows_[i].file) == attachment)
+            emit dataChanged(index((int)i), index((int)i), {HereRole, CoverRole});
 }
 
 void ItemsModel::load(int64_t libraryId, const std::string& collection, const QString& query, Sort sort)
@@ -40,11 +64,14 @@ void ItemsModel::load(int64_t libraryId, const std::string& collection, const QS
     auto& lib = gui::AppContext::get().library();
     auto all = lib.itemRows(libraryId);
     std::map<std::string, const ItemRow*> byKey;
-    std::set<std::string> withPdf;
+    std::map<std::string, const ItemRow*> pdfOf;  // an item's PDF: the first added
     for (auto& r : all) {
         byKey[r.key] = &r;
-        if (!r.trashed && r.contentType == "application/pdf")
-            withPdf.insert(r.parentKey.empty() ? r.key : r.parentKey);
+        if (r.trashed || r.contentType != "application/pdf" || r.linkMode == "linked_url")
+            continue;
+        auto& pdf = pdfOf[r.parentKey.empty() ? r.key : r.parentKey];
+        if (!pdf || std::tie(r.dateAdded, r.key) < std::tie(pdf->dateAdded, pdf->key))
+            pdf = &r;
     }
     std::set<std::string> found;
     bool searched = !query.trimmed().isEmpty();
@@ -92,14 +119,50 @@ void ItemsModel::load(int64_t libraryId, const std::string& collection, const QS
                 parts << qs(s);
         if (parts.isEmpty())
             parts << qs(r->itemType == "attachment" ? r->filename : schema::typeLabel(r->itemType));
-        rows.push_back({qs(r->key), r->title.empty() ? QObject::tr("(untitled)") : qs(r->title), parts.join(" · "),
-                        qs(r->itemType), withPdf.count(r->key) > 0});
+        Row row{qs(r->key), r->title.empty() ? QObject::tr("(untitled)") : qs(r->title), parts.join(" · "), qs(r->itemType)};
+        if (auto pdf = pdfOf.find(r->key); pdf != pdfOf.end()) {
+            row.pdf = true;
+            row.file = pdf->second->key;
+            row.filename = pdf->second->filename;
+            row.linkMode = pdf->second->linkMode;
+            row.path = pdf->second->path;
+        }
+        rows.push_back(std::move(row));
     }
-    if (rows == rows_)
-        return;  // (the list stays where it is scrolled to)
-    beginResetModel();
-    rows_ = std::move(rows);
-    endResetModel();
+    auto scope = std::tuple(libraryId, collection, query, sort);
+    const bool same = scope == scope_ && !rows_.empty();
+    if (same && rows == rows_)
+        return;
+    scope_ = scope;
+    // (what changed in it, a sync say, leaves the list where it is scrolled to)
+    size_t before = 0, after = 0;
+    const size_t least = std::min(rows.size(), rows_.size());
+    while (before < least && rows[before].key == rows_[before].key)
+        ++before;
+    while (after < least - before && rows[rows.size() - 1 - after].key == rows_[rows_.size() - 1 - after].key)
+        ++after;
+    const size_t gone = rows_.size() - before - after, come = rows.size() - before - after;
+    if (!same || before + after < least / 2) {
+        beginResetModel();
+        rows_ = std::move(rows);
+        endResetModel();
+        return;
+    }
+    if (gone) {
+        beginRemoveRows({}, (int)before, int(before + gone - 1));
+        rows_.erase(rows_.begin() + before, rows_.begin() + before + gone);
+        endRemoveRows();
+    }
+    if (come) {
+        beginInsertRows({}, (int)before, int(before + come - 1));
+        rows_.insert(rows_.begin() + before, rows.begin() + before, rows.begin() + before + come);
+        endInsertRows();
+    }
+    for (size_t i = 0; i < rows.size(); ++i)
+        if (!(rows[i] == rows_[i])) {
+            rows_[i] = std::move(rows[i]);
+            emit dataChanged(index((int)i), index((int)i));
+        }
 }
 
 } // namespace on::mobile

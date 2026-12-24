@@ -1,57 +1,52 @@
 import QtQuick
-import QtQuick.Controls.Material
-import QtQuick.Layouts
+import QtQuick.Templates as T
 import OurNotesMobile
 
 // A note, to read.
-Page {
+AppPage {
     id: page
     objectName: "notePage"
     required property string key
-    function load() { App.showNote(text.textDocument, key, page.Material.foreground) }
+    title: { App.revision; return App.noteTitle(page.key) }
+    function load() { App.showNote(text.textDocument, key, Theme.ink) }
     Component.onCompleted: load()
-    Material.onThemeChanged: load()
+    readonly property bool dark: Theme.dark
+    onDarkChanged: load()
     Connections {
         target: App
         function onRevisionChanged() { page.load() }
     }
 
-    header: ToolBar {
-        topPadding: window.safeTop
-        leftPadding: window.safeLeft + 4
-        rightPadding: window.safeRight + 4
-        RowLayout {
-            anchors.fill: parent
-            IconButton { name: "prev"; label: qsTr("Back"); onClicked: page.StackView.view.pop() }
-            Label {
-                Layout.fillWidth: true
-                text: { App.revision; return App.noteTitle(page.key) }
-                textFormat: Text.PlainText
-                elide: Text.ElideRight
-                font.pixelSize: 17
-            }
-        }
-    }
-
+    Rectangle { anchors.fill: parent; color: Theme.surface }
     Flickable {
         maximumFlickVelocity: 8000  // (iOS: 2500 without it)
         id: flick
         anchors.fill: parent
+        topMargin: bar.height
         contentWidth: width
-        contentHeight: text.height + 32 + window.safeBottom
+        contentHeight: text.height + 48 + window.safeBottom
+        readonly property real gone: contentY + topMargin
         TextEdit {
             id: text
             objectName: "noteText"
-            x: Math.max(16 + window.safeLeft, (flick.width - width) / 2)
-            y: 12
-            width: Math.min(flick.width - 32 - window.safeLeft - window.safeRight, 860)
+            x: Math.max(20 + window.safeLeft, (flick.width - width) / 2)
+            y: 8
+            width: Math.min(flick.width - 40 - window.safeLeft - window.safeRight, 820)
             readOnly: true
             textFormat: TextEdit.RichText
             wrapMode: TextEdit.Wrap
-            color: page.Material.foreground
-            font.pixelSize: 16
+            color: Theme.ink
+            font.pixelSize: Theme.body
             onLinkActivated: link => { if (/^https?:/.test(link)) Qt.openUrlExternally(link) }
         }
-        ScrollBar.vertical: ScrollBar {}
+        T.ScrollIndicator.vertical: Slim {}
+    }
+    TopBar {
+        id: bar
+        ground: Theme.surface
+        title: page.title
+        titleShown: Math.max(0, Math.min(1, (flick.gone - 40) / 24))
+        raised: flick.gone > 4
+        onBack: window.leave()
     }
 }

@@ -1,0 +1,57 @@
+import QtQuick
+import QtQuick.Templates as T
+import OurNotesMobile
+
+// A button with words. kind: "main", "quiet" or "danger".
+T.AbstractButton {
+    id: button
+    property string kind: "main"
+    property string icon_: ""
+    property bool waits: false  // turns while what it began goes on
+    readonly property color ink: kind === "main" ? Theme.overAccent : kind === "danger" ? Theme.danger : Theme.accent
+    implicitWidth: Math.max(88, row.implicitWidth + 36)
+    implicitHeight: 48
+    opacity: enabled ? 1 : 0.42
+    Accessible.name: text
+    contentItem: Item {
+        Row {
+            id: row
+            anchors.centerIn: parent
+            spacing: 8
+            Icon {
+                anchors.verticalCenter: parent.verticalCenter
+                visible: name !== ""
+                name: button.waits ? "sync" : button.icon_
+                size: 20
+                color: button.ink
+                RotationAnimation on rotation {
+                    running: button.waits
+                    from: 0; to: 360; duration: 1100
+                    loops: Animation.Infinite
+                    onStopped: parent.rotation = 0
+                }
+            }
+            Text {
+                anchors.verticalCenter: parent.verticalCenter
+                text: button.text
+                textFormat: Text.PlainText
+                color: button.ink
+                font.pixelSize: Theme.body
+                font.weight: Font.DemiBold
+            }
+        }
+    }
+    background: Rectangle {
+        radius: 14
+        color: button.kind === "main" ? Theme.accent : button.kind === "danger" ? Qt.alpha(Theme.danger, 0.12) : Theme.tint
+        Rectangle {
+            anchors.fill: parent
+            radius: parent.radius
+            color: "black"
+            opacity: button.down ? 0.12 : 0
+            Behavior on opacity { NumberAnimation { duration: Theme.quick } }
+        }
+    }
+    scale: down ? 0.98 : 1
+    Behavior on scale { NumberAnimation { duration: Theme.quick } }
+}

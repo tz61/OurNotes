@@ -1,0 +1,188 @@
+import QtQuick
+import QtQuick.Templates as T
+import OurNotesMobile
+
+// The document's contents and what was marked in it, to go to.
+Sheet {
+    id: lists
+    objectName: "lists"
+    required property Reader pdf
+    signal goTo(real y)
+    signal choose(string key, real y)
+    property bool filled: false
+    onAboutToShow: {
+        if (!filled) {
+            filled = true
+            outline.model = pdf.outline()
+            if (outline.count === 0)
+                tabs.current = 1
+        }
+    }
+    Connections {
+        target: lists.pdf
+        function onOpened() { lists.filled = false }
+    }
+
+    Segments {
+        id: tabs
+        x: Theme.pad
+        width: parent.width - 2 * Theme.pad
+        model: [qsTr("Contents"), qsTr("Annotations")]
+    }
+    ListView {
+        id: outline
+        objectName: "outline"
+        maximumFlickVelocity: 8000  // (iOS: 2500 without it)
+        anchors.fill: parent
+        anchors.topMargin: tabs.height + 10
+        bottomMargin: window.safeBottom + 12
+        visible: tabs.current === 0
+        clip: true
+        delegate: T.AbstractButton {
+            id: entry
+            required property var modelData
+            width: outline.width
+            implicitHeight: Math.max(46, name.implicitHeight + 24)
+            Accessible.name: modelData.title
+            onClicked: { lists.close(); lists.goTo(modelData.y) }
+            background: Rectangle {
+                x: 8
+                width: parent.width - 16
+                height: parent.height
+                radius: 12
+                color: Theme.ink
+                opacity: entry.down ? 0.06 : 0
+            }
+            contentItem: Item {
+                Text {
+                    id: name
+                    x: 20 + entry.modelData.depth * 16
+                    anchors.verticalCenter: parent.verticalCenter
+                    width: parent.width - x - 70
+                    text: entry.modelData.title
+                    textFormat: Text.PlainText
+                    wrapMode: Text.Wrap
+                    color: entry.modelData.depth === 0 ? Theme.ink : Theme.soft
+                    font.pixelSize: entry.modelData.depth === 0 ? Theme.body : 15
+                    font.weight: entry.modelData.depth === 0 ? Font.Medium : Font.Normal
+                }
+                Text {
+                    anchors.right: parent.right
+                    anchors.rightMargin: 20
+                    anchors.verticalCenter: parent.verticalCenter
+                    text: entry.modelData.page
+                    textFormat: Text.PlainText
+                    color: Theme.soft
+                    font.pixelSize: Theme.small
+                }
+            }
+        }
+        Nothing { visible: outline.visible && outline.count === 0; name: "contents"; text: qsTr("This PDF has no table of contents.") }
+        T.ScrollIndicator.vertical: Slim {}
+    }
+    ListView {
+        id: annotations
+        objectName: "annotations"
+        maximumFlickVelocity: 8000  // (iOS: 2500 without it)
+        anchors.fill: parent
+        anchors.topMargin: tabs.height + 14
+        bottomMargin: window.safeBottom + 12
+        visible: tabs.current === 1
+        clip: true
+        spacing: 8
+        model: lists.visible ? lists.pdf.annotations : []
+        delegate: T.AbstractButton {
+            id: mark
+            required property var modelData
+            x: Theme.pad
+            width: annotations.width - 2 * Theme.pad
+            implicitHeight: inside.height + 24
+            Accessible.name: words.text
+            onClicked: { lists.close(); lists.choose(modelData.key, modelData.y) }
+            background: Rectangle {
+                radius: 14
+                color: Theme.surface
+                Rectangle { anchors.fill: parent; radius: 14; color: Theme.ink; opacity: mark.down ? 0.06 : 0 }
+                Rectangle { x: 12; y: 13; width: 4; height: parent.height - 26; radius: 2; color: mark.modelData.color }
+            }
+            contentItem: Item {
+                Column {
+                    id: inside
+                    x: 28
+                    y: 12
+                    width: parent.width - 42
+                    spacing: 6
+                    Item {
+                        width: parent.width
+                        height: kind.height
+                        Text {
+                            id: kind
+                            text: mark.modelData.type === "ink" ? qsTr("Drawing") : mark.modelData.type === "highlight" ? qsTr("Highlight")
+                                : mark.modelData.type === "underline" ? qsTr("Underline") : mark.modelData.type === "text" ? qsTr("Text")
+                                : mark.modelData.picture ? qsTr("Picture") : mark.modelData.type === "image" ? qsTr("Area") : qsTr("Note")
+                            color: Theme.soft
+                            font.pixelSize: Theme.tiny
+                            font.weight: Font.DemiBold
+                        }
+                        Text {
+                            anchors.right: parent.right
+                            text: qsTr("Page %1").arg(mark.modelData.page)
+                            textFormat: Text.PlainText
+                            color: Theme.soft
+                            font.pixelSize: Theme.tiny
+                        }
+                    }
+                    Text {
+                        id: words
+                        width: parent.width
+                        visible: text !== ""
+                        text: mark.modelData.text
+                        textFormat: Text.PlainText
+                        wrapMode: Text.Wrap
+                        maximumLineCount: 4
+                        elide: Text.ElideRight
+                        color: Theme.ink
+                        font.pixelSize: 15
+                        lineHeight: 1.12
+                    }
+                    Row {
+                        width: parent.width
+                        visible: mark.modelData.comment !== ""
+                        spacing: 6
+                        Icon { y: 1; name: "comment"; size: 16; color: Theme.accent }
+                        Text {
+                            width: parent.width - 22
+                            text: mark.modelData.comment
+                            textFormat: Text.PlainText
+                            wrapMode: Text.Wrap
+                            maximumLineCount: 6
+                            elide: Text.ElideRight
+                            color: Theme.ink
+                            font.pixelSize: Theme.small
+                        }
+                    }
+                }
+            }
+        }
+        Nothing { visible: annotations.visible && annotations.count === 0; name: "highlight"; text: qsTr("Nothing is marked in this PDF yet.") }
+        T.ScrollIndicator.vertical: Slim {}
+    }
+
+    component Nothing: Column {
+        property alias name: sign.name
+        property alias text: words.text
+        parent: tabs.parent
+        anchors.centerIn: parent
+        width: parent.width - 80
+        spacing: 12
+        Icon { id: sign; anchors.horizontalCenter: parent.horizontalCenter; size: 36; color: Theme.faint }
+        Text {
+            id: words
+            width: parent.width
+            horizontalAlignment: Text.AlignHCenter
+            wrapMode: Text.Wrap
+            color: Theme.soft
+            font.pixelSize: 15
+        }
+    }
+}

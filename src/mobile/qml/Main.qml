@@ -1,5 +1,6 @@
 import QtQuick
 import QtQuick.Controls.Material
+import QtQuick.Effects
 import OurNotesMobile
 
 ApplicationWindow {
@@ -10,14 +11,14 @@ ApplicationWindow {
     height: 860
     title: "OurNotes"
     flags: Qt.Window | Qt.ExpandedClientAreaHint | Qt.NoTitleBarBackgroundHint
-    Material.theme: Application.styleHints.colorScheme === Qt.Dark ? Material.Dark : Material.Light
-    Material.accent: Material.Blue
-    Material.primary: Material.theme === Material.Dark ? "#26252a" : "#eef2f8"
+    color: Theme.ground
+    Material.theme: Theme.dark ? Material.Dark : Material.Light
+    Material.accent: Theme.accent
     readonly property bool wide: width >= 800
 
-    readonly property bool darkTheme: Material.theme === Material.Dark
-    onDarkThemeChanged: App.setDarkTheme(darkTheme)
-    Component.onCompleted: App.setDarkTheme(darkTheme)
+    readonly property bool dark: Theme.dark
+    onDarkChanged: App.setDarkTheme(dark)
+    Component.onCompleted: App.setDarkTheme(dark)
 
     // (each page keeps clear of the system's bars itself, so that its colours go under them)
     topPadding: 0; bottomPadding: 0; leftPadding: 0; rightPadding: 0
@@ -32,11 +33,19 @@ ApplicationWindow {
         if (pdf !== "")
             openPdf(pdf)
         else
-            stack.push("ItemPage.qml", { key: key })
+            openDetails(key)
     }
+    function openDetails(key) { stack.push("ItemPage.qml", { key: key }) }
     function openPdf(key) { stack.push("ReaderPage.qml", { key: key }) }
     function openNote(key) { stack.push("NotePage.qml", { key: key }) }
     function openSettings() { stack.push("SettingsPage.qml") }
+    function leave() { if (!stack.busy && stack.depth > 1) stack.pop() }
+    // What a page shows is no more: it goes, and what is over it
+    function gone(page) {
+        const i = page.StackView.index
+        if (i > 0)
+            stack.pop(stack.get(i - 1))
+    }
     function say(message) {
         toast.text = message
         toast.open()
@@ -50,20 +59,103 @@ ApplicationWindow {
             popup.reject ? popup.reject() : popup.close()
             return true
         }
+        if (stack.currentItem && stack.currentItem.goBack && stack.currentItem.goBack())
+            return true
         if (stack.depth === 1)
             return false
-        stack.pop()
+        if (!stack.busy)
+            stack.pop()
         return true
     }
 
-    StackView {
-        id: stack
-        objectName: "stack"
+    // --- the pages, one over the other -----------------------------------------------------
+    // A page comes from the right over the one it was called from, which gives way a little; a
+    // finger from the left side takes it back.
+    readonly property real yields: 0.28  // of its width
+    SwipeBack {
+        id: swipe
+        objectName: "swipe"
         anchors.fill: parent
-        initialItem: LibraryPage {}
-        focus: true
-        Keys.onBackPressed: event => event.accepted = window.back()
-        Keys.onEscapePressed: window.back()
+        property Item over: null
+        property Item under: null
+        property real way: 0
+        active: stack.depth > 1 && !stack.busy && !settling.running && !(window.popup && window.popup.visible)
+        reach: stack.currentItem ? stack.currentItem.reach : 0
+        inset: systemHasGesture() ? 28 : 0
+        onSwipingChanged: {
+            if (!swiping)
+                return
+            Qt.inputMethod.hide()
+            over = stack.currentItem
+            under = stack.get(stack.depth - 2, StackView.ForceLoad)
+            way = 0
+            place()
+            under.visible = true
+        }
+        function place() {
+            if (!over || !under)
+                return
+            const part = Math.min(1, way / width)
+            over.x = way
+            under.x = -width * window.yields * (1 - part)
+            under.dim = 1 - part
+        }
+        onWayChanged: place()
+        onMoved: dx => way = dx
+        onEnded: (back, velocity) => {
+            settling.back = back
+            settling.to = back ? width : 0
+            // as fast as the finger went, and no slower than a page moves by itself
+            const left = Math.abs(settling.to - way)
+            settling.duration = Math.max(90, Math.min(300, velocity > 0 && back ? 1.6 * 1000 * left / velocity : 300))
+            settling.restart()
+        }
+        NumberAnimation {
+            id: settling
+            property bool back: false
+            target: swipe
+            property: "way"
+            easing.type: Easing.OutCubic
+            onFinished: {
+                const over = swipe.over, under = swipe.under
+                swipe.over = null
+                swipe.under = null
+                if (back && stack.currentItem === over) {
+                    stack.pop(null, StackView.Immediate)
+                    under.x = 0
+                    under.dim = 0
+                } else if (stack.currentItem === over) {
+                    over.x = 0
+                    under.visible = false
+                }
+            }
+        }
+
+        StackView {
+            id: stack
+            objectName: "stack"
+            anchors.fill: parent
+            initialItem: LibraryPage {}
+            focus: true
+            Keys.onBackPressed: event => event.accepted = window.back()
+            Keys.onEscapePressed: window.back()
+
+            component Move: NumberAnimation {
+                duration: Theme.move
+                easing.type: Easing.BezierSpline
+                easing.bezierCurve: Theme.ease
+            }
+            pushEnter: Transition { Move { property: "x"; from: stack.width; to: 0 } }
+            pushExit: Transition {
+                Move { property: "x"; from: 0; to: -stack.width * window.yields }
+                Move { property: "dim"; from: 0; to: 1 }
+            }
+            popEnter: Transition {
+                Move { property: "x"; from: -stack.width * window.yields; to: 0 }
+                Move { property: "dim"; from: 1; to: 0 }
+            }
+            popExit: Transition { Move { property: "x"; from: 0; to: stack.width } }
+        }
     }
 
     // (also where Android's back goes when nothing took the key, as with a popup open)
@@ -75,20 +167,38 @@ ApplicationWindow {
         property alias text: message.text
         parent: Overlay.overlay
         x: (parent.width - width) / 2
-        y: parent.height - height - 32 - window.safeBottom
-        width: Math.min(parent.width - 32, message.implicitWidth + 32)
+        y: parent.height - height - 84 - window.safeBottom
+        width: Math.min(parent.width - 32, 460, message.implicitWidth + 36)
+        topPadding: 12; bottomPadding: 12; leftPadding: 18; rightPadding: 18
         closePolicy: Popup.CloseOnPressOutside
         onOpened: timer.restart()
-        Timer { id: timer; interval: Math.max(4000, message.text.length * 60); onTriggered: toast.close() }
-        contentItem: Label { id: message; wrapMode: Text.Wrap; textFormat: Text.PlainText }
+        onTextChanged: timer.restart()
+        Timer { id: timer; interval: Math.max(2200, message.text.length * 60); onTriggered: toast.close() }
+        background: Item {
+            RectangularShadow { anchors.fill: parent; offset.y: 6; radius: 16; blur: 24; color: "#40000000" }
+            Rectangle { anchors.fill: parent; radius: 16; color: Theme.dark ? "#e9ebf0" : "#24272e" }
+        }
+        contentItem: Text {
+            id: message
+            wrapMode: Text.Wrap
+            textFormat: Text.PlainText
+            color: Theme.dark ? "#15171c" : "#ffffff"
+            font.pixelSize: 15
+            horizontalAlignment: lineCount > 1 ? Text.AlignLeft : Text.AlignHCenter
+        }
+        enter: Transition {
+            NumberAnimation { property: "opacity"; from: 0; to: 1; duration: 160 }
+            NumberAnimation { property: "scale"; from: 0.94; to: 1; duration: 200; easing.type: Easing.OutCubic }
+        }
+        exit: Transition { NumberAnimation { property: "opacity"; to: 0; duration: 180 } }
     }
 
     Connections {
         target: App
-        function onSignInFailed(message) { 
+        function onSignInFailed(message) {
             let text = qsTr("Could not sign in: %1").arg(message)
             if (/verification failed/i.test(message))
-                text += "\n" + qsTr("If the server's certificate is one of its own making, turn off \"Verify the server's certificate\".")
+                text += "\n" + qsTr("If the server's certificate is one of its own making, turn off \"Verify the certificate\".")
             window.say(text)
         }
     }

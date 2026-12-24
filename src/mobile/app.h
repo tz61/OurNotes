@@ -1,5 +1,6 @@
 #pragma once
 
+#include <QDateTime>
 #include <QObject>
 #include <QQuickTextDocument>
 #include <QTimer>
@@ -38,9 +39,11 @@ class App : public QObject {
     Q_PROPERTY(bool syncing READ syncing NOTIFY syncChanged)
     Q_PROPERTY(QString syncStatus READ syncStatus NOTIFY syncChanged)
     Q_PROPERTY(bool syncFailed READ syncFailed NOTIFY syncChanged)
+    Q_PROPERTY(QDateTime lastSync READ lastSync NOTIFY syncChanged)  // the last one that went well
     Q_PROPERTY(bool downloadAll READ downloadAll WRITE setDownloadAll NOTIFY settingsChanged)
     Q_PROPERTY(bool penOnly READ penOnly WRITE setPenOnly NOTIFY settingsChanged)
-    Q_PROPERTY(QString theme READ theme NOTIFY themeChanged)  // "light" or "dark": of the icons
+    Q_PROPERTY(int appearance READ appearance WRITE setAppearance NOTIFY settingsChanged)  // 0 the system's, 1 light, 2 dark
+    Q_PROPERTY(QVariantList recent READ recent NOTIFY recentChanged)  // the PDFs read last
     Q_PROPERTY(QString version READ version CONSTANT)
     Q_PROPERTY(QString built READ built CONSTANT)  // when, in local time; empty: not known
 
@@ -67,6 +70,13 @@ public:
     // The PDF an item opens with a tap; empty if none.
     Q_INVOKABLE QString pdfOf(const QString& key) const;
     Q_INVOKABLE bool fileHere(const QString& key) const;
+    Q_INVOKABLE QString cover(const QString& pdf) const;  // its first page, small; empty: not here
+    // A PDF is read: at `page` of `pages`. {key, title, subtitle, cover, progress} of each in `recent`.
+    Q_INVOKABLE void reading(const QString& pdf, int page, int pages);
+    QVariantList recent() const;
+    // The item as a reference (in the style of the computer's Copy Bibliography), to the clipboard
+    Q_INVOKABLE bool copyReference(const QString& key);
+    Q_INVOKABLE void copy(const QString& text);
     Q_INVOKABLE void fetchFile(const QString& key);  // then fileReady or fileFailed
     // A note's text into a TextEdit: with its pictures and formulas.
     Q_INVOKABLE void showNote(QQuickTextDocument* document, const QString& key, const QColor& textColor);
@@ -83,6 +93,7 @@ public:
     bool syncing() const { return sync_.isRunning(); }
     QString syncStatus() const { return syncStatus_; }
     bool syncFailed() const { return syncFailed_; }
+    QDateTime lastSync() const;
     bool downloadAll() const;
     void setDownloadAll(bool all);
     bool penOnly() const;  // a finger scrolls, only a pen draws
@@ -92,7 +103,8 @@ public:
     static void setBuildTime(const QString& isoUtc);
     // The screen's light or dark, for what is drawn in C++ (icons, formulas, PDF pages).
     Q_INVOKABLE void setDarkTheme(bool dark);
-    QString theme() const;
+    int appearance() const;
+    void setAppearance(int appearance);
     gui::SyncController& controller() { return sync_; }
 
 signals:
@@ -103,12 +115,13 @@ signals:
     void signInFailed(const QString& message);
     void syncChanged();
     void settingsChanged();
-    void themeChanged();
+    void recentChanged();
     void fileReady(const QString& key);
     void fileFailed(const QString& key, const QString& message);
 
 private:
     void refresh();
+    void applyAppearance();
     void chooseLibrary();
     void loadItems();
 

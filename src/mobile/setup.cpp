@@ -2,12 +2,12 @@
 
 #include <QDirIterator>
 #include <QFile>
-#include <QIcon>
 #include <QQmlEngine>
 #include <QQuickImageProvider>
 
 #include "gui/common.h"
-#include "gui/icons.h"
+#include "mobile/covers.h"
+#include "mobile/glyphs.h"
 #include "ournotes/version.h"
 
 namespace on::mobile {
@@ -16,16 +16,15 @@ namespace {
 
 class IconProvider : public QQuickImageProvider {
 public:
-    IconProvider() : QQuickImageProvider(Pixmap) {}
-    QPixmap requestPixmap(const QString& id, QSize* size, const QSize& requested) override
+    IconProvider() : QQuickImageProvider(Image) {}
+    QImage requestImage(const QString& id, QSize* size, const QSize& requested) override
     {
-        auto name = id.section('/', 0, 0);
-        auto icon = name.startsWith("type:") ? gui::itemTypeIcon(name.mid(5)) : gui::icon(name);
-        QSize s = requested.isValid() ? requested : QSize(24, 24);
-        auto pixmap = icon.pixmap(s, 1.0);
+        QColor color('#' + id.section('/', 1, 1));
+        auto image = glyph(id.section('/', 0, 0), color.isValid() ? color : QColor(Qt::black),
+                           requested.isValid() ? requested : QSize(24, 24));
         if (size)
-            *size = pixmap.size();
-        return pixmap;
+            *size = image.size();
+        return image;
     }
 };
 
@@ -59,6 +58,10 @@ void unpackResources(const fs::path& dir)
         qputenv("OURNOTES_CA_FILE", QByteArray::fromStdString(pathString(dir / "cacert.pem")));
 }
 
-void addIcons(QQmlEngine* engine) { engine->addImageProvider("icon", new IconProvider); }
+void addImages(QQmlEngine* engine, const fs::path& covers)
+{
+    engine->addImageProvider("icon", new IconProvider);
+    engine->addImageProvider("cover", new Covers(covers));
+}
 
 } // namespace on::mobile

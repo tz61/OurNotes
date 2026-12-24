@@ -1,39 +1,79 @@
 import QtQuick
-import QtQuick.Controls.Material
+import QtQuick.Templates as T
+import OurNotesMobile
 
 // Text of one's own: a comment, a text box, a note on the page.
-Dialog {
+AskDialog {
     id: dialog
     property alias text: area.text
-    property alias hint: area.placeholderText
+    property string hint
     property var done: null
+    yes: qsTr("Done")
 
     function ask(title, text, hint, done) {
         dialog.title = title
         area.text = text
-        area.placeholderText = hint
+        dialog.hint = hint
         dialog.done = done
         open()
         area.forceActiveFocus()
         area.cursorPosition = area.length
     }
+    onAccepted: {
+        Qt.inputMethod.commit()  // (a word the keyboard still holds)
+        if (done)
+            done(area.text)
+    }
 
-    parent: Overlay.overlay
-    modal: true
-    focus: true
-    onAboutToShow: window.popup = dialog
-    width: Math.min(parent.width - 32, 520)
-    x: (parent.width - width) / 2
-    // above the keyboard (it counts to the unsafe area at the bottom)
-    y: Math.max(window.safeTop + 8, (parent.height - window.safeBottom - height) / 2)
-    standardButtons: Dialog.Ok | Dialog.Cancel
-    onAccepted: if (done) done(area.text)
-    contentItem: ScrollView {
-        implicitHeight: Math.min(220, Math.max(96, area.implicitHeight))
-        TextArea {
-            id: area
-            objectName: "dialogText"
-            wrapMode: TextArea.Wrap
+    Rectangle {
+        width: parent.width
+        height: Math.min(200, Math.max(104, area.contentHeight + 26))
+        radius: 14
+        color: Theme.dark ? "#1a1c21" : "#f3f4f7"
+        border.width: area.activeFocus ? 2 : 1
+        border.color: area.activeFocus ? Theme.accent : Theme.line
+        Flickable {
+            id: flick
+            anchors.fill: parent
+            anchors.margins: 2
+            clip: true
+            contentHeight: area.height
+            boundsBehavior: Flickable.StopAtBounds
+            function follow(r) {
+                if (r.y < contentY + 8)
+                    contentY = Math.max(0, r.y - 8)
+                else if (r.y + r.height > contentY + height - 8)
+                    contentY = r.y + r.height + 8 - height
+            }
+            TextEdit {
+                id: area
+                objectName: "dialogText"
+                width: flick.width
+                height: Math.max(flick.height, contentHeight + 22)
+                leftPadding: 14
+                rightPadding: 14
+                topPadding: 11
+                bottomPadding: 11
+                wrapMode: TextEdit.Wrap
+                textFormat: TextEdit.PlainText
+                color: Theme.ink
+                selectionColor: Theme.accent
+                selectedTextColor: Theme.overAccent
+                font.pixelSize: Theme.body
+                onCursorRectangleChanged: flick.follow(cursorRectangle)
+                Accessible.name: dialog.hint
+                Text {
+                    x: 14
+                    y: 11
+                    width: parent.width - 28
+                    visible: area.length === 0 && area.preeditText === ""
+                    text: dialog.hint
+                    textFormat: Text.PlainText
+                    color: Theme.faint
+                    font: area.font
+                    elide: Text.ElideRight
+                }
+            }
         }
     }
 }

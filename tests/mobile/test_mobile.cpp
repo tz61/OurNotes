@@ -68,7 +68,7 @@ struct Rig {
         complaints.clear();
         context = std::make_unique<gui::AppContext>(config, lib);
         engine = std::make_unique<QQmlApplicationEngine>();
-        addIcons(engine.get());
+        addImages(engine.get(), dir / "covers");
         engine->loadFromModule("OurNotesMobile", "Main");
         REQUIRE(!engine->rootObjects().isEmpty());
         window = qobject_cast<QQuickWindow*>(engine->rootObjects().first());
@@ -119,6 +119,19 @@ struct Rig {
         }
         return found ? found : all.isEmpty() ? nullptr : all.last();
     }
+    // The library's row of an item
+    QQuickItem* row(const std::string& key) const
+    {
+        QList<QQuickItem*> todo{find("items")};
+        while (!todo.isEmpty()) {
+            auto* item = todo.takeFirst();
+            if (item->property("key") == qs(key))
+                return item;
+            todo += item->childItems();
+        }
+        FAIL("no row of the item");
+        return nullptr;
+    }
     void shot(const char* name)
     {
         if (!qEnvironmentVariableIsSet("OURNOTES_SHOTS"))
@@ -137,7 +150,7 @@ struct Rig {
         auto* item = find(name);
         INFO(name);
         REQUIRE(item);
-        REQUIRE(item->isVisible());
+        REQUIRE(QTest::qWaitFor([&] { return item->isVisible(); }));
         // where it stays: what was just shown is laid out with the next frame, and a page
         // slides in
         QPoint at = middle(item), before;
@@ -155,7 +168,7 @@ struct Rig {
         QObject* open = nullptr;
         REQUIRE(QTest::qWaitFor([&] {
             for (auto* d : window->findChildren<QObject*>())
-                if (d->property("standardButtons").isValid() && d->property("opened").toBool())
+                if (d->property("yes").isValid() && d->property("opened").toBool())
                     open = d;
             return open != nullptr;
         }));
@@ -274,8 +287,8 @@ TEST_CASE("library: items, search, collections, sorting, an item's page")
     CHECK(item["files"].toList().size() == 1);
     CHECK(item["notes"].toList().first().toMap()["title"] == "wombat habitat");
     // a long press shows the item; back leaves it
-    auto* list = rig.find("items");
-    QPoint row = list->mapToScene({120, 30}).toPoint();
+    QTest::qWait(300);  // (the rows go to their new places)
+    QPoint row = rig.middle(rig.row(b));
     QTest::touchEvent(rig.window, rig.finger).press(1, row, rig.window);
     QTest::qWait(1000);
     QTest::touchEvent(rig.window, rig.finger).release(1, row, rig.window);
@@ -527,7 +540,7 @@ TEST_CASE("reader: scrolling, a fling, zooming; a sharp part when far in; where 
 
     qreal zoom = rig.view()->property("zoom").toReal();
     QPoint center(210, 450);
-    auto docY = [&] { return (y() + flick->mapFromScene(center).y() - 6) / rig.view()->property("zoom").toReal(); };
+    auto docY = [&] { return (y() + flick->mapFromScene(center).y() - rig.view()->property("topEdge").toReal()) / rig.view()->property("zoom").toReal(); };
     qreal under = docY();
     rig.pinch(center, 60, 360);
     CHECK(rig.view()->property("zoom").toReal() == doctest::Approx(zoom * 6).epsilon(0.05));
@@ -680,7 +693,7 @@ TEST_CASE("signing in, syncing, a file when it is opened, and an annotation back
         Rig rig;
         QMetaObject::invokeMethod(rig.window, "openSettings");
         REQUIRE(QTest::qWaitFor([&] { return rig.find("server") != nullptr; }));
-        CHECK(rig.find("about")->property("text").toString().contains("Built 2026-12-2"));
+        CHECK(rig.find("about")->property("subtitle").toString().contains("Built 2026-12-2"));
         QTest::qWait(500);
         rig.shot("settings");
         rig.app->signIn(qs(url), "ada", "wrong", true);

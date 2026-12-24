@@ -13,7 +13,8 @@ namespace on::mobile {
 // once per version, and made known in the environment.
 void unpackResources(const fs::path& dir);
 
-// image://icon/<name>[/<anything>]: the app's icons (gui/icons.h); type:<item type> too.
-void addIcons(QQmlEngine* engine);
+// image://icon/<name>/<rrggbb or aarrggbb>: the app's icons (glyphs.h), in a colour;
+// image://cover/...: PDFs' first pages (App.cover), kept in `covers`.
+void addImages(QQmlEngine* engine, const fs::path& covers);
 
 } // namespace on::mobile

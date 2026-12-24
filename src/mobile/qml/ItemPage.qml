@@ -1,17 +1,18 @@
 import QtQuick
-import QtQuick.Controls.Material
-import QtQuick.Layouts
+import QtQuick.Effects
+import QtQuick.Templates as T
 import OurNotesMobile
 
-Page {
+AppPage {
     id: page
     objectName: "itemPage"
     required property string key
-    property var item: ({ files: [], notes: [], tags: [] })
+    property var item: ({ files: [], notes: [], tags: [], fields: [] })
+    readonly property string address: item.doi ? "https://doi.org/" + item.doi : /^https?:/.test(item.url ?? "") ? item.url : ""
     function load() {
         const it = App.item(key)
         if (it.key === undefined)
-            StackView.view.pop()
+            window.gone(page)
         else
             item = it
     }
@@ -19,130 +20,302 @@ Page {
     Connections {
         target: App
         function onRevisionChanged() { page.load() }
-    }
-
-    header: ToolBar {
-        topPadding: window.safeTop
-        leftPadding: window.safeLeft + 4
-        rightPadding: window.safeRight + 4
-        RowLayout {
-            anchors.fill: parent
-            IconButton { name: "prev"; label: qsTr("Back"); onClicked: page.StackView.view.pop() }
-            Label { Layout.fillWidth: true; text: page.item.type ?? ""; elide: Text.ElideRight; font.pixelSize: 17 }
-        }
-    }
-
-    component Section: Label {
-        Layout.topMargin: 12
-        font.bold: true
-        opacity: 0.7
-    }
-    component Row_: ItemDelegate {
-        property string iconName
-        Layout.fillWidth: true
-        leftPadding: 0
-        contentItem: RowLayout {
-            spacing: 12
-            Image {
-                source: "image://icon/" + iconName
-                sourceSize: Qt.size(72, 72)
-                Layout.preferredWidth: 24
-                Layout.preferredHeight: 24
-            }
-            Label { Layout.fillWidth: true; text: parent.parent.text; textFormat: Text.PlainText; wrapMode: Text.Wrap }
-        }
+        function onFileReady() { page.load() }
     }
 
     Flickable {
+        id: flick
         maximumFlickVelocity: 8000  // (iOS: 2500 without it)
         anchors.fill: parent
-        contentHeight: column.height + 32 + window.safeBottom
-        ColumnLayout {
+        topMargin: bar.height
+        contentHeight: column.height + 40 + window.safeBottom
+        readonly property real gone: contentY + topMargin
+        Column {
             id: column
-            x: 16 + window.safeLeft
-            y: 16
-            width: Math.min(parent.width - 32 - window.safeLeft - window.safeRight, 820)
-            spacing: 6
-            Label {
-                objectName: "itemTitle"
-                Layout.fillWidth: true
-                text: page.item.title ?? ""
-                textFormat: Text.PlainText
-                wrapMode: Text.Wrap
-                font.pixelSize: 21
-                font.bold: true
-            }
-            Label {
-                Layout.fillWidth: true
-                visible: text !== ""
-                text: page.item.creators ?? ""
-                textFormat: Text.PlainText
-                wrapMode: Text.Wrap
-            }
-            Label {
-                Layout.fillWidth: true
-                visible: text !== ""
-                text: [page.item.publication, page.item.date].filter(s => s).join(" · ")
-                textFormat: Text.PlainText
-                wrapMode: Text.Wrap
-                opacity: 0.7
-            }
-            Label {
-                readonly property string address: page.item.doi ? "https://doi.org/" + page.item.doi : page.item.url ?? ""
-                Layout.fillWidth: true
-                visible: /^https?:/.test(address)
-                text: address
-                textFormat: Text.PlainText
-                elide: Text.ElideRight
-                color: Material.accent
-                TapHandler { onTapped: Qt.openUrlExternally(parent.address) }
-            }
-            Section { text: qsTr("Files"); visible: page.item.files.length > 0 }
-            Repeater {
-                model: page.item.files
-                Row_ {
-                    required property var modelData
-                    iconName: modelData.pdf ? "type-pdf" : modelData.url !== "" ? "type-link" : "type-file"
-                    text: modelData.title + (modelData.pdf && !modelData.here ? qsTr("  (downloaded when opened)") : "")
-                    enabled: modelData.pdf || /^https?:/.test(modelData.url)
-                    onClicked: modelData.pdf ? window.openPdf(modelData.key) : Qt.openUrlExternally(modelData.url)
+            x: Math.max(Theme.pad + window.safeLeft, (page.width - width) / 2)
+            y: 6
+            width: Math.min(page.width - 2 * Theme.pad - window.safeLeft - window.safeRight, 760)
+            spacing: 22
+
+            Row {  // what it is
+                width: parent.width
+                spacing: 16
+                Item {
+                    id: face
+                    visible: page.item.kind !== "note"
+                    width: visible ? 92 : 0
+                    height: 122
+                    RectangularShadow {
+                        visible: cover.shown
+                        anchors.fill: parent
+                        offset.y: 5
+                        blur: 18
+                        radius: 3
+                        color: Theme.dark ? "#70000000" : "#30101828"
+                    }
+                    Cover {
+                        id: cover
+                        anchors.fill: parent
+                        source: page.item.cover ?? ""
+                        kind: page.item.kind ?? "file"
+                    }
+                    TapHandler { enabled: (page.item.pdf ?? "") !== ""; onTapped: window.openPdf(page.item.pdf) }
                 }
-            }
-            Section { text: qsTr("Notes"); visible: page.item.notes.length > 0 }
-            Repeater {
-                model: page.item.notes
-                Row_ {
-                    required property var modelData
-                    iconName: "type-note"
-                    text: modelData.title
-                    onClicked: window.openNote(modelData.key)
-                }
-            }
-            Section { text: qsTr("Tags"); visible: page.item.tags.length > 0 }
-            Flow {
-                Layout.fillWidth: true
-                spacing: 6
-                Repeater {
-                    model: page.item.tags
-                    Rectangle {
-                        required property string modelData
-                        width: tag.implicitWidth + 20
-                        height: 28
-                        radius: 14
-                        color: Qt.alpha(page.Material.foreground, 0.1)
-                        Label { id: tag; anchors.centerIn: parent; text: modelData; textFormat: Text.PlainText; font.pixelSize: 13 }
+                Column {
+                    id: words
+                    width: parent.width - (face.visible ? face.width + 16 : 0)
+                    spacing: 6
+                    Text {
+                        width: parent.width
+                        text: page.item.type ?? ""
+                        textFormat: Text.PlainText
+                        color: Theme.kindColor(page.item.kind)
+                        font.pixelSize: 13
+                        font.weight: Font.DemiBold
+                    }
+                    Text {
+                        objectName: "itemTitle"
+                        width: parent.width
+                        text: page.item.title ?? ""
+                        textFormat: Text.PlainText
+                        wrapMode: Text.Wrap
+                        color: Theme.ink
+                        font.pixelSize: Theme.title
+                        font.weight: Font.Bold
+                        lineHeight: 1.08
+                    }
+                    Text {
+                        width: parent.width
+                        visible: text !== ""
+                        text: page.item.creators ?? ""
+                        textFormat: Text.PlainText
+                        wrapMode: Text.Wrap
+                        maximumLineCount: page.allAuthors ? 1000 : 3
+                        elide: Text.ElideRight
+                        color: Theme.ink
+                        font.pixelSize: 15
+                        TapHandler { onTapped: page.allAuthors = true }
+                    }
+                    Text {
+                        width: parent.width
+                        visible: text !== ""
+                        text: [page.item.publication, page.item.date].filter(s => s).join(" · ")
+                        textFormat: Text.PlainText
+                        wrapMode: Text.Wrap
+                        color: Theme.soft
+                        font.pixelSize: Theme.small
                     }
                 }
             }
-            Section { text: qsTr("Abstract"); visible: (page.item.abstract ?? "") !== "" }
-            Label {
-                Layout.fillWidth: true
-                text: page.item.abstract ?? ""
-                textFormat: Text.PlainText
-                wrapMode: Text.Wrap
-                lineHeight: 1.2
+
+            Row {  // what to do with it
+                visible: read.visible || web.visible
+                width: parent.width
+                spacing: 10
+                PillButton {
+                    id: read
+                    objectName: "readButton"
+                    visible: (page.item.pdf ?? "") !== ""
+                    width: web.visible ? (parent.width - 10) / 2 : parent.width
+                    icon_: "book"
+                    text: qsTr("Read")
+                    onClicked: window.openPdf(page.item.pdf)
+                }
+                PillButton {
+                    id: web
+                    visible: page.address !== ""
+                    width: read.visible ? (parent.width - 10) / 2 : parent.width
+                    kind: "quiet"
+                    icon_: "external"
+                    text: qsTr("Web Page")
+                    onClicked: Qt.openUrlExternally(page.address)
+                }
+            }
+
+            Card {
+                title: qsTr("Notes")
+                visible: page.item.notes.length > 0
+                Repeater {
+                    model: page.item.notes
+                    CardRow {
+                        required property var modelData
+                        required property int index
+                        line: index > 0
+                        icon_: "note"
+                        iconColor: Theme.kindColor("note")
+                        text: modelData.title
+                        leads: true
+                        onClicked: window.openNote(modelData.key)
+                    }
+                }
+            }
+            Card {
+                title: qsTr("Files")
+                visible: page.item.files.length > 0
+                Repeater {
+                    model: page.item.files
+                    CardRow {
+                        required property var modelData
+                        required property int index
+                        readonly property string kind: modelData.pdf ? "pdf" : modelData.url !== "" ? "link" : "file"
+                        line: index > 0
+                        icon_: Theme.kindIcon(kind)
+                        iconColor: Theme.kindColor(kind)
+                        text: modelData.title
+                        subtitle: modelData.pdf ? modelData.here ? "" : qsTr("On the server: comes when it is opened")
+                            : modelData.url !== "" ? modelData.url : qsTr("Opens on a computer")
+                        leads: enabled
+                        enabled: modelData.pdf || /^https?:/.test(modelData.url)
+                        onClicked: modelData.pdf ? window.openPdf(modelData.key) : Qt.openUrlExternally(modelData.url)
+                    }
+                }
+            }
+            Card {
+                title: qsTr("Abstract")
+                visible: (page.item.abstract ?? "") !== ""
+                T.AbstractButton {
+                    id: abstract_
+                    property bool all: false
+                    width: parent ? parent.width : 0
+                    implicitHeight: body.height + 28 + (more.visible ? 24 : 0)
+                    onClicked: all = !all
+                    contentItem: Item {
+                        Text {
+                            id: body
+                            x: 16
+                            y: 14
+                            width: parent.width - 32
+                            text: page.item.abstract ?? ""
+                            textFormat: Text.PlainText
+                            wrapMode: Text.Wrap
+                            maximumLineCount: abstract_.all ? 10000 : 6
+                            elide: Text.ElideRight
+                            color: Theme.ink
+                            font.pixelSize: 15
+                            lineHeight: 1.25
+                        }
+                        Text {
+                            id: more
+                            visible: body.truncated || abstract_.all
+                            x: 16
+                            y: body.y + body.height + 6
+                            text: abstract_.all ? qsTr("Less") : qsTr("More")
+                            color: Theme.accent
+                            font.pixelSize: Theme.small
+                            font.weight: Font.DemiBold
+                        }
+                    }
+                }
+            }
+            Column {
+                visible: page.item.tags.length > 0
+                width: parent.width
+                Text {
+                    leftPadding: 4
+                    bottomPadding: 8
+                    text: qsTr("Tags")
+                    color: Theme.soft
+                    font.pixelSize: 13
+                    font.weight: Font.DemiBold
+                }
+                Flow {
+                    width: parent.width
+                    spacing: 8
+                    Repeater {
+                        model: page.item.tags
+                        Rectangle {
+                            required property string modelData
+                            width: Math.min(tag.implicitWidth + 24, column.width)
+                            height: 32
+                            radius: 16
+                            color: Theme.surface
+                            border.color: Theme.line
+                            Text {
+                                id: tag
+                                anchors.fill: parent
+                                anchors.leftMargin: 12
+                                anchors.rightMargin: 12
+                                verticalAlignment: Text.AlignVCenter
+                                text: parent.modelData
+                                textFormat: Text.PlainText
+                                elide: Text.ElideRight
+                                color: Theme.ink
+                                font.pixelSize: Theme.small
+                            }
+                        }
+                    }
+                }
+            }
+            Card {
+                title: qsTr("Details")
+                visible: page.item.fields.length > 0 || page.address !== ""
+                Repeater {
+                    model: page.item.fields.concat(page.item.doi ? [{ name: "DOI", value: page.item.doi }] : [])
+                    Item {
+                        required property var modelData
+                        required property int index
+                        width: column.width
+                        height: value.height + 24
+                        Rectangle { visible: parent.index > 0; x: 16; width: parent.width - 16; height: 1; color: Theme.line }
+                        Text {
+                            x: 16
+                            y: 12
+                            width: 108
+                            text: parent.modelData.name
+                            textFormat: Text.PlainText
+                            color: Theme.soft
+                            font.pixelSize: Theme.small
+                            wrapMode: Text.Wrap
+                        }
+                        Text {
+                            id: value
+                            x: 130
+                            y: 12
+                            width: parent.width - 146
+                            text: parent.modelData.value
+                            textFormat: Text.PlainText
+                            color: Theme.ink
+                            font.pixelSize: Theme.small
+                            wrapMode: Text.Wrap
+                        }
+                    }
+                }
             }
         }
-        ScrollBar.vertical: ScrollBar {}
+        T.ScrollIndicator.vertical: Slim {}
+    }
+    property bool allAuthors: false
+
+    TopBar {
+        id: bar
+        title: page.item.title ?? ""
+        titleShown: Math.max(0, Math.min(1, (flick.gone - 40) / 24))
+        raised: flick.gone > 4
+        onBack: window.leave()
+        IconButton {
+            objectName: "itemMenu"
+            visible: page.item.kind !== "note" && page.item.kind !== "attachment"
+            name: "more"
+            label: qsTr("More")
+            onClicked: menu.open()
+            PopMenu {
+                id: menu
+                x: parent.width - width - 4
+                y: parent.height + 2
+                MenuRow {
+                    menu: menu
+                    icon_: "quote"
+                    text: qsTr("Copy Reference")
+                    onClicked: if (App.copyReference(page.key)) window.say(qsTr("Reference copied"))
+                }
+                MenuRow {
+                    menu: menu
+                    visible: page.address !== ""
+                    icon_: "link"
+                    text: qsTr("Copy Link")
+                    onClicked: { App.copy(page.address); window.say(qsTr("Link copied")) }
+                }
+            }
+        }
     }
 }
