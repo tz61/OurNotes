@@ -54,8 +54,8 @@ label {
   color: var(--muted);
   font-size: 12px;
 }
-select,
-input {
+input,
+.place {
   width: 100%;
   padding: 5px 7px;
   border: 1px solid var(--line);
@@ -92,8 +92,119 @@ button {
   background: var(--accent);
   color: #fff;
 }
+/* where it goes (places.js) */
+.place {
+  display: flex;
+  align-items: center;
+  text-align: left;
+}
+.place .in {
+  flex: 0 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  color: var(--muted);
+  text-overflow: ellipsis;
+  white-space: pre;
+}
+.place .name {
+  flex: 0 0 auto;
+  max-width: 75%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.place .arrow,
+.opener.open::before,
+.opener.closed::before {
+  width: 6px;
+  height: 6px;
+  border: solid var(--muted);
+  border-width: 0 1.5px 1.5px 0;
+  transform: rotate(45deg);
+}
+.place .arrow {
+  margin: -3px 3px 0 auto;
+  flex: none;
+}
+.place[aria-expanded="true"] .arrow {
+  margin-top: 3px;
+  transform: rotate(225deg);
+}
+.tree {
+  margin-top: 4px;
+  border: 1px solid var(--line);
+  border-radius: 6px;
+  background: var(--field);
+  overflow: hidden;
+}
+.tree input {
+  border: 0;
+  border-bottom: 1px solid var(--line);
+  border-radius: 0;
+  outline: 0;
+}
+.tree ul {
+  max-height: 264px;
+  margin: 0;
+  padding: 4px;
+  overflow-y: auto;
+  list-style: none;
+}
+.tree li {
+  display: flex;
+  align-items: center;
+  height: 27px;
+  padding-left: calc(var(--depth) * 15px);
+  border-radius: 5px;
+  cursor: pointer;
+}
+.tree li:hover,
+.tree li.at {
+  background: color-mix(in srgb, var(--fg) 9%, transparent);
+}
+.tree li[aria-selected="true"] {
+  color: var(--accent);
+  font-weight: 600;
+}
+.tree li.dim {
+  color: var(--muted);
+}
+.tree li .name {
+  flex: 1;
+  overflow: hidden;
+  padding-right: 8px;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.opener {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  flex: none;
+  width: 24px;
+  height: 27px;
+  border-radius: 5px;
+}
+.opener.open:hover,
+.opener.closed:hover {
+  background: color-mix(in srgb, var(--fg) 14%, transparent);
+}
+.opener.open::before,
+.opener.closed::before {
+  content: "";
+}
+.opener.open::before {
+  margin-top: -3px;
+}
+.opener.closed::before {
+  margin-left: -3px;
+  transform: rotate(-45deg);
+}
+.tree .none {
+  margin: 6px 8px;
+  color: var(--muted);
+}
 button:disabled,
-select:disabled,
 input:disabled {
   opacity: 0.6;
   cursor: default;

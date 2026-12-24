@@ -1,0 +1,129 @@
+<!doctype html>
+<!-- The connector's tree of collections (browser/chrome/places.js), driven as with a mouse and
+     a keyboard. Opened in a browser, or headless: --dump-dom prints the result in #out. -->
+<html lang="en">
+<head><meta charset="utf-8"><link rel="stylesheet" href="../../browser/chrome/popup.css"></head>
+<body>
+<ournotes-places id="target"></ournotes-places>
+<pre id="out">not run</pre>
+<script src="../../browser/chrome/places.js"></script>
+<script>
+const failures = [];
+function expect(what, got, wanted) {
+  if (JSON.stringify(got) !== JSON.stringify(wanted))
+    failures.push(`${what}: ${JSON.stringify(got)}, not ${JSON.stringify(wanted)}`);
+}
+try { localStorage.clear(); } catch (e) { /* (a file: may have none) */ }
+const list = [
+  {id: '1', name: 'My Library', depth: 0},
+  {id: '1/A', name: 'Books', depth: 1},
+  {id: '1/B', name: 'Hardware', depth: 2},
+  {id: '1/C', name: 'Specialist', depth: 2},
+  {id: '1/D', name: 'Misc-Tool', depth: 1},
+  {id: '1/E', name: 'Diffusion', depth: 2},
+  {id: '1/F', name: 'FlowMatching', depth: 3},
+  {id: '1/G', name: 'Robotics', depth: 1},
+  {id: '2', name: 'Group', depth: 0},
+  {id: '2/H', name: 'Robotics', depth: 1},
+];
+let t = document.getElementById('target');
+const rows = () => [...t.querySelectorAll('li')].map((r) => ' '.repeat(r.getAttribute('aria-level') - 1) + r.querySelector('.name').textContent);
+const row = (name) => [...t.querySelectorAll('li')].find((r) => r.querySelector('.name').textContent === name);
+const at = () => (t.querySelector('li.at .name') || {}).textContent;
+const click = (el) => el.dispatchEvent(new MouseEvent('click', {bubbles: true}));
+const key = (k) => t.querySelector('input').dispatchEvent(new KeyboardEvent('keydown', {key: k, bubbles: true, cancelable: true}));
+const type = (words) => { const i = t.querySelector('input'); i.value = words; i.dispatchEvent(new Event('input', {bubbles: true})); };
+const isOpen = () => !t.querySelector('.tree').hidden;
+const said = () => t.querySelector('.place').textContent.replace(/\s+/g, ' ').trim();
+let changes = 0;
+t.addEventListener('change', () => ++changes);
+
+t.places = list;
+t.value = '1';
+expect('the library', said(), 'My Library');
+expect('closed at first', isOpen(), false);
+click(t.querySelector('.place'));
+expect('opened', isOpen(), true);
+expect('collections closed, libraries open', rows(), ['My Library', ' Books', ' Misc-Tool', ' Robotics', 'Group', ' Robotics']);
+expect('at the chosen one', at(), 'My Library');
+expect('arrows where there is something inside', [...t.querySelectorAll('.opener.closed')].length, 2);
+
+// the arrow opens, and chooses nothing
+click(row('Misc-Tool').querySelector('.opener'));
+expect('opened by its arrow', rows(), ['My Library', ' Books', ' Misc-Tool', '  Diffusion', ' Robotics', 'Group', ' Robotics']);
+expect('nothing chosen by that', [t.value, changes, isOpen()], ['1', 0, true]);
+click(row('Diffusion').querySelector('.opener'));
+expect('a level deeper', rows().includes('   FlowMatching'), true);
+// the place of an arrow where there is none is the row's
+click(row('FlowMatching').querySelector('.opener'));
+expect('chosen', [t.value, changes, isOpen()], ['1/F', 1, false]);
+expect('with what it is in', said(), 'My Library › Misc-Tool › Diffusion › FlowMatching');
+
+// again: as it was left
+click(t.querySelector('.place'));
+expect('still open', rows().length, 8);
+click(row('Misc-Tool').querySelector('.opener'));
+expect('closed by its arrow, though the chosen one is in it', rows(), ['My Library', ' Books', ' Misc-Tool', ' Robotics', 'Group', ' Robotics']);
+click(row('Misc-Tool').querySelector('.name'));
+expect('a collection with others in it is chosen by its name', [t.value, isOpen()], ['1/D', false]);
+
+// what the chosen one is in is open, without having been opened
+t.remove();
+t = document.createElement('ournotes-places');
+document.body.prepend(t);
+try { localStorage.clear(); } catch (e) { /* as above */ }
+t.places = list;
+t.value = '1/C';
+click(t.querySelector('.place'));
+expect('the way to the chosen one', rows(), ['My Library', ' Books', '  Hardware', '  Specialist', ' Misc-Tool', ' Robotics', 'Group', ' Robotics']);
+expect('the chosen one', [at(), t.querySelector('[aria-selected="true"] .name').textContent], ['Specialist', 'Specialist']);
+
+// words: what has them, and what that is in
+type('flow');
+expect('found', rows(), ['My Library', ' Misc-Tool', '  Diffusion', '   FlowMatching']);
+expect('the first found is at hand', at(), 'FlowMatching');
+type('ROBOT');
+expect('two of a name, each in its library', rows(), ['My Library', ' Robotics', 'Group', ' Robotics']);
+key('ArrowDown'); key('ArrowDown');
+key('Enter');
+expect('the second', [t.value, isOpen(), said()], ['2/H', false, 'Group › Robotics']);
+click(t.querySelector('.place'));
+type('nothing like it');
+expect('none', [rows().length, t.querySelector('.none') !== null], [0, true]);
+key('Enter');
+expect('nothing to take', [t.value, isOpen()], ['2/H', true]);
+
+// the keyboard
+type('');
+key('Escape');
+expect('Esc closes the tree', [isOpen(), t.value], [false, '2/H']);
+t.value = '1/A';
+t.querySelector('.place').dispatchEvent(new KeyboardEvent('keydown', {key: 'ArrowDown', bubbles: true}));
+expect('opened by a key', [isOpen(), at()], [true, 'Books']);
+key('ArrowRight');
+expect('opened by the arrow key', rows().slice(0, 4), ['My Library', ' Books', '  Hardware', '  Specialist']);
+key('ArrowRight');
+expect('into it', at(), 'Hardware');
+key('ArrowLeft');
+expect('out of it', at(), 'Books');
+key('ArrowLeft');
+expect('closed by the arrow key', rows().slice(0, 3), ['My Library', ' Books', ' Misc-Tool']);
+key('ArrowUp'); key('ArrowUp');
+expect('no further than the first', at(), 'My Library');
+t.disabled = true;
+expect('put away while it saves', isOpen(), false);
+click(t.querySelector('.place'));
+expect('and not opened', isOpen(), false);
+t.disabled = false;
+
+// names are text, whatever is in them; a place that is not there
+t.places = [{id: '1', name: '<img src=x onerror=alert(1)>', depth: 0}, {id: '1/A', name: 'a & b', depth: 1}];
+t.value = '1/A';
+expect('as text', [said(), t.querySelectorAll('img').length], ['<img src=x onerror=alert(1)> › a & b', 0]);
+t.value = '9/Z';
+expect('not there', said(), '');
+
+document.getElementById('out').textContent = failures.length ? 'FAILED\n' + failures.join('\n') : 'ALL PASSED';
+</script>
+</body>
+</html>
