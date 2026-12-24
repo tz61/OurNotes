@@ -11,6 +11,7 @@ Sheet {
     signal goTo(real y)
     signal choose(string key, real y)
     property bool filled: false
+    list: [outline, small, annotations][tabs.current]
     onAboutToShow: {
         if (!filled) {
             filled = true

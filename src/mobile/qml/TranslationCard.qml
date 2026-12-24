@@ -163,6 +163,7 @@ Item {
         id: languages
         objectName: "languages"
         title: qsTr("Translate Into")
+        list: names
         ListView {
             id: names
             anchors.fill: parent

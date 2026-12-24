@@ -18,6 +18,7 @@ Sheet {
         wanted.clear()
         open()
     }
+    list: rows
     onAboutToShow: rows.again()
     onClosed: Qt.inputMethod.hide()
 

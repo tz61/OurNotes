@@ -1154,6 +1154,49 @@ TEST_CASE("the drawer opens at its top, however much is in it")
     CHECK(first() == doctest::Approx(0));
 }
 
+TEST_CASE("a list in a sheet: a quick flick moves it, pulled down at its top it closes the sheet")
+{
+    Rig rig(false);
+    std::string pdf;
+    rig.addPaper("Marked", 0, &pdf);
+    for (int i = 0; i < 60; ++i)
+        rig.lib.createItem(rig.library, Json{{"itemType", "annotation"}, {"parentItem", pdf}, {"annotationType", "highlight"},
+                                             {"annotationText", "words " + std::to_string(i)}, {"annotationColor", "#ffd400"},
+                                             {"annotationSortIndex", "00000|" + std::to_string(100000 + i) + "|00000"},
+                                             {"annotationPosition", R"({"pageIndex":0,"rects":[[72,700,200,712]]})"}});
+    rig.begin();
+    QMetaObject::invokeMethod(rig.window, "openPdf", Q_ARG(QVariant, qs(pdf)));
+    REQUIRE(QTest::qWaitFor([&] { return rig.find("listsButton") && rig.find("listsButton")->isVisible(); }));
+    QTest::qWait(500);
+    auto* sheet = rig.find<QObject>("lists");
+    auto shown = [&] {
+        rig.touch("listsButton");
+        REQUIRE(QTest::qWaitFor([&] { return sheet->property("opened").toBool(); }));
+        rig.find("tabs")->setProperty("current", 2);
+        QTest::qWait(100);
+    };
+    for (int round = 0; round < 3; ++round) {
+        CAPTURE(round);
+        shown();
+        auto* list = rig.find("annotations");
+        list->setProperty("contentY", list->property("originY"));
+        REQUIRE(list->property("count").toInt() == 60);
+        // a flick comes as a few far steps
+        rig.drag({200, 650}, {200, 330}, 4, 0);
+        QTest::qWait(700);
+        CHECK(sheet->property("opened").toBool());
+        CHECK(list->property("contentY").toReal() - list->property("originY").toReal() > 200);
+        // to its top again, and on: the sheet goes
+        list->setProperty("contentY", list->property("originY"));
+        rig.drag({200, 400}, {200, 720}, 10, 10);
+        REQUIRE(QTest::qWaitFor([&] { return !sheet->property("visible").toBool(); }));
+    }
+    // by its head
+    shown();
+    rig.drag({200, int(rig.window->height() - sheet->property("height").toReal()) + 10}, {200, 780}, 6, 10);
+    CHECK(QTest::qWaitFor([&] { return !sheet->property("visible").toBool(); }));
+}
+
 TEST_CASE("the library: back, out of a search, then of a tag, then of a collection")
 {
     Rig rig;

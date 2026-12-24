@@ -9,6 +9,10 @@ T.Drawer {
     default property alias inside: body.data
     readonly property bool side: window.wide
     property real share: 0.72  // of the window's height
+    property Flickable list: null  // what scrolls in it: pulled down at its top, the sheet goes
+    property bool pulled: false
+    // By its head only: a drawer takes any quick move across it, a flick of the list in it too
+    interactive: side || head.active
     parent: T.Overlay.overlay
     edge: side ? Qt.RightEdge : Qt.BottomEdge
     width: side ? Math.min(400, window.width * 0.45) : window.width
@@ -31,7 +35,25 @@ T.Drawer {
             color: Theme.ground
         }
     }
+    Connections {
+        target: sheet.side ? null : sheet.list
+        function onContentYChanged() {
+            if (sheet.list.dragging)
+                sheet.pulled = sheet.list.contentY - sheet.list.originY + sheet.list.topMargin < -56
+        }
+        function onDraggingChanged() {
+            if (!sheet.list.dragging && sheet.pulled)
+                sheet.close()
+            sheet.pulled = false
+        }
+    }
     contentItem: Item {
+        Item {
+            z: 1
+            width: parent.width
+            height: body.anchors.topMargin + 44
+            PointHandler { id: head }
+        }
         Rectangle {  // to take hold of
             visible: !sheet.side
             anchors.horizontalCenter: parent.horizontalCenter
