@@ -1,61 +1,21 @@
 #include "gui/sync_history.h"
 
-#include <QDateTime>
 #include <QDialogButtonBox>
 #include <QHeaderView>
 #include <QLabel>
-#include <QLocale>
 #include <QPushButton>
 #include <QTreeWidget>
 #include <QVBoxLayout>
 
-#include <cstring>
-
-#include "core/reading_log.h"
-#include "core/schema.h"
 #include "gui/common.h"
 #include "gui/icons.h"
+#include "gui/sync_texts.h"
 
 namespace on::gui {
 
 namespace {
 
 enum Role { LibraryRole = Qt::UserRole, KeyRole, ParentRole, KindRole, ActionRole };
-
-QString whenText(const std::string& iso)
-{
-    auto t = QDateTime::fromString(qs(iso), Qt::ISODate).toLocalTime();
-    if (!t.isValid())
-        return qs(iso);
-    QLocale locale;
-    auto days = t.date().daysTo(QDate::currentDate());
-    QString time = locale.toString(t.time(), QLocale::ShortFormat);
-    if (days == 0)
-        return QObject::tr("Today %1").arg(time);
-    if (days == 1)
-        return QObject::tr("Yesterday %1").arg(time);
-    return locale.toString(t, QLocale::ShortFormat);
-}
-
-QString kindText(const std::string& kind)
-{
-    if (kind == "note")
-        return QObject::tr("Note");
-    if (kind == "annotation")
-        return QObject::tr("Annotation");
-    if (kind == "attachment")
-        return QObject::tr("Attachment");
-    if (kind == "file")
-        return QObject::tr("File");
-    if (kind == "collection")
-        return QObject::tr("Collection");
-    if (kind == "search")
-        return QObject::tr("Saved search");
-    if (kind == "setting")
-        return QObject::tr("Setting");
-    auto label = schema::typeLabel(kind);
-    return label.empty() ? QObject::tr("Item") : qs(label);
-}
 
 QIcon kindIcon(const std::string& kind)
 {
@@ -66,15 +26,6 @@ QIcon kindIcon(const std::string& kind)
     if (kind == "search" || kind == "setting")
         return {};
     return itemTypeIcon(qs(kind));
-}
-
-QString actionText(const std::string& action)
-{
-    if (action == "added")
-        return QObject::tr("Added");
-    if (action == "deleted")
-        return QObject::tr("Deleted");
-    return QObject::tr("Changed");
 }
 
 } // namespace
@@ -129,30 +80,12 @@ void SyncHistoryWindow::reload(const sync::SyncHistory& history)
     for (auto& run : history.runs()) {
         auto* head = new QTreeWidgetItem(tree_);
         auto& changes = run["changes"];
-        int in = 0, out = 0;
-        for (auto& c : changes)
-            (c.value("incoming", false) ? in : out)++;
-        QString what;
-        if (!run.value("ok", true)) {
-            auto errors = run.value("errors", Json::array());
-            what = tr("Failed: %1").arg(errors.empty() ? tr("unknown error") : qs(errors[0].get<std::string>()));
+        if (!run.value("ok", true))
             head->setForeground(0, QColor(0xc0, 0x39, 0x2b));
-        } else if (changes.empty() && run.value("more", 0) == 0) {
-            what = tr("No changes");
-        } else {
-            QStringList parts;
-            if (in)
-                parts << tr("↓ %n received", nullptr, in);
-            if (out)
-                parts << tr("↑ %n sent", nullptr, out);
-            if (int more = run.value("more", 0))
-                parts << tr("%n more", nullptr, more);
-            what = parts.join("  ");
-        }
         auto target = jqs(run, "target");
         auto by = jqs(run, "by");
-        head->setText(0, whenText(jstr(run, "time")) + (target.isEmpty() ? QString() : "  ·  " + target) + "  ·  " +
-                             what + (by.isEmpty() ? QString() : "  ·  " + tr("synced by %1").arg(by)));
+        head->setText(0, syncTimeText(jstr(run, "time")) + (target.isEmpty() ? QString() : "  ·  " + target) + "  ·  " +
+                             syncRunText(run) + (by.isEmpty() ? QString() : "  ·  " + tr("synced by %1").arg(by)));
         head->setFirstColumnSpanned(true);
         QFont bold = head->font(0);
         bold.setBold(true);
@@ -160,18 +93,10 @@ void SyncHistoryWindow::reload(const sync::SyncHistory& history)
         for (auto& c : changes) {
             auto* row = new QTreeWidgetItem(head);
             auto kind = jstr(c, "kind");
-            auto title = jqs(c, "title");
-            QString arrow = c.value("incoming", false) ? "↓ " : "↑ ";
-            row->setText(0, arrow + kindText(kind) + (title.isEmpty() ? QString() : "  “" + title + "”"));
-            auto key = jqs(c, "key");
-            if (kind == "setting" && key.startsWith(kReadingLogPrefix)) {  // a day's reading time (ReadingTimer)
-                auto day = QDate::fromString(key.mid(int(strlen(kReadingLogPrefix)), 8), "yyyyMMdd");
-                title = QLocale().toString(day, QLocale::ShortFormat);
-                row->setText(0, arrow + tr("Reading time") + "  " + title);
-            }
-            row->setToolTip(0, asPlainText(title));
+            row->setText(0, (c.value("incoming", false) ? "↓ " : "↑ ") + syncChangeText(c));
+            row->setToolTip(0, asPlainText(syncChangeTitle(c)));
             row->setIcon(0, kindIcon(kind));
-            row->setText(1, actionText(jstr(c, "action")));
+            row->setText(1, syncActionText(jstr(c, "action")));
             row->setText(2, jqs(c, "by"));
             byOthers = byOthers || !row->text(2).isEmpty();
             row->setText(3, jqs(c, "library"));

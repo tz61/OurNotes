@@ -55,6 +55,16 @@ void mergeReadingSession(std::vector<ReadingSession>& sessions, const ReadingSes
 // The seconds of reading from `from` to `to`; a time read on two computers at once counts once.
 int64_t readingSeconds(const std::vector<ReadingSession>& sessions, int64_t from, int64_t to);
 
+// A paper as it was read from `from` to `to`: its time, how often and when last, and the
+// session it was in last (of the PDF read last, where it has several).
+struct PaperRead {
+    int64_t seconds = 0;
+    int sessions = 0;
+    int64_t last = 0;
+    ReadingSession latest;
+};
+std::vector<PaperRead> papersRead(const std::vector<ReadingSession>& sessions, int64_t from, int64_t to);  // the most first
+
 Json toJson(const ReadingSession& s);
 std::optional<ReadingSession> readingSessionFromJson(const Json& j);
 
