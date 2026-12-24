@@ -5,7 +5,7 @@ read and annotate PDFs, write notes, cite, and keep everything in sync — throu
 **your own server** (`ournotesd`) or **a plain folder** (USB drive, NAS, network share).
 
 It is written in C++17 with Qt 6 and MuPDF, and targets Linux, macOS and
-Windows, with an app for Android, iPhone and iPad to read, annotate and sync.
+Windows, with an app for Android, iPhone and iPad to read, annotate, write notes and sync.
 
 <!-- drawn by the test "docs: the README's screenshot" in tests/gui/test_gui.cpp, from a
      made-up library of well-known papers -->
@@ -57,8 +57,8 @@ Windows, with an app for Android, iPhone and iPad to read, annotate and sync.
   text cursor and mark as the mouse goes, in the colour chosen; a double click marks a
   word), Q, W and E your three colours (yellow, red and green to begin with; the
   gear beside the colour button changes them, for every PDF), F fits the width (twice: the
-  page), H goes back to the library, `[` and `]` show or hide the left and right panels,
-  I and N open Info and Notes, and L turns the pages dark or back to the PDF's own
+  page), H goes back to the library, `[` and `]` show or hide the left and right panels
+  (in every PDF, and for the next start too), I and N open Info and Notes, and L turns the pages dark or back to the PDF's own
   colours (in a light theme too), T translates the selection; Ctrl+Shift+T reopens a closed tab. `=`
   puts the tabs in one row (the library, the last ones and the one in front, the others in
   the list of the `⋯` button), and all of them back; anywhere but in
@@ -267,7 +267,8 @@ weeks under the run's *Artifacts*.
 ![OurNotes key bindings](docs/images/keybindings.svg)
 
 The reader's keys (1–9, Q, W, E, F, H and the others) and = work while the page has the keyboard; typed into a comment,
-a note or a field they are just text. `scripts/keybindings-figure.py` draws the figure.
+a note or a field they are just text. *Help → Keyboard Shortcuts* (F1) shows them in OurNotes.
+`scripts/keybindings-figure.py` draws the figure.
 
 ## Getting started
 
@@ -279,10 +280,11 @@ On first start OurNotes offers to import an existing Zotero library (it looks fo
 ournotes-cli import-zotero ~/Zotero
 ```
 
-The interface is scaled to 150% by default; change it in *Preferences → General →
+The interface is scaled to 150% by default (100% on macOS); change it in *Preferences → General →
 Interface scale* (100–300%, applied on restart). A `QT_SCALE_FACTOR` set in the
-environment takes precedence. *Appearance* follows the system's light or dark theme by
-default, or can be set to Light or Dark (applied immediately). In dark mode PDF pages
+environment takes precedence. *Colours* follow the system's light or dark theme by
+default, or can be set to Light, Dark or HUD (near black, with mint; applied immediately). They
+and the look of the controls are the same on Linux, macOS and Windows, and the phone app's. In dark mode PDF pages
 are shown dark too (light text on dark paper, colours keep their hue); switch to the
 PDF's own colours with L on the page, the moon button in the reader toolbar or in
 Preferences, and to dark pages in a light theme the same way.
@@ -333,14 +335,33 @@ computers (for a server with a certificate of its own making, turn off *Verify t
 certificate*). A PDF is downloaded when it is first opened and stays on the device, unless
 *Download all files* is on.
 
-- The library: collections, search, sorting, an item's fields, its notes with their
-  formulas, tables and pictures.
-- PDFs: scroll, pinch to zoom, find, outline, links, dark pages; each opens where it was left.
+![OurNotes on a phone: the library, a paper with its highlights, its page and a note](docs/images/phone.png)
+
+- The library: collections, tags, search, sorting, what was read last with how far, an item's
+  fields and abstract, light, dark or in the *HUD* theme. A search shows the words it found in an
+  abstract, a note, a highlight or the text of a PDF, and a tap on them opens them there. A swipe to the right goes back, from the
+  edge as from the middle of a page.
+- New papers: *+* takes a DOI, an arXiv ID, an ISBN or a PDF, as does *Share → OurNotes* from a
+  browser or a file manager. An item's title, authors and other fields, its tags and its
+  collections are changed on its page.
+- Notes, written there too: headings, lists, quotes, pictures, links and formulas, which are
+  drawn as they are typed (`$…$`), saved as the desktop saves them (with its tables).
+- PDFs: scroll, pinch to zoom, find, contents, all pages at a glance, links, dark pages, a
+  selected sentence translated. Two taps make the column under them as wide as the screen, and
+  *Fit to Text* leaves out the margins of every page. Each opens at the page it was left at, on the computer as well,
+  and the time read counts together with the computer's. *Share…* sends a PDF with its
+  annotations in it.
+- *Tools*, as on the computer: the syncs so far and their conflicts, storage and the server's
+  status, reading time, duplicate items to merge, the index of the PDFs' text.
+- Several servers can be signed in to; the one touched in *Settings* is synced with from then on
+  (after asking: what is on the device goes there too).
 - Annotations: highlight, underline, drawing, eraser, text boxes with `$…$` formulas, notes
   and pictures, in the same colours, with undo. Held, a word is selected, to copy or mark.
   With *Draw with a pen only*, a finger scrolls whatever the tool.
+- With a keyboard: space and the arrows go through a PDF, Ctrl/⌘ with F, +, −, 0 and Z find,
+  zoom and undo; B, I and U with it make words of a note bold, italic and underlined.
 
-Notes and items are not edited there yet, and folder targets are for computers only.
+Folder targets are for computers only.
 
 ## Command line
 

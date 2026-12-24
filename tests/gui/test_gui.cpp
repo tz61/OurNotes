@@ -11558,6 +11558,7 @@ TEST_CASE("docs: the README's screenshot" * doctest::skip(!std::getenv("OURNOTES
     lib.createNote(env.lib, "<p>Noise schedule: linear, 1000 steps</p>", ddpm);
     lib.createNote(env.lib, "<p>Clipped objective, ε = 0.2</p>", ppo);
     lib.createNote(env.lib, "<p>In-context learning, no gradient updates</p>", gpt3);
+    QTest::qWait(1100);  // (the note shown is the last one written, by the second)
     lib.createNote(env.lib,
                    "<h2>Scaled dot-product attention</h2>"
                    "<pre class=\"math\">$$\\mathrm{Attention}(Q,K,V)=\\mathrm{softmax}\\left(\\frac{QK^\\top}{\\sqrt{d_k}}\\right)V$$</pre>"
