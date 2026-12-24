@@ -218,11 +218,7 @@ QTextCharFormat NoteEditing::format() const
 int NoteEditing::list() const
 {
     auto* l = cursor().currentList();
-    return !l ? 0 : l->format().style() <= QTextListFormat::ListDecimal && l->format().style() > QTextListFormat::ListStyleUndefined &&
-                        l->format().style() != QTextListFormat::ListDisc && l->format().style() != QTextListFormat::ListCircle &&
-                        l->format().style() != QTextListFormat::ListSquare
-                    ? 2
-                    : 1;
+    return !l ? 0 : l->format().style() <= QTextListFormat::ListDecimal ? 2 : 1;  // (the styles count down: -1 is a disc)
 }
 
 // --- there and back ---------------------------------------------------------------------------------

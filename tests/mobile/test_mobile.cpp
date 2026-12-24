@@ -807,6 +807,11 @@ TEST_CASE("a note written on the phone: headings, lists, formulas, as the deskto
     enter(rig);
     enter(rig);
     CHECK(note->list() == 0);
+    commit(rig, "1. counted");
+    CHECK(note->list() == 2);
+    enter(rig);
+    enter(rig);
+    CHECK(note->list() == 0);
     rig.touch("noteBold");
     CHECK(note->bold());
     commit(rig, "strong");
@@ -820,7 +825,7 @@ TEST_CASE("a note written on the phone: headings, lists, formulas, as the deskto
     CHECK_FALSE(rig.find("noteTools")->isVisible());
     CHECK(jstr(notes()[0], "note") ==
           "<div data-schema-version=\"9\"><h1>Lecture 4</h1><pre class=\"math\">$$\\int_0^1 x\\,dx$$</pre><p>Energy is <span class=\"math\">$E=mc^2$</span> and so on</p>"
-          "<ul><li>first</li><li>second</li></ul><p><strong>strong</strong> words</p></div>");
+          "<ul><li>first</li><li>second</li></ul><ol><li>counted</li></ol><p><strong>strong</strong> words</p></div>");
     // back at the paper, with the note in its list
     QMetaObject::invokeMethod(rig.window, "back");
     REQUIRE(QTest::qWaitFor([&] { return rig.app->item(qs(paper))["notes"].toList().size() == 1; }));
@@ -1410,6 +1415,45 @@ TEST_CASE("a formula in a line stands on it as its words do")
         QMetaObject::invokeMethod(rig.window, "back");
         QTest::qWait(500);
     }
+}
+
+TEST_CASE("a formula higher than its line is whole in a table too")
+{
+    Rig rig(false);
+    // (the cells of a row line up on their text: what a formula has above that goes into the cell's room)
+    const std::string root = "<span class=\"math\">$\\displaystyle\\sqrt{\\frac{\\mathrm{x}}{\\mathrm{x}}}$</span>";
+    auto note = jstr(rig.lib.createItem(rig.library, Json{{"itemType", "note"},
+        {"note", "<p>" + root + "</p><table><tr><td>x</td><td>" + root + "</td></tr></table>"}}), "key");
+    rig.begin();
+    QMetaObject::invokeMethod(rig.window, "openNote", Q_ARG(QVariant, qs(note)));
+    REQUIRE(QTest::qWaitFor([&] { return rig.find("noteText") && rig.find("noteText")->isVisible(); }));
+    QTest::qWait(700);
+    auto* text = rig.find("noteText");
+    auto* doc = text->property("textDocument").value<QQuickTextDocument*>()->textDocument();
+    auto seen = rig.window->grabWindow().convertToFormat(QImage::Format_RGB32);
+    QList<int> heights;
+    for (int at = 0; at < doc->characterCount(); ++at) {
+        if (doc->characterAt(at) != QChar::ObjectReplacementCharacter)
+            continue;
+        QRectF start, end;
+        QMetaObject::invokeMethod(text, "positionToRectangle", Q_RETURN_ARG(QRectF, start), Q_ARG(int, at));
+        QMetaObject::invokeMethod(text, "positionToRectangle", Q_RETURN_ARG(QRectF, end), Q_ARG(int, at + 1));
+        QPointF p = text->mapToScene(start.topLeft()), q = text->mapToScene(end.topLeft());
+        int first = -1, last = -1;
+        for (int y = std::ceil(p.y()) - 3; y < p.y() + start.height() + 1; ++y)  // (inside the cell)
+            for (int x = int(p.x()) + 1; x < q.x() - 1; ++x)
+                if (seen.pixelColor(x, y).lightness() < 200) {
+                    first = first < 0 ? y : first;
+                    last = y;
+                }
+        heights << last - first;
+    }
+    rig.shot("root-in-table");
+    REQUIRE(heights.size() == 2);
+    CAPTURE(heights[0]);
+    CAPTURE(heights[1]);
+    CHECK(heights[0] > 10);
+    CHECK(std::abs(heights[0] - heights[1]) <= 1);
 }
 
 TEST_CASE("Android: the font of Chinese characters is that of the device's languages")

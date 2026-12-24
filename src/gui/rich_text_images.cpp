@@ -169,9 +169,10 @@ FittedImageHandler::Geometry FittedImageHandler::geometry(QTextDocument* doc, in
     auto img = format.toImageFormat();
     QString latex;
     bool display = false;
+    MathImage ink;
     if (parseMathResourceName(img.name(), &latex, &display)) {
         QFont font = formatFont(doc, format);
-        auto m = renderMath(latex, display, QFontInfo(font).pixelSize() * 1.2, color(format), dpr);
+        const auto m = ink = renderMath(latex, display, QFontInfo(font).pixelSize() * 1.2, color(format), dpr);
         // Qt centres AlignMiddle objects a quarter of the x-height above the line; pad the box so that
         // the formula's own baseline lands on the text baseline.
         QFontMetricsF metrics(font);
@@ -235,14 +236,17 @@ FittedImageHandler::Geometry FittedImageHandler::geometry(QTextDocument* doc, in
             g.size.setWidth(avail - 1);
         }
         // Qt Quick puts the middle of it in the middle of its line, not where the layout did
-        // (a quarter of the x-height over what the words stand on): a little above them, and
-        // more with Chinese characters in the line. Room over it (or under it) brings it back.
-        // (Being laid out, its line is none yet.)
+        // (a quarter of the x-height over what the words stand on): a little above them, more
+        // with Chinese characters in the line. And it shows nothing of it that is outside its
+        // size, such as what reaches into a table cell's room. So once it is laid out, its size
+        // is what puts it on the line, whole. (While it is, its line is none yet.)
         auto line = block.layout() ? block.layout()->lineForTextPosition(pos - block.position()) : QTextLine();
         if (line.isValid() && img.verticalAlignment() == QTextCharFormat::AlignMiddle) {
-            qreal high = (line.ascent() - line.descent() - QFontMetricsF(formatFont(doc, format)).xHeight() / 2) / 2;
-            g.size.rheight() += 2 * std::abs(high);
-            g.top += std::max<qreal>(0, 2 * high);
+            const qreal middle = (line.ascent() - line.descent()) / 2;  // over what the words stand on
+            const qreal over = ink.ascent * g.scale, under = ink.descent * g.scale;
+            // (in whole pixels of the screen, one more for the rounding: else it is blurred)
+            g.size.setHeight((std::ceil(2 * std::max(over - middle, under + middle) * dpr) + 1) / dpr);
+            g.top = std::round((middle + g.size.height() / 2 - over) * dpr) / dpr;
         }
     }
     return g;
