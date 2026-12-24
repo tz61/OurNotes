@@ -131,6 +131,7 @@ AnnotationCard::AnnotationCard(const Json& data, bool editable, QWidget* parent)
     menu_->setIcon(icon("menu"));
     menu_->setAutoRaise(true);
     menu_->setPopupMode(QToolButton::InstantPopup);
+    menu_->setProperty("menuUnmarked", true);
     head->addWidget(header_, 1);
     head->addWidget(menu_);
     v->addLayout(head);

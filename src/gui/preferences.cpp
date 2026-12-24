@@ -135,6 +135,7 @@ QWidget* PreferencesDialog::generalPage()
     appearance_->addItem(tr("Follow system"), appearanceKey(Appearance::System));
     appearance_->addItem(tr("Light"), appearanceKey(Appearance::Light));
     appearance_->addItem(tr("Dark"), appearanceKey(Appearance::Dark));
+    appearance_->addItem(tr("HUD"), appearanceKey(Appearance::Hud));
     appearance_->setCurrentIndex(appearance_->findData(appearanceKey(appearanceFromConfig(cfg))));
     addControl(form, tr("Colours:"), appearance_);
     connect(appearance_, &QComboBox::currentIndexChanged, this, [this] {

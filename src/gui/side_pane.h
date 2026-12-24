@@ -2,6 +2,7 @@
 
 #include <QSplitter>
 
+class QAction;
 class QTabWidget;
 
 namespace on::gui {
@@ -32,5 +33,10 @@ void shareInfoNotesTab(QTabWidget* tabs);
 void chooseInfoNotesTab(QTabWidget* tabs, int index);
 // Shows in `tabs` the one chosen everywhere (after its Info tab was enabled again).
 void showChosenInfoNotesTab(QTabWidget* tabs);
+
+// A panel beside a PDF shown or hidden: one choice for every PDF, open or opened later, kept
+// in the settings under `key` (not of one document). Takes it now; connect what the toggle
+// does before.
+void sharePanelToggle(QAction* toggle, const char* key);
 
 } // namespace on::gui

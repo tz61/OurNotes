@@ -4,7 +4,12 @@
 
 namespace on::gui {
 
-constexpr int kDefaultInterfaceScale = 150;  // percent
+// Percent. (A Mac's screen has a size of its own chosen for all programs already.)
+#ifdef __APPLE__
+constexpr int kDefaultInterfaceScale = 100;
+#else
+constexpr int kDefaultInterfaceScale = 150;
+#endif
 
 // Interface scale in percent from the configuration ("/ui/scale"), clamped to 50-300.
 int interfaceScale(const Config& config);

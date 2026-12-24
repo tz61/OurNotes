@@ -3049,7 +3049,7 @@ TEST_CASE("fuzz" * doctest::skip())
             case 1: if (auto k = any("note"); !k.empty()) QMetaObject::invokeMethod(rig.window, "openNote", Q_ARG(QVariant, qs(k))); break;
             case 2: if (auto k = any("journalArticle"); !k.empty()) QMetaObject::invokeMethod(rig.window, "openDetails", Q_ARG(QVariant, qs(k))); break;
             case 3: QMetaObject::invokeMethod(rig.window, "openSettings"); break;
-            default: rig.config.set("/mobile/appearance", below(3)); break;
+            default: rig.config.set("/mobile/appearance", below(4)); break;
             }
             break;
         case 19: case 20: {

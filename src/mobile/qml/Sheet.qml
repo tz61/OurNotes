@@ -71,7 +71,7 @@ T.Drawer {
             width: 38
             height: 5
             radius: 3
-            color: Theme.dark ? "#4b505b" : "#c5c9d1"
+            color: Theme.off
         }
         Text {
             id: heading

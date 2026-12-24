@@ -10,7 +10,7 @@ T.Switch {
         width: 50
         height: 30
         radius: 15
-        color: toggle.checked ? Theme.accent : Theme.dark ? "#454a55" : "#ccd0d8"
+        color: toggle.checked ? Theme.accent : Theme.off
         Behavior on color { ColorAnimation { duration: Theme.quick } }
         Rectangle {
             x: 3 + toggle.visualPosition * 20

@@ -45,7 +45,7 @@ AskDialog {
             width: parent.width
             height: Math.max(76, Math.min(150, look.implicitHeight + 28))
             radius: 14
-            color: Theme.dark ? "#1a1c21" : "#f3f4f7"
+            color: Theme.sheet
             clip: true
             Text {
                 anchors.centerIn: parent

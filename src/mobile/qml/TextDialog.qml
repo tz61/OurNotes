@@ -29,7 +29,7 @@ AskDialog {
         width: parent.width
         height: Math.min(200, Math.max(104, area.contentHeight + 26))
         radius: 14
-        color: Theme.dark ? "#1a1c21" : "#f3f4f7"
+        color: Theme.sheet
         border.width: area.activeFocus ? 2 : 1
         border.color: area.activeFocus ? Theme.accent : Theme.line
         Flickable {

@@ -18,8 +18,9 @@ ApplicationWindow {
     readonly property bool wide: width >= 800
 
     readonly property bool dark: Theme.dark
-    onDarkChanged: App.setDarkTheme(dark)
-    Component.onCompleted: App.setDarkTheme(dark)
+    readonly property int theme: Theme.which
+    onThemeChanged: App.useTheme(theme)
+    Component.onCompleted: App.useTheme(theme)
 
     // (each page keeps clear of the system's bars itself, so that its colours go under them)
     topPadding: 0; bottomPadding: 0; leftPadding: 0; rightPadding: 0

@@ -47,7 +47,7 @@ class App : public QObject {
     Q_PROPERTY(bool downloadAll READ downloadAll WRITE setDownloadAll NOTIFY settingsChanged)
     Q_PROPERTY(bool fitsText READ fitsText WRITE setFitsText NOTIFY settingsChanged)
     Q_PROPERTY(bool penOnly READ penOnly WRITE setPenOnly NOTIFY settingsChanged)
-    Q_PROPERTY(int appearance READ appearance WRITE setAppearance NOTIFY settingsChanged)  // 0 the system's, 1 light, 2 dark
+    Q_PROPERTY(int appearance READ appearance WRITE setAppearance NOTIFY settingsChanged)  // 0 the system's, 1 light, 2 dark, 3 HUD
     Q_PROPERTY(QVariantList recent READ recent NOTIFY recentChanged)  // the PDFs read last
     Q_PROPERTY(QString readToday READ readToday NOTIFY readingChanged)  // "23 min", on every device; empty: nothing yet
     Q_PROPERTY(bool countsReading READ countsReading WRITE setCountsReading NOTIFY settingsChanged)
@@ -134,7 +134,8 @@ public:
     QString built() const;
     static void setBuildTime(const QString& isoUtc);
     // The screen's light or dark, for what is drawn in C++ (icons, formulas, PDF pages).
-    Q_INVOKABLE void setDarkTheme(bool dark);
+    Q_INVOKABLE void useTheme(int theme);          // 0 light, 1 dark, 2 HUD: for notes, formulas and pages
+    Q_INVOKABLE QVariantMap colorsOf(int theme) const;  // by the names of gui::Colors, the desktop's too
     int appearance() const;
     void setAppearance(int appearance);
     gui::SyncController& controller() { return sync_; }

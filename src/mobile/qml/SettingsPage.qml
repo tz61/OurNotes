@@ -164,7 +164,7 @@ AppPage {
                     objectName: "appearance"
                     width: parent.width
                     implicitHeight: 42
-                    model: [qsTr("Automatic"), qsTr("Light"), qsTr("Dark")]
+                    model: [qsTr("Automatic"), qsTr("Light"), qsTr("Dark"), qsTr("HUD")]
                     current: App.appearance
                     onChosen: index => App.appearance = index
                 }

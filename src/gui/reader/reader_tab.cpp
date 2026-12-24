@@ -410,6 +410,7 @@ void ReaderTab::buildToolbar()
     sideToggle_->setCheckable(true);
     sideToggle_->setChecked(true);
     connect(sideToggle_, &QAction::toggled, this, [this](bool on) { splitter_->widget(0)->setVisible(on); });
+    sharePanelToggle(sideToggle_, "/reader/leftPanel");
     tb->addSeparator();
     tb->addAction(icon("zoom-out"), tr("Zoom out (Ctrl+-)"), view_, &PdfView::zoomOut);
     zoomLabel_ = new QLabel("100%", tb);
@@ -582,7 +583,9 @@ void ReaderTab::buildToolbar()
     paneToggle_->setObjectName("paneToggle");
     paneToggle_->setCheckable(true);
     paneToggle_->setChecked(true);
-    connect(paneToggle_, &QAction::toggled, contextPane_, &QWidget::setVisible);
+    connect(paneToggle_, &QAction::toggled, this,
+            [this](bool on) { contextPane_->setVisible(on && !parentKey_.isEmpty()); });
+    sharePanelToggle(paneToggle_, "/reader/rightPanel");
     // the keys on the page; without a parent item, there is no pane on the right
     connect(view_, &PdfView::panelToggleRequested, this, [this](bool right) {
         if (!right || !parentKey_.isEmpty())

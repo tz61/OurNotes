@@ -4,24 +4,30 @@ import OurNotesMobile
 
 // Colours, sizes and times of the whole app.
 QtObject {
-    readonly property bool dark: App.appearance === 0 ? Application.styleHints.colorScheme === Qt.Dark : App.appearance === 2
+    readonly property bool hud: App.appearance === 3
+    readonly property bool dark: App.appearance === 0 ? Application.styleHints.colorScheme === Qt.Dark : App.appearance >= 2
+    readonly property int which: hud ? 2 : dark ? 1 : 0
 
-    readonly property color paper: dark ? "#121317" : "#ffffff"     // what is read: the list, a note
-    readonly property color ground: dark ? "#121317" : "#f2f3f6"    // behind cards
-    readonly property color surface: dark ? "#1e2026" : "#ffffff"   // cards
-    readonly property color sheet: dark ? "#1a1c21" : "#f2f3f6"     // comes over the page, with cards on it
-    readonly property color raised: dark ? "#282b33" : "#ffffff"    // over all that: menus, tools, cards on a sheet
-    readonly property color fill: dark ? "#292c34" : "#e9ebf0"      // fields, chips, what is pressed
-    readonly property color ink: dark ? "#eceef3" : "#15171c"
-    readonly property color soft: dark ? "#a2a8b5" : "#5f6673"      // second lines
-    readonly property color faint: dark ? "#7f8695" : "#868e9d"     // icons that wait
-    readonly property color line: dark ? "#1cffffff" : "#17000000"
-    readonly property color accent: dark ? "#84a9ff" : "#2b5fdd"
-    readonly property color overAccent: dark ? "#0c1b3f" : "#ffffff"
-    readonly property color tint: dark ? "#3384a9ff" : "#1c2b5fdd"   // behind what is chosen
-    readonly property color danger: dark ? "#ff8080" : "#cf2f3b"
-    readonly property color desk: dark ? "#24262c" : "#dfe1e6"       // around a PDF's pages
-    readonly property color shade: dark ? "#8c000000" : "#59101420"  // over what waits behind a sheet
+    // (one set for all of OurNotes, the desktop's windows too: src/gui/colors.cpp)
+    readonly property var colors: App.colorsOf(which)
+    readonly property color paper: colors.paper       // what is read: the list, a note
+    readonly property color ground: colors.ground     // behind cards
+    readonly property color surface: colors.surface   // cards
+    readonly property color sheet: colors.sheet       // comes over the page, with cards on it
+    readonly property color raised: colors.raised     // over all that: menus, tools, cards on a sheet
+    readonly property color fill: colors.fill         // fields, chips, what is pressed
+    readonly property color ink: colors.ink
+    readonly property color soft: colors.soft         // second lines
+    readonly property color faint: colors.faint       // icons that wait
+    readonly property color line: colors.line
+    readonly property color accent: colors.accent
+    readonly property color overAccent: colors.overAccent
+    readonly property color tint: colors.tint         // behind what is chosen
+    readonly property color danger: colors.danger
+    readonly property color desk: colors.desk         // around a PDF's pages
+    readonly property color shade: colors.shade       // over what waits behind a sheet
+    readonly property color lifted: hud ? colors.border : dark ? "#4a4f5a" : "#ffffff"  // slides under a chosen word
+    readonly property color off: hud ? colors.border : dark ? "#454a55" : "#ccd0d8"     // a switch, a sheet's handle
 
     readonly property int pad: 16
     readonly property int bar: 52

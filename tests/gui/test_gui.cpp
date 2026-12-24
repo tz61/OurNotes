@@ -112,6 +112,7 @@
 #include "core/reading_log.h"
 #include "gui/sync_controller.h"
 #include "gui/sync_history.h"
+#include "gui/look.h"
 #include "gui/theme.h"
 #include "gui/ui_scale.h"
 #include "gui/wrap_toolbar.h"
@@ -234,6 +235,91 @@ TEST_CASE("reader: the paper's info is beside the PDF, next to its notes")
         ReaderTab tab(env.lib, key);
         CHECK(tabsOf(tab)->currentIndex() == 1);
     }
+}
+
+TEST_CASE("reader: the panels [ and ] show or hide are one choice for every PDF, kept")
+{
+    app();
+    Env env;
+    TempDir tmp;
+    writeSamplePdf(tmp.path / "paper.pdf");
+    auto open = [&] {
+        auto paper = env.library.createItem(env.lib, Json{{"itemType", "journalArticle"}, {"title", "Paper"}});
+        auto key = jstr(env.library.importAttachment(env.lib, tmp.path / "paper.pdf", jstr(paper, "key")), "key");
+        auto tab = std::make_unique<ReaderTab>(env.lib, qs(key));
+        tab->resize(1200, 900);
+        tab->show();
+        QApplication::processEvents();
+        return tab;
+    };
+    auto left = [](ReaderTab& t) { return t.findChild<AnnotationSidebar*>()->isVisible(); };
+    auto right = [](ReaderTab& t) { return t.findChild<QTabWidget*>("readerContextTabs")->isVisible(); };
+    auto first = open(), second = open();
+    CHECK(left(*first));
+    CHECK(right(*first));
+    QTest::keyClick(first->view(), Qt::Key_BracketLeft);
+    CHECK(!left(*first));
+    CHECK(!left(*second));  // the other PDF too
+    CHECK(right(*second));
+    QTest::keyClick(second->view(), Qt::Key_BracketRight);
+    CHECK(!right(*first));
+    CHECK(!right(*second));
+    auto third = open();  // and one opened now
+    CHECK(!left(*third));
+    CHECK(!right(*third));
+    CHECK(!third->findChild<QAction*>("sideToggle")->isChecked());
+    Config again(env.config.path());  // and the next time OurNotes is started
+    CHECK(again.get("/reader/leftPanel", true) == Json(false));
+    CHECK(again.get("/reader/rightPanel", true) == Json(false));
+    QTest::keyClick(third->view(), Qt::Key_BracketLeft);
+    CHECK(left(*first));
+    CHECK(left(*third));
+    CHECK(!right(*first));
+    CHECK(Config(env.config.path()).get("/reader/leftPanel", false) == Json(true));
+}
+
+TEST_CASE("library: a menu acts on what it was opened for, though a sync brings something while it is open")
+{
+    app();
+    Env env;
+    for (auto name : {"A", "B", "C", "D"})
+        env.library.createCollection(env.lib, name);
+    CollectionTree tree;
+    tree.resize(300, 500);
+    tree.show();
+    tree.reload();
+    tree.expandAll();
+    QApplication::processEvents();
+    auto* row = tree.topLevelItem(0)->child(1);
+    REQUIRE(row->text(0) == "B");
+    auto at = tree.visualItemRect(row).center();
+    bool asked = false;
+    QTimer::singleShot(100, [&] {
+        auto* menu = qobject_cast<QMenu*>(QApplication::activePopupWidget());
+        REQUIRE(menu);
+        env.library.createCollection(env.lib, "0 from another computer");  // (above all others)
+        env.library.notifyRefresh();
+        QApplication::processEvents();
+        QTimer::singleShot(100, [&] {
+            if (auto* box = qobject_cast<QMessageBox*>(QApplication::activeModalWidget())) {
+                asked = box->text().contains("\"B\"") || box->text().contains("B");
+                box->button(QMessageBox::Yes)->click();
+            }
+        });
+        for (auto* a : menu->actions())
+            if (a->text().startsWith("Delete Collection") && !a->text().contains("and Items")) {
+                menu->setActiveAction(a);
+                QTest::keyClick(menu, Qt::Key_Return);
+                break;
+            }
+    });
+    QContextMenuEvent e(QContextMenuEvent::Mouse, at, tree.viewport()->mapToGlobal(at));
+    QApplication::sendEvent(tree.viewport(), &e);
+    CHECK(asked);
+    std::set<std::string> left;
+    for (auto& c : env.library.collections(env.lib))
+        left.insert(jstr(c, "name"));
+    CHECK(left == std::set<std::string>{"0 from another computer", "A", "C", "D"});
 }
 
 TEST_CASE("reader: a PDF filed under no item has no Info or Notes beside it, until it is filed")
@@ -7478,15 +7564,46 @@ TEST_CASE("appearance: dark mode, formula colour and readable note text")
     CHECK(dlg.palette().color(QPalette::Window) == QApplication::palette().color(QPalette::Window));
     if (auto dir = qEnvironmentVariable("OURNOTES_TEST_SNAPSHOT_DIR"); !dir.isEmpty())
         dlg.grab().save(dir + "/preferences-dark.png");
+    combo->setCurrentIndex(combo->findData("hud"));
+    CHECK(env.config.get("/ui/appearance").get<std::string>() == "hud");
+    CHECK(isDarkTheme());
+    CHECK(QApplication::palette().color(QPalette::Highlight) == themeColors(Theme::Hud).accent);
+    CHECK(dlg.palette().color(QPalette::Window) == themeColors(Theme::Hud).sheet);
     combo->setCurrentIndex(combo->findData("system"));
     CHECK(appearanceFromConfig(env.config) == Appearance::System);
+}
+
+TEST_CASE("appearance: words are readable on every ground of every theme")
+{
+    // (WCAG's contrast: 4.5 for text, 3 for what is large, an icon or not to be read closely)
+    auto light = [](const QColor& c) {
+        auto part = [](double v) { return v <= 0.04045 ? v / 12.92 : std::pow((v + 0.055) / 1.055, 2.4); };
+        return 0.2126 * part(c.redF()) + 0.7152 * part(c.greenF()) + 0.0722 * part(c.blueF());
+    };
+    auto contrast = [&](const QColor& a, const QColor& b) {
+        double x = light(a), y = light(b);
+        return (std::max(x, y) + 0.05) / (std::min(x, y) + 0.05);
+    };
+    for (auto theme : {Theme::Light, Theme::Dark, Theme::Hud}) {
+        const auto& c = themeColors(theme);
+        INFO("theme " << int(theme));
+        for (auto& ground : {c.paper, c.ground, c.surface, c.sheet, c.raised, c.fill, c.chosen}) {
+            INFO("on " << ground.name().toStdString());
+            CHECK(contrast(c.ink, ground) >= 7);
+            CHECK(contrast(c.soft, ground) >= 4.5);
+            CHECK(contrast(c.accent, ground) >= 4);
+            CHECK(contrast(c.danger, ground) >= 3.5);
+            CHECK(contrast(c.faint, ground) >= 2.5);
+        }
+        CHECK(contrast(c.overAccent, c.accent) >= 4.5);
+        CHECK((light(c.paper) < 0.2) == c.dark);
+    }
 }
 
 TEST_CASE("appearance: Follow system follows the system turning light or dark")
 {
     app();
     Env env;
-    auto styleBefore = QApplication::style()->name();
     int changes = 0;
     QObject::connect(&env.context, &AppContext::appearanceChanged, [&] { ++changes; });
     applyAppearance(Appearance::Dark);
@@ -7499,19 +7616,13 @@ TEST_CASE("appearance: Follow system follows the system turning light or dark")
     emit QGuiApplication::styleHints()->colorSchemeChanged(Qt::ColorScheme::Dark);
     QApplication::processEvents();
     CHECK(changes == 1);  // PDF pages, notes and the rest drawn again in the new colours
-#ifdef Q_OS_WIN
-    // Windows' own styles look unlike Light and Dark (windowsvista has no dark look) and
-    // cover the picture behind the item list: there Follow system is Light or Dark
+    // The same look and colours as Light or Dark, whichever the system is, on every platform
     bool dark = QGuiApplication::styleHints()->colorScheme() == Qt::ColorScheme::Dark;
     applyAppearance(dark ? Appearance::Dark : Appearance::Light);
     auto chosen = QApplication::palette().color(QPalette::Window);
     applyAppearance(Appearance::System);
-    CHECK(QApplication::style()->name().compare("fusion", Qt::CaseInsensitive) == 0);
+    CHECK(dynamic_cast<Look*>(QApplication::style()) != nullptr);
     CHECK(QApplication::palette().color(QPalette::Window) == chosen);
-    QApplication::setStyle(QStyleFactory::create(styleBefore));  // as for the other tests
-    QApplication::setPalette(QPalette());
-#endif
-    (void)styleBefore;
 }
 
 TEST_CASE("notes: the toolbar wraps instead of hiding buttons")

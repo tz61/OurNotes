@@ -5,6 +5,7 @@ set(OURNOTES_GUI_SOURCES
     app_context.cpp
     close_shortcut.cpp
     collection_tree.cpp
+    colors.cpp
     connector_server.cpp
     fancy_progress.cpp
     flow_layout.cpp
@@ -15,6 +16,7 @@ set(OURNOTES_GUI_SOURCES
     item_pane.cpp
     items_model.cpp
     library_view.cpp
+    look.cpp
     main_window.cpp
     math_dialog.cpp
     math_render.cpp

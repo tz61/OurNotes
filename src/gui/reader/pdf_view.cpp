@@ -314,6 +314,7 @@ private:
 
 PdfView::PdfView(QWidget* parent) : QAbstractScrollArea(parent)
 {
+    setProperty("onDesk", true);  // (the ground its scroll bars are on)
     setFocusPolicy(Qt::StrongFocus);
     viewport()->setMouseTracking(true);
     viewport()->setAttribute(Qt::WA_OpaquePaintEvent);
@@ -930,7 +931,7 @@ void PdfView::changeEvent(QEvent* e)
 void PdfView::paintEvent(QPaintEvent*)
 {
     QPainter p(viewport());
-    QColor bg = palette().color(QPalette::Window).lightness() > 128 ? QColor(0xd9, 0xd9, 0xdc) : QColor(0x2a, 0x2a, 0x2e);
+    QColor bg = colors().desk;
     p.fillRect(viewport()->rect(), bg);
     auto [first, last] = visiblePages();
     if (first < 0)

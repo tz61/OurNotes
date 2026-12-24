@@ -17,7 +17,7 @@ Rectangle {
         width: (parent.width - 6) / Math.max(1, segments.model.length)
         height: parent.height - 6
         radius: 9
-        color: Theme.dark ? "#4a4f5a" : "#ffffff"
+        color: Theme.lifted
         border.color: Theme.line
         Behavior on x { NumberAnimation { duration: 200; easing.type: Easing.OutCubic } }
     }

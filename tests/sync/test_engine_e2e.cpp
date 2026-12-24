@@ -928,3 +928,127 @@ TEST_CASE("e2e: three computers at random end with the same, nothing lost unseen
             }
     }
 }
+
+TEST_CASE("e2e: what is under something deleted, and answers that were lost")
+{
+    SUBCASE("a mark put on a PDF here deleted, the deletion not sent yet: the PDF is back for it")
+    {
+        Pair w;
+        auto paper = jstr(w.a->lib.createItem(w.a->id, Json{{"itemType", "book"}, {"title", "paper"}}), "key");
+        writeBytes(w.tmp / "p.pdf", "%PDF first");
+        auto pdf = jstr(w.a->lib.importAttachment(w.a->id, w.tmp / "p.pdf", paper, false, "its PDF"), "key");
+        w.settle();
+        auto mark = jstr(w.b->lib.createItem(w.b->id, Json{{"itemType", "annotation"},
+                                                          {"annotationType", "highlight"},
+                                                          {"parentItem", pdf},
+                                                          {"annotationComment", "worth it"}}),
+                         "key");
+        w.b->sync();
+        w.a->lib.eraseItems(w.a->id, {paper});
+        w.settle();
+        for (auto* c : {w.a.get(), w.b.get()}) {
+            CHECK(c->text(paper) == "paper");
+            CHECK(c->text(pdf) == "its PDF");
+            CHECK(c->file(pdf) == "%PDF first");
+            REQUIRE(c->lib.item(c->id, mark));
+        }
+        CHECK(!w.a->lib.conflicts(w.a->id).empty());  // (told of)
+    }
+    SUBCASE("new here, its answer lost, deleted there: gone, not made again")
+    {
+        Pair w;
+        w.note("<p>another</p>");  // (not the very first sync: with nothing fetched yet, no deletion is told of)
+        w.settle();
+        auto key = w.note("<p>short lived</p>");
+        w.a->way.loseAnswer = true;
+        w.a->sync();
+        w.b->sync();
+        REQUIRE(w.b->text(key) != "gone");
+        w.b->lib.eraseItems(w.b->id, {key});
+        w.b->sync();
+        w.settle();
+        CHECK(w.a->text(key) == "gone");
+        CHECK(w.b->text(key) == "gone");
+        CHECK(w.a->lib.conflicts(w.a->id).empty());
+    }
+    SUBCASE("with a note under it whose answer was lost too")
+    {
+        Pair w;
+        auto book = jstr(w.a->lib.createItem(w.a->id, Json{{"itemType", "book"}, {"title", "book"}}), "key");
+        w.settle();
+        auto note = jstr(w.a->lib.createNote(w.a->id, "<p>under it</p>", book), "key");
+        w.a->way.loseAnswer = true;
+        w.a->sync();
+        w.b->sync();
+        w.b->lib.eraseItems(w.b->id, {book});
+        w.b->sync();
+        w.settle();
+        for (auto* c : {w.a.get(), w.b.get()}) {
+            CHECK(c->text(book) == "gone");
+            CHECK(c->text(note) == "gone");
+        }
+        CHECK(w.a->lib.conflicts(w.a->id).empty());
+    }
+    SUBCASE("a file sent, the answer lost, and changed again: no conflict with oneself")
+    {
+        Pair w;
+        auto key = w.pdf();
+        auto path = w.a->lib.attachmentFile(w.a->id, *w.a->lib.item(w.a->id, key));
+        writeBytes(path, "%PDF second");
+        w.a->way.afterUpload = [] { throw SyncError("connection lost", 0); };
+        w.a->sync();
+        writeBytes(path, "%PDF third");
+        w.settle();
+        CHECK(w.a->file(key) == "%PDF third");
+        CHECK(w.b->file(key) == "%PDF third");
+        CHECK(w.a->lib.allItems(w.a->id, true).size() == 1);  // (no copy)
+        CHECK(w.a->lib.conflicts(w.a->id).empty());
+    }
+    SUBCASE("opened, so fetched, and written in while the sync fetches it")
+    {
+        Pair w;
+        writeBytes(w.tmp / "p.pdf", "%PDF first");
+        auto key = jstr(w.a->lib.importAttachment(w.a->id, w.tmp / "p.pdf", "", false, "paper"), "key");
+        w.a->sync();
+        w.b->way.beforeDownload = [&] {
+            auto path = w.b->lib.attachmentFile(w.b->id, *w.b->lib.item(w.b->id, key));
+            fs::create_directories(path.parent_path());
+            writeBytes(path, "%PDF first, and mine");
+        };
+        w.b->sync();
+        w.settle();
+        std::set<std::string> files;
+        for (auto& i : w.a->lib.allItems(w.a->id, true))
+            files.insert(w.a->file(jstr(i, "key")));
+        CHECK(files.count("%PDF first, and mine") == 1);
+    }
+}
+
+TEST_CASE("e2e: files that the server refuses do not hold up the others")
+{
+    class Refuses : public LocalTransport {
+    public:
+        using LocalTransport::LocalTransport;
+        FileInfo upload(const std::string& uid, const std::string& key, const fs::path& src, const FileInfo& meta,
+                        const ProgressFn& progress) override
+        {
+            if (fs::file_size(src) > 100)
+                throw SyncError("Payload Too Large", 413);
+            return LocalTransport::upload(uid, key, src, meta, progress);
+        }
+    };
+    TempDir tmp;
+    Library lib(tmp / "a");
+    auto id = lib.defaultLibrary();
+    for (int i = 0; i < 60; ++i) {
+        bool large = i < 30;
+        writeBytes(tmp / "p.pdf", "%PDF " + std::to_string(i) + (large ? std::string(200, 'x') : ""));
+        lib.importAttachment(id, tmp / "p.pdf", "", false, (large ? "large " : "small ") + std::to_string(i));
+    }
+    Refuses folder(tmp / "shared");
+    SyncEngine engine(lib, folder, "folder");
+    auto report = engine.syncAll();
+    CHECK(report.uploaded == 30);
+    CHECK(report.errors.size() == 21);  // the first twenty by their names, then how many more
+    CHECK(report.errors.back().find("10 more") != std::string::npos);
+}

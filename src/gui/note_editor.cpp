@@ -2094,6 +2094,7 @@ NoteEditor::NoteEditor(QWidget* parent) : QWidget(parent)
     mathBtn->setText(QString::fromUtf8("\u2211"));
     mathBtn->setToolTip(tr("Insert formula: Ctrl+M inline, Ctrl+Shift+M display; or type $…$ / $$…$$"));
     mathBtn->setPopupMode(QToolButton::InstantPopup);
+    mathBtn->setAutoRaise(true);
     auto* mathMenu = new QMenu(mathBtn);
     mathMenu->addAction(tr("Inline Formula ($…$)"), this, [this] { edit_->insertMath(false); });
     mathMenu->addAction(tr("Display Formula ($$…$$)"), this, [this] { edit_->insertMath(true); });
@@ -2116,6 +2117,7 @@ NoteEditor::NoteEditor(QWidget* parent) : QWidget(parent)
     colorBtn->setText("A");
     colorBtn->setToolTip(tr("Text and highlight colour"));
     colorBtn->setPopupMode(QToolButton::InstantPopup);
+    colorBtn->setAutoRaise(true);
     auto* colorMenu = new QMenu(colorBtn);
     for (auto& c : schema::kAnnotationColors) {
         colorMenu->addAction(colorIcon(c.hex), tr("Text: %1").arg(c.name), this,

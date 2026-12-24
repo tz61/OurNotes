@@ -742,24 +742,30 @@ void App::setPenOnly(bool on)
     emit settingsChanged();
 }
 
-void App::setDarkTheme(bool dark)
+static gui::Theme themeOf(int theme) { return theme == 2 ? gui::Theme::Hud : theme == 1 ? gui::Theme::Dark : gui::Theme::Light; }
+
+void App::useTheme(int theme)
 {
-    if (dark == gui::isDarkTheme())
+    auto wanted = themeOf(theme);
+    if (wanted == gui::currentTheme() && QGuiApplication::palette().color(QPalette::Base) == gui::colors().paper)
         return;
-    QPalette p = QGuiApplication::palette();
-    p.setColor(QPalette::Window, dark ? QColor(0x1c, 0x1b, 0x1f) : QColor(Qt::white));
-    p.setColor(QPalette::WindowText, dark ? QColor(0xe6, 0xe1, 0xe5) : QColor(0x1c, 0x1b, 0x1f));
-    p.setColor(QPalette::Base, p.color(QPalette::Window));
-    p.setColor(QPalette::Text, p.color(QPalette::WindowText));
-    p.setColor(QPalette::Button, p.color(QPalette::Window));
-    p.setColor(QPalette::ButtonText, p.color(QPalette::WindowText));
-    QApplication::setPalette(p);
+    gui::useTheme(wanted);
     emit AppContext::get().appearanceChanged();
+}
+
+QVariantMap App::colorsOf(int theme) const
+{
+    const auto& c = gui::themeColors(themeOf(theme));
+    return {{"paper", c.paper},   {"ground", c.ground},         {"surface", c.surface}, {"sheet", c.sheet},
+            {"raised", c.raised}, {"fill", c.fill},             {"ink", c.ink},         {"soft", c.soft},
+            {"faint", c.faint},   {"line", c.line},             {"border", c.border},   {"accent", c.accent},
+            {"overAccent", c.overAccent}, {"tint", c.tint},     {"danger", c.danger},   {"desk", c.desk},
+            {"shade", c.shade}};
 }
 
 int App::appearance() const
 {
-    return std::clamp(AppContext::get().config().get("/mobile/appearance", 0).get<int>(), 0, 2);
+    return std::clamp(AppContext::get().config().get("/mobile/appearance", 0).get<int>(), 0, 3);
 }
 
 void App::setAppearance(int appearance)
@@ -777,7 +783,7 @@ void App::applyAppearance()
 {
     int a = appearance();
     QGuiApplication::styleHints()->setColorScheme(a == 1   ? Qt::ColorScheme::Light
-                                                  : a == 2 ? Qt::ColorScheme::Dark
+                                                  : a >= 2 ? Qt::ColorScheme::Dark
                                                            : Qt::ColorScheme::Unknown);
 }
 
