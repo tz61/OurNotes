@@ -339,4 +339,9 @@ void enableNoteTrash(QListWidget* list, std::function<int64_t()> libraryId);
 // library's Notes tab and every PDF's), kept in the settings; dragging one moves all.
 void shareNotesSplit(QSplitter* split);
 
+// The list of an item's notes, beside a PDF and in the library: the last edited first, each a
+// line with its title (cut short where it is too long, and whole in its tooltip).
+QListWidget* newNotesList(QWidget* parent);
+void fillNotesList(QListWidget* list, int64_t libraryId, const QString& parentKey, const QString& current);
+
 } // namespace on::gui

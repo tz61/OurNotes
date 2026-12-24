@@ -385,7 +385,7 @@ void ReaderTab::buildContextPane()
     head->addWidget(add);
     v->addLayout(head);
     auto* split = new QSplitter(Qt::Vertical, notesPage);
-    notesList_ = new QListWidget(split);
+    notesList_ = newNotesList(split);
     noteEditor_ = new NoteEditor(split);
     shareNotesSplit(split);
     v->addWidget(split, 1);
@@ -836,19 +836,9 @@ void ReaderTab::reloadNotes()
 {
     auto current = notesList_->currentItem() ? notesList_->currentItem()->data(Qt::UserRole).toString() : QString();
     QSignalBlocker block(notesList_);
-    notesList_->clear();
+    fillNotesList(notesList_, libraryId_, parentKey_, noteEditor_->key().isEmpty() ? current : noteEditor_->key());
     if (parentKey_.isEmpty())
         return;
-    auto& lib = AppContext::get().library();
-    for (auto& n : lib.children(libraryId_, ss(parentKey_), "note")) {
-        if (jbool(n, "deleted"))
-            continue;
-        auto title = qs(noteTitle(jstr(n, "note")));
-        auto* item = new QListWidgetItem(icon("type-note"), title.isEmpty() ? tr("(empty note)") : title, notesList_);
-        item->setData(Qt::UserRole, jqs(n, "key"));
-        if (jqs(n, "key") == current || jqs(n, "key") == noteEditor_->key())
-            notesList_->setCurrentItem(item);
-    }
     if (!notesList_->currentItem() && !noteEditor_->key().isEmpty())
         noteEditor_->clear();
 }

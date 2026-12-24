@@ -9147,6 +9147,45 @@ TEST_CASE("library: moving between items does not change the window's minimum si
     CHECK(view->findChild<LocationBox*>());
 }
 
+TEST_CASE("the notes of an item, beside its PDF and in the library: whole rows, the last edited first")
+{
+    app();
+    Env env;
+    std::string paper = jstr(env.library.createItem(env.lib, Json{{"itemType", "journalArticle"}, {"title", "Paper"}}), "key");
+    TempDir tmp;
+    auto file = tmp.path / "in.pdf";
+    writeSamplePdf(file);
+    auto key = qs(jstr(env.library.importAttachment(env.lib, file, paper), "key"));
+    QString longTitle = "A title that is much longer than the pane is wide, so that it cannot be shown whole <b>";
+    auto add = [&](const QString& title, const char* when) {
+        env.library.createItem(env.lib, Json{{"itemType", "note"}, {"parentItem", paper}, {"dateModified", when},
+                                             {"note", "<p>" + ss(title.toHtmlEscaped()) + "</p>"}});
+    };
+    add("Old", "2024-01-01T00:00:00Z");
+    add(longTitle, "2025-01-01T00:00:00Z");
+    ReaderTab tab(env.lib, key);
+    ItemNotesPanel pane;
+    pane.setItem(env.lib, qs(paper));
+    for (QWidget* w : {(QWidget*)&tab, (QWidget*)&pane}) {
+        w->resize(w == &tab ? 1100 : 320, 800);
+        w->show();
+        for (auto* tabs : w->findChildren<QTabWidget*>())
+            for (int i = 0; i < tabs->count(); ++i)
+                if (tabs->tabText(i).startsWith("Notes"))
+                    tabs->setCurrentIndex(i);
+        QApplication::processEvents();
+        auto* list = w->findChild<QListWidget*>("notesList");
+        REQUIRE(list);
+        REQUIRE(list->isVisible());
+        REQUIRE(list->count() == 2);
+        CHECK(list->item(0)->text().startsWith("A title"));
+        CHECK(list->visualItemRect(list->item(0)).width() <= list->viewport()->width());
+        CHECK(list->visualItemRect(list->item(0)).width() > list->viewport()->width() - 8);
+        CHECK(list->horizontalScrollBar()->maximum() == 0);
+        CHECK(list->item(0)->toolTip().contains("cannot be shown whole"));
+    }
+}
+
 TEST_CASE("item pane: the fields of every item type fit a narrow pane")
 {
     app();

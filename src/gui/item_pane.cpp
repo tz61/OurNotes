@@ -987,7 +987,7 @@ ItemNotesPanel::ItemNotesPanel(QWidget* parent) : QWidget(parent)
     head->addWidget(add_);
     v->addLayout(head);
     auto* split = new QSplitter(Qt::Vertical, this);
-    list_ = new QListWidget(split);
+    list_ = newNotesList(split);
     editor_ = new NoteEditor(split);
     shareNotesSplit(split);
     v->addWidget(split, 1);
@@ -1030,32 +1030,14 @@ void ItemNotesPanel::setItem(int64_t libraryId, const QString& key)
 
 void ItemNotesPanel::reload()
 {
-    auto& lib = AppContext::get().library();
-    std::vector<Json> notes;
-    for (auto& n : lib.children(libraryId_, ss(key_), "note"))
-        if (!jbool(n, "deleted"))
-            notes.push_back(n);
-    // most recently edited first
-    std::stable_sort(notes.begin(), notes.end(), [](const Json& a, const Json& b) {
-        return jstr(a, "dateModified") > jstr(b, "dateModified");
-    });
     QString current = list_->currentItem() ? list_->currentItem()->data(Qt::UserRole).toString() : editor_->key();
     {
         QSignalBlocker block(list_);
-        list_->clear();
-        for (auto& n : notes) {
-            auto title = qs(noteTitle(jstr(n, "note")));
-            auto* item = new QListWidgetItem(icon("type-note"), title.isEmpty() ? tr("(empty note)") : title, list_);
-            item->setData(Qt::UserRole, jqs(n, "key"));
-            // an unparseable date is shown as it is
-            item->setToolTip(asPlainText(tr("Modified %1").arg(qs(isoToLocalDisplay(jstr(n, "dateModified"))))));
-            if (jqs(n, "key") == current)
-                list_->setCurrentItem(item);
-        }
+        fillNotesList(list_, libraryId_, key_, current);
         if (!list_->currentItem() && list_->count())
             list_->setCurrentRow(0);
     }
-    int n = (int)notes.size();
+    int n = list_->count();
     bool changed = n != count_;
     count_ = n;
     header_->setText(n == 0 ? QString() : n == 1 ? tr("1 note") : tr("%1 notes").arg(n));

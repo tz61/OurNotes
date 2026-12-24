@@ -85,8 +85,8 @@ void chooseFonts()
     auto font = hanFont(QLocale::system().uiLanguages());
     if (!QFontDatabase::hasFamily(font))
         return;
-    // (a Chinese comma or stop after a Latin word or a number is of that script)
-    for (auto script : {QChar::Script_Han, QChar::Script_Latin, QChar::Script_Common})
+    // (a Chinese comma or stop after a word of another script is of that script)
+    for (auto script : {QChar::Script_Han, QChar::Script_Latin, QChar::Script_Greek, QChar::Script_Common})
         QFontDatabase::addApplicationFallbackFontFamily(script, font);
 #endif
 }

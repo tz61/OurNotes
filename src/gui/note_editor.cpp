@@ -7,6 +7,7 @@
 #include <QScrollBar>
 #include <QStyle>
 #include <QSplitter>
+#include <QStyledItemDelegate>
 #include <QLabel>
 #include <QFontInfo>
 #include <QFontDatabase>
@@ -2693,6 +2694,54 @@ void shareNotesSplit(QSplitter* split)
             if (other && other != split)
                 setListHeight(other, sizes[0]);
     });
+}
+
+namespace {
+
+// A row as wide as the list, not as its title: no scrolling sideways
+class NoteRows : public QStyledItemDelegate {
+public:
+    using QStyledItemDelegate::QStyledItemDelegate;
+    QSize sizeHint(const QStyleOptionViewItem& option, const QModelIndex& index) const override
+    {
+        return {40, QStyledItemDelegate::sizeHint(option, index).height()};
+    }
+};
+
+} // namespace
+
+QListWidget* newNotesList(QWidget* parent)
+{
+    auto* list = new QListWidget(parent);
+    list->setObjectName("notesList");
+    list->setItemDelegate(new NoteRows(list));
+    list->setHorizontalScrollBarPolicy(Qt::ScrollBarAlwaysOff);
+    list->setTextElideMode(Qt::ElideRight);
+    return list;
+}
+
+void fillNotesList(QListWidget* list, int64_t libraryId, const QString& parentKey, const QString& current)
+{
+    list->clear();
+    if (parentKey.isEmpty())
+        return;
+    std::vector<Json> notes;
+    for (auto& n : AppContext::get().library().children(libraryId, ss(parentKey), "note"))
+        if (!jbool(n, "deleted"))
+            notes.push_back(n);
+    std::stable_sort(notes.begin(), notes.end(), [](const Json& a, const Json& b) {
+        return jstr(a, "dateModified") > jstr(b, "dateModified");
+    });
+    for (auto& n : notes) {
+        auto title = qs(noteTitle(jstr(n, "note")));
+        auto* item = new QListWidgetItem(icon("type-note"), title.isEmpty() ? QObject::tr("(empty note)") : title, list);
+        item->setData(Qt::UserRole, jqs(n, "key"));
+        // (an unparseable date is shown as it is)
+        auto when = QObject::tr("Modified %1").arg(qs(isoToLocalDisplay(jstr(n, "dateModified"))));
+        item->setToolTip(asPlainText(title.isEmpty() ? when : title + '\n' + when));
+        if (jqs(n, "key") == current)
+            list->setCurrentItem(item);
+    }
 }
 
 void enableNoteTrash(QListWidget* list, std::function<int64_t()> libraryId)
