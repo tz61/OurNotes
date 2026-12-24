@@ -1633,6 +1633,43 @@ TEST_CASE("interface scale: defaults to 150% and is editable in preferences")
         dlg.grab().save(qEnvironmentVariable("OURNOTES_TEST_SNAPSHOT_DIR") + "/preferences.png");
 }
 
+TEST_CASE("preferences: the sync targets: none yet, and what can be done with the one selected")
+{
+    app();
+    Env env;
+    SyncController sync;
+    {
+        PreferencesDialog dialog(&sync);
+        dialog.showPage(PreferencesDialog::Sync);
+        CHECK(!dialog.findChild<QLabel*>("noSyncTargets")->isHidden());
+        CHECK(!dialog.findChild<QPushButton*>("useForSync")->isEnabled());
+        CHECK(!dialog.findChild<QPushButton*>("removeSyncTarget")->isEnabled());
+    }
+    for (std::string id : {"a", "b"}) {
+        SyncTarget t;
+        t.id = id;
+        t.kind = "local";
+        t.name = id;
+        t.path = ss(qpath(env.dir.path / id));
+        env.config.upsertTarget(t);
+    }
+    env.config.setActiveTarget("a");
+    PreferencesDialog dialog(&sync);
+    dialog.showPage(PreferencesDialog::Sync);
+    CHECK(dialog.findChild<QLabel*>("noSyncTargets")->isHidden());
+    auto* targets = dialog.findChild<QListWidget*>("syncTargets");
+    REQUIRE(targets->count() == 2);
+    auto* use = dialog.findChild<QPushButton*>("useForSync");
+    CHECK(!use->isEnabled());
+    targets->setCurrentRow(0);
+    CHECK(!use->isEnabled());  // (it is used already)
+    CHECK(dialog.findChild<QPushButton*>("removeSyncTarget")->isEnabled());
+    targets->setCurrentRow(1);
+    CHECK(use->isEnabled());
+    use->click();
+    CHECK(env.config.activeTarget()->id == "b");
+}
+
 TEST_CASE("retrieve metadata window: progress, results and parent items")
 {
     app();
@@ -7778,7 +7815,7 @@ TEST_CASE("preferences: the formula colour's hint is one line, also on macOS")
         if (form->parentWidget())
             form->parentWidget()->setStyle(&style);
     dialog.show();
-    dialog.showPage(0);
+    dialog.showPage(PreferencesDialog::Reading);
     QApplication::processEvents();
     auto* hint = dialog.findChild<QLabel*>("formulaColorHint");
     REQUIRE(hint);

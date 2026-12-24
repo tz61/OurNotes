@@ -337,7 +337,7 @@ void MainWindow::buildActions()
     syncButton_->setObjectName("syncButton");
     connect(syncButton_, &QToolButton::clicked, this, [this] {
         if (!sync_->hasTarget())
-            showPreferences(1);
+            showPreferences(PreferencesDialog::Sync);
         else
             sync_->syncNow();
     });
@@ -347,7 +347,7 @@ void MainWindow::buildActions()
         menu.addAction(tr("Sync History…"), this, &MainWindow::showSyncHistory);
         menu.addAction(tr("Storage and Sync Status…"), this, &MainWindow::showStorage);
         menu.addAction(tr("Sync Conflicts…"), this, &MainWindow::showConflicts);
-        menu.addAction(tr("Sync Settings…"), this, [this] { showPreferences(1); });
+        menu.addAction(tr("Sync Settings…"), this, [this] { showPreferences(PreferencesDialog::Sync); });
         menu.exec(syncButton_->mapToGlobal(pos));
     });
     static_cast<TabWidget*>(tabs_)->addStripCornerWidget(syncButton_);
@@ -406,7 +406,7 @@ void MainWindow::buildActions()
             library_->focusSearch();
     });
     edit->addSeparator();
-    auto* prefs = edit->addAction(tr("Preferences…"), QKeySequence::Preferences, this, [this] { showPreferences(0); });
+    auto* prefs = edit->addAction(tr("Preferences…"), QKeySequence::Preferences, this, [this] { showPreferences(PreferencesDialog::General); });
     prefs->setMenuRole(QAction::PreferencesRole);
 
     auto* view = menuBar()->addMenu(tr("&View"));
@@ -471,12 +471,12 @@ void MainWindow::buildActions()
     auto* tools = menuBar()->addMenu(tr("&Tools"));
     tools->addAction(icon("sync"), tr("Sync Now"), QKeySequence("Ctrl+Shift+S"), this, [this] {
         if (!sync_->hasTarget())
-            showPreferences(1);
+            showPreferences(PreferencesDialog::Sync);
         else
             sync_->syncNow();
     });
     tools->addAction(tr("Sync History…"), this, &MainWindow::showSyncHistory);
-    tools->addAction(tr("Sync Settings…"), this, [this] { showPreferences(1); });
+    tools->addAction(tr("Sync Settings…"), this, [this] { showPreferences(PreferencesDialog::Sync); });
     tools->addAction(tr("Sync Conflicts…"), this, &MainWindow::showConflicts);
     tools->addAction(tr("Storage and Sync Status…"), this, &MainWindow::showStorage);
     tools->addSeparator();
@@ -910,7 +910,7 @@ void MainWindow::showStorage()
 {
     if (!storage_) {
         storage_ = new StorageWindow(this);
-        connect(storage_, &StorageWindow::syncSettingsRequested, this, [this] { showPreferences(1); });
+        connect(storage_, &StorageWindow::syncSettingsRequested, this, [this] { showPreferences(PreferencesDialog::Sync); });
     }
     storage_->refresh();
     storage_->show();
@@ -941,7 +941,7 @@ void MainWindow::showSyncHistory()
                 [this] { syncHistory_->reload(sync_->history()); });
         connect(syncHistory_, &SyncHistoryWindow::syncRequested, this, [this] {
             if (!sync_->hasTarget())
-                showPreferences(1);
+                showPreferences(PreferencesDialog::Sync);
             else
                 sync_->syncNow();
         });
