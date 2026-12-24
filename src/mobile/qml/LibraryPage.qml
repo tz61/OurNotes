@@ -16,6 +16,15 @@ AppPage {
 
     property Item searches: null  // the field at the head of the list
     // Back: out of the search, then of the tags and the collection, then of the app
+    function keyed(event) {  // a keyboard's
+        if (event.matches(StandardKey.Find))
+            list.headerItem.search.forceActiveFocus()
+        else if (event.matches(StandardKey.New) && App.editable)
+            window.newNote("")
+        else
+            return false
+        return true
+    }
     function goBack() {
         if (searches && searches.typed !== "") {
             Qt.inputMethod.reset()

@@ -42,6 +42,21 @@ AppPage {
         page.forceActiveFocus()
         Qt.inputMethod.hide()
     }
+    // A keyboard's keys. True: it was one of them
+    function keyed(event) {
+        const word = event.modifiers & Qt.ControlModifier ? ({ [Qt.Key_B]: "bold", [Qt.Key_I]: "italic", [Qt.Key_U]: "underline" })[event.key] : undefined
+        if (!note.active)
+            return false
+        if (event.matches(StandardKey.Undo))
+            note.undo()
+        else if (event.matches(StandardKey.Redo))
+            note.redo()
+        else if (word !== undefined)
+            note.toggle(word)
+        else
+            return false
+        return true
+    }
     function goBack() {
         if (!note.active)
             return false
@@ -90,6 +105,8 @@ AppPage {
             font.pixelSize: Theme.body
             onLinkActivated: link => { if (!note.active && /^(https?|mailto):/.test(link)) Qt.openUrlExternally(link) }
             onCursorRectangleChanged: if (note.active) flick.follow()
+            Keys.priority: Keys.BeforeItem
+            Keys.onPressed: event => event.accepted = page.keyed(event)
             TapHandler {
                 acceptedButtons: Qt.LeftButton
                 gesturePolicy: TapHandler.DragThreshold

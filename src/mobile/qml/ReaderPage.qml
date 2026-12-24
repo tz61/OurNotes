@@ -253,6 +253,47 @@ AppPage {
         target: Application
         function onStateChanged() { if (Application.state !== Qt.ApplicationActive) view.remember() }
     }
+    // A keyboard's keys. True: it was one of them
+    function keyed(event) {
+        const screen = (flick.height - bar.height) * 0.9, back = event.modifiers & Qt.ShiftModifier
+        if (!pdf.ready)
+            return false
+        if (event.matches(StandardKey.Find))
+            find()
+        else if (event.matches(StandardKey.Undo) && pdf.canUndo)
+            pdf.undo()
+        else if (event.matches(StandardKey.Redo) && pdf.canRedo)
+            pdf.redo()
+        else if (event.matches(StandardKey.Copy) && pdf.hasSelection)
+            pdf.copySelection()
+        else if (event.matches(StandardKey.ZoomIn))
+            zoomTo(flick.width / 2, flick.height / 2, zoom * 1.25)
+        else if (event.matches(StandardKey.ZoomOut))
+            zoomTo(flick.width / 2, flick.height / 2, zoom / 1.25)
+        else if (event.key === Qt.Key_0 && event.modifiers & Qt.ControlModifier)
+            zoomTo(flick.width / 2, flick.height / 2, fitZoom)
+        else if (event.key === Qt.Key_Space || event.key === Qt.Key_PageDown || event.key === Qt.Key_PageUp)
+            scrollBy(event.key === Qt.Key_PageUp || back ? -screen : screen)
+        else if (event.key === Qt.Key_Down || event.key === Qt.Key_Up)
+            scrollBy(event.key === Qt.Key_Up ? -120 : 120)
+        else if (event.key === Qt.Key_Home || event.key === Qt.Key_End)
+            scrollTo(flick.contentX, event.key === Qt.Key_Home ? 0 : flick.contentHeight)
+        else if (event.key === Qt.Key_Left || event.key === Qt.Key_Right)
+            goToPage(Math.max(0, Math.min(pdf.pageCount - 1, page + (event.key === Qt.Key_Left ? -1 : 1))))
+        else
+            return false
+        return true
+    }
+    function find() { finding = true; findText.forceActiveFocus() }
+    function scrollBy(dy) {
+        glide.stop()
+        const from = raise.running ? raise.to : flick.contentY  // (a key held: on from where it goes)
+        raise.stop()
+        raise.from = flick.contentY
+        raise.to = Math.max(0, Math.min(from + dy, flick.contentHeight - flick.height))
+        raise.restart()
+        travelled(dy)
+    }
     // Back (the system's): what is open in the page first. True: something was
     function goBack() {
         if (finding)
@@ -637,7 +678,7 @@ AppPage {
             objectName: "findButton"
             visible: pdf.ready && !view.finding && (window.wide || !pdf.canRedo)
             name: "search"; label: qsTr("Find")
-            onClicked: { view.finding = true; findText.forceActiveFocus() }
+            onClicked: view.find()
         }
         IconButton {
             objectName: "listsButton"

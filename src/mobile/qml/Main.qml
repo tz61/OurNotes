@@ -215,6 +215,11 @@ ApplicationWindow {
             focus: true
             Keys.onBackPressed: event => event.accepted = window.back() || App.stepBack()
             Keys.onEscapePressed: window.back()
+            // a keyboard beside a tablet: what the page in front does with a key
+            Keys.onPressed: event => {
+                const page = stack.currentItem
+                event.accepted = !!page && page.keyed !== undefined && !(window.popup && window.popup.visible) && page.keyed(event)
+            }
 
             component Move: NumberAnimation {
                 duration: Theme.move

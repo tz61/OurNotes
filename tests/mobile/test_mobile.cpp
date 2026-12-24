@@ -679,6 +679,59 @@ TEST_CASE("an item's fields changed on the phone; the authors, a line each")
     CHECK(rig.find("itemTitle")->property("text") == "A paper");
 }
 
+TEST_CASE("a tablet's keyboard: through a PDF, and in a note")
+{
+    Rig rig;
+    std::string pdf;
+    rig.addPaper("Paper", 20, &pdf);
+    rig.openPdf(pdf);
+    auto y = [&] { return rig.find("flick")->property("contentY").toReal(); };
+    QTest::keyClick(rig.window, Qt::Key_Space);
+    QTest::qWait(400);
+    const qreal one = y();
+    CHECK(one > 500);
+    QTest::keyClick(rig.window, Qt::Key_Space);
+    QTest::keyClick(rig.window, Qt::Key_Space);  // (before the first has come to its end)
+    QTest::qWait(400);
+    CHECK(y() == doctest::Approx(3 * one).epsilon(0.02));
+    QTest::keyClick(rig.window, Qt::Key_Space, Qt::ShiftModifier);
+    QTest::qWait(400);
+    CHECK(y() == doctest::Approx(2 * one).epsilon(0.02));
+    const int page = rig.view()->property("page").toInt();
+    QTest::keyClick(rig.window, Qt::Key_Right);
+    CHECK(rig.view()->property("page").toInt() == page + 1);
+    QTest::keyClick(rig.window, Qt::Key_End);
+    CHECK(rig.view()->property("page").toInt() == 19);
+    const qreal zoom = rig.view()->property("zoom").toReal();
+    QTest::keySequence(rig.window, QKeySequence(QKeySequence::ZoomIn));
+    REQUIRE(QTest::qWaitFor([&] { return rig.view()->property("zoom").toReal() > 1.2 * zoom; }));
+    QTest::keySequence(rig.window, QKeySequence(QKeySequence::Find));
+    CHECK(rig.view()->property("finding").toBool());
+    QTest::keyClick(rig.window, Qt::Key_Escape);
+    CHECK_FALSE(rig.view()->property("finding").toBool());
+    QTest::keyClick(rig.window, Qt::Key_Escape);
+    REQUIRE(QTest::qWaitFor([&] { return !rig.find("readerPage"); }));
+
+    auto key = jstr(rig.lib.createItem(rig.library, Json{{"itemType", "note"}, {"note", "<p>Text</p>"}}), "key");
+    QMetaObject::invokeMethod(rig.window, "openNote", Q_ARG(QVariant, qs(key)));
+    REQUIRE(QTest::qWaitFor([&] { return rig.find("noteText") != nullptr; }));
+    QTest::qWait(500);
+    rig.touch("noteEdit");
+    auto* text = rig.find("noteText");
+    REQUIRE(QTest::qWaitFor([&] { return text->hasActiveFocus(); }));
+    text->setProperty("cursorPosition", 4);
+    QTest::keySequence(rig.window, QKeySequence("Ctrl+B"));
+    for (char c : std::string(" strong"))
+        QTest::keyClick(rig.window, c);
+    auto* editing = rig.find("notePage")->findChild<NoteEditing*>("noteEditing");
+    auto html = [&] { editing->save(); return jstr(*rig.lib.item(rig.library, key), "note"); };
+    CHECK(html().find("Text<strong> strong</strong>") != std::string::npos);
+    QTest::keySequence(rig.window, QKeySequence(QKeySequence::Undo));
+    CHECK(html().find("Text<strong> </strong>") != std::string::npos);  // (a word at a time)
+    QTest::keySequence(rig.window, QKeySequence(QKeySequence::Redo));
+    CHECK(html().find("Text<strong> strong</strong>") != std::string::npos);
+}
+
 TEST_CASE("a tablet: the lists stay beside the page while one goes from part to part")
 {
     Rig rig(false);
