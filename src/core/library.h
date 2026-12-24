@@ -150,6 +150,18 @@ public:
     private:
         Library& lib_;
     };
+    // What is read, changed and written back with nobody in between: a sync, or another
+    // program, waits for its end (or what it wrote meanwhile was written over unseen). Told
+    // of once it is stored.
+    class Edit {
+    public:
+        explicit Edit(Library& lib) : told_(lib), tx_(lib.db()) {}
+        void done() { tx_.commit(); }
+
+    private:
+        BatchGuard told_;
+        sql::Transaction tx_;
+    };
 
     // --- libraries -------------------------------------------------------------------
     std::vector<LibraryInfo> libraries();
@@ -343,7 +355,9 @@ public:
     void clearSent(int64_t lib, const std::string& type, const std::string& key);
     bool hasObject(int64_t lib, const std::string& type, const std::string& key);
     // Whether something under an item (a note, a mark in its file) is still to be sent
+    // (an attachment whose file is not on this computer is not worth keeping its item for)
     bool unsyncedBelow(int64_t lib, const std::string& key);
+    bool fileElsewhere(int64_t lib, const Json& data);  // an attachment kept in the library, its file not here
     void markUnsynced(int64_t lib, const std::string& type, const std::string& key, int64_t version);
     // A small value kept with the library on this device ("" takes it away)
     std::string note(const std::string& name);

@@ -62,8 +62,8 @@ private:
     // their files (those not on this computer downloaded first).
     void copyItems(qint64 from, const std::vector<std::string>& keys, const Scope& to);
     void newCollection(int64_t lib, const std::string& parentKey);
-    void renameItem(QTreeWidgetItem* item);
-    void deleteCollection(QTreeWidgetItem* item, bool trashItems);
+    void renameScope(const Scope& s, const QString& name);
+    void deleteCollection(const Scope& s, const QString& name, bool trashItems);
 
     QPersistentModelIndex dropTarget_;
     QTimer dragScrollTimer_;

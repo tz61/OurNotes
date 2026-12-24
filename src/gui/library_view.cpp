@@ -781,10 +781,12 @@ void LibraryView::fitColumns()
 
 void LibraryView::openIndex(const QModelIndex& index)
 {
-    if (!index.isValid())
-        return;
-    auto key = model_->keyAt(index);
-    auto type = model_->typeAt(index);
+    if (index.isValid())
+        openKey(model_->keyAt(index), model_->typeAt(index));
+}
+
+void LibraryView::openKey(const QString& key, const QString& type)
+{
     auto& lib = AppContext::get().library();
     if (type == "note") {
         // filed under no item: in a tab of its own, as a PDF is; under an item, beside it
@@ -1116,7 +1118,8 @@ void LibraryView::showItemMenu(const QPoint& pos)
     bool regular = schema::isRegularType(ss(type));
 
     if (single && (type == "attachment" || regular || (type == "note" && isStandaloneNote(keys[0]))))
-        menu.addAction(icon("open"), regular ? tr("Open PDF") : tr("Open"), this, [this, index] { openIndex(index); });
+        menu.addAction(icon("open"), regular ? tr("Open PDF") : tr("Open"), this,
+                       [this, key = keys[0], type] { openKey(key, type); });  // (the row may be another by then)
     if (single && type == "attachment") {
         menu.addAction(tr("Show File"), this, [&, key = keys[0]] {
             if (auto d = lib.item(s.libraryId, ss(key))) {

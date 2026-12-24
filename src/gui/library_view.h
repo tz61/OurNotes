@@ -86,6 +86,7 @@ private:
     void onSelectionChanged();
     void reloadItems();
     void openIndex(const QModelIndex& index);
+    void openKey(const QString& key, const QString& type);
     void openSelected();
     bool isStandaloneNote(const QString& key) const;
     void showItemMenu(const QPoint& pos);

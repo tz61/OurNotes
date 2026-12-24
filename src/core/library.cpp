@@ -643,14 +643,17 @@ Json Library::createItem(int64_t lib, Json data)
 
 void Library::importObject(int64_t lib, const std::string& type, Json data)
 {
+    Edit edit(*this);
     auto key = jstr(data, "key");
     auto existing = getObject(lib, type, key);
     writeObject(lib, type, key, std::move(data), versionToChange(lib, type, key), false, true);
     notify({lib, type, existing ? "modify" : "add", {key}});
+    edit.done();
 }
 
 void Library::saveItem(int64_t lib, Json data)
 {
+    Edit edit(*this);
     auto key = jstr(data, "key");
     auto existing = getObject(lib, "item", key);
     data["dateModified"] = nowIso();
@@ -658,23 +661,29 @@ void Library::saveItem(int64_t lib, Json data)
         data["dateAdded"] = existing ? jstr(existing->data, "dateAdded", nowIso()) : nowIso();
     writeItem(lib, data, versionToChange(lib, "item", key), false, true);
     notify({lib, "item", existing ? "modify" : "add", {key}});
+    edit.done();
 }
 
 bool Library::updateItem(int64_t lib, const std::string& key, const std::function<void(Json&)>& edit)
 {
+    Edit whole(*this);
     auto data = item(lib, key);
     if (!data)
         return false;
     Json before = *data;
     edit(*data);
-    if (*data == before)
+    if (*data == before) {
+        whole.done();
         return false;
+    }
     saveItem(lib, std::move(*data));
+    whole.done();
     return true;
 }
 
 void Library::saveNote(int64_t lib, const Json& shown, const std::string& html)
 {
+    Edit edit(*this);
     auto key = jstr(shown, "key");
     auto now = item(lib, key);
     Json mine = now ? *now : shown;
@@ -683,6 +692,7 @@ void Library::saveNote(int64_t lib, const Json& shown, const std::string& html)
         mine.erase("version");
         mine["dateModified"] = nowIso();
         createItem(lib, std::move(mine));
+        edit.done();
         return;
     }
     auto stored = jstr(*now, "note");
@@ -691,6 +701,7 @@ void Library::saveNote(int64_t lib, const Json& shown, const std::string& html)
     if (stored != jstr(shown, "note"))
         recordConflict(lib, "item", key, mine, *now, "local");
     saveItem(lib, std::move(mine));
+    edit.done();
 }
 
 int Library::moveToParent(int64_t lib, const std::vector<std::string>& keys, const std::string& parentKey,
@@ -1441,14 +1452,18 @@ std::string Library::fileMd5(int64_t lib, const std::string& key, const fs::path
 
 void Library::setFileChecksum(int64_t lib, const std::string& key, const std::string& md5, int64_t mtime)
 {
+    if (auto o = item(lib, key); !o || md5.empty() || jstr(*o, "md5") == md5)
+        return;  // (as nearly always: nothing to write, so nobody made to wait)
+    Edit edit(*this);
     auto o = getObject(lib, "item", key);
-    if (!o || md5.empty() || jstr(o->data, "md5") == md5)
+    if (!o || jstr(o->data, "md5") == md5)
         return;
     o->data["md5"] = md5;
     if (mtime > 0)
         o->data["mtime"] = mtime;
     writeItem(lib, o->data, o->version, o->synced, !o->synced);
     notify({lib, "item", "modify", {key}});
+    edit.done();
 }
 
 bool Library::refreshAttachmentFile(int64_t lib, const std::string& key)
@@ -1463,10 +1478,10 @@ bool Library::refreshAttachmentFile(int64_t lib, const std::string& key)
     auto md5 = fileMd5(lib, key, path);
     if (md5 == jstr(*att, "md5"))
         return false;
-    (*att)["md5"] = md5;
-    (*att)["mtime"] = fileMtimeMs(path);
-    saveItem(lib, *att);
-    return true;
+    return updateItem(lib, key, [&](Json& now) {
+        now["md5"] = md5;
+        now["mtime"] = fileMtimeMs(path);
+    });
 }
 
 namespace {
@@ -2079,12 +2094,21 @@ bool Library::hasObject(int64_t lib, const std::string& type, const std::string&
     return db_.scalarInt("SELECT 1 FROM " + tableFor(type) + " WHERE library_id=? AND key=?", lib, key).has_value();
 }
 
+bool Library::fileElsewhere(int64_t lib, const Json& data)
+{
+    return jstr(data, "itemType") == "attachment" && schema::isStoredLinkMode(jstr(data, "linkMode")) &&
+           !attachmentFileExists(lib, data);
+}
+
 bool Library::unsyncedBelow(int64_t lib, const std::string& key)
 {
     std::vector<std::string> keys;
     collectDescendants(lib, key, keys);
     return std::any_of(keys.begin(), keys.end(), [&](const std::string& k) {
-        return db_.scalarInt("SELECT synced FROM items WHERE library_id=? AND key=?", lib, k) == 0;
+        if (db_.scalarInt("SELECT synced FROM items WHERE library_id=? AND key=?", lib, k) != 0)
+            return false;
+        auto data = item(lib, k);
+        return !data || !fileElsewhere(lib, *data);
     });
 }
 

@@ -201,12 +201,13 @@ void CollectionTree::newCollection(int64_t lib, const std::string& parentKey)
     selectScope({lib, ScopeKind::Collection, jstr(c, "key")});
 }
 
-void CollectionTree::renameItem(QTreeWidgetItem* item)
+// (These take what the row was for, not the row: a sync that ends, or brings something, while
+// the menu or a question is open makes all rows anew.)
+void CollectionTree::renameScope(const Scope& s, const QString& name_)
 {
-    auto s = scopeOf(item);
     auto& lib = AppContext::get().library();
     bool ok = false;
-    auto name = QInputDialog::getText(this, tr("Rename"), tr("Name:"), QLineEdit::Normal, item->text(0), &ok);
+    auto name = QInputDialog::getText(this, tr("Rename"), tr("Name:"), QLineEdit::Normal, name_, &ok);
     if (!ok || name.trimmed().isEmpty())
         return;
     if (s.kind == ScopeKind::Library) {
@@ -217,13 +218,12 @@ void CollectionTree::renameItem(QTreeWidgetItem* item)
     }
 }
 
-void CollectionTree::deleteCollection(QTreeWidgetItem* item, bool trashItems)
+void CollectionTree::deleteCollection(const Scope& s, const QString& name, bool trashItems)
 {
-    auto s = scopeOf(item);
     auto text = trashItems
                     ? tr("Delete the collection \"%1\", its subcollections and move all their items to the trash?")
                     : tr("Delete the collection \"%1\" and its subcollections? Items stay in the library.");
-    if (QMessageBox::question(this, tr("Delete Collection"), asPlainText(text.arg(item->text(0)))) != QMessageBox::Yes)
+    if (QMessageBox::question(this, tr("Delete Collection"), asPlainText(text.arg(name))) != QMessageBox::Yes)
         return;
     AppContext::get().library().deleteCollection(s.libraryId, s.collectionKey, trashItems);
 }
@@ -239,12 +239,13 @@ void CollectionTree::contextMenuEvent(QContextMenuEvent* e)
         return;
     }
     auto s = scopeOf(item);
+    auto name = item->text(0);
     bool editable = ctx->editable(s.libraryId);
     switch (s.kind) {
     case ScopeKind::Library: {
         menu.addAction(icon("new-collection"), tr("New Collection…"), this, [=] { newCollection(s.libraryId, {}); })
             ->setEnabled(editable);
-        menu.addAction(tr("Rename Library…"), this, [=] { renameItem(item); });
+        menu.addAction(tr("Rename Library…"), this, [=] { renameScope(s, name); });
         menu.addSeparator();
         menu.addAction(icon("export"), tr("Export Library…"), this, [=] { emit exportRequested(s); });
         menu.addAction(tr("Create Bibliography from Library…"), this, [=] { emit bibliographyRequested(s); });
@@ -257,13 +258,13 @@ void CollectionTree::contextMenuEvent(QContextMenuEvent* e)
         menu.addAction(icon("new-collection"), tr("New Subcollection…"), this,
                        [=] { newCollection(s.libraryId, s.collectionKey); })
             ->setEnabled(editable);
-        menu.addAction(tr("Rename Collection…"), this, [=] { renameItem(item); })->setEnabled(editable);
+        menu.addAction(tr("Rename Collection…"), this, [=] { renameScope(s, name); })->setEnabled(editable);
         menu.addSeparator();
         menu.addAction(icon("export"), tr("Export Collection…"), this, [=] { emit exportRequested(s); });
         menu.addAction(tr("Create Bibliography from Collection…"), this, [=] { emit bibliographyRequested(s); });
         menu.addSeparator();
-        menu.addAction(tr("Delete Collection…"), this, [=] { deleteCollection(item, false); })->setEnabled(editable);
-        menu.addAction(tr("Delete Collection and Items…"), this, [=] { deleteCollection(item, true); })
+        menu.addAction(tr("Delete Collection…"), this, [=] { deleteCollection(s, name, false); })->setEnabled(editable);
+        menu.addAction(tr("Delete Collection and Items…"), this, [=] { deleteCollection(s, name, true); })
             ->setEnabled(editable);
         break;
     case ScopeKind::Trash:
