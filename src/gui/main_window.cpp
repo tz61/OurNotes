@@ -261,6 +261,8 @@ MainWindow::MainWindow()
     auto state = QByteArray::fromBase64(QByteArray::fromStdString(cfg.get("/ui/libraryState", "").get<std::string>()));
     if (!state.isEmpty())
         library_->restoreState(state);
+    else
+        library_->firstLayout(width());
     indexer_->schedule(8000);
     // (a PDF replaced on another computer: its new text)
     connect(sync_, &SyncController::filesDownloaded, indexer_, [this] { indexer_->schedule(5000); });

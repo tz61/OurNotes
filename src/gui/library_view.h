@@ -39,6 +39,7 @@ public:
     CollectionTree* collectionTree() const { return tree_; }
     QByteArray saveState() const;  // layout: splitters and columns
     void restoreState(const QByteArray& state);
+    void firstLayout(int width);  // nothing to restore: the window is as wide as this
     // What is shown: collection, selected items, expanded rows and scroll position.
     Json viewState() const;
     void restoreViewState(const Json& state);

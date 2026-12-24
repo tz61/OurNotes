@@ -679,6 +679,21 @@ QByteArray LibraryView::saveState() const
     return out;
 }
 
+// The first start: the list gets most of the width, and the title most of the list's.
+void LibraryView::firstLayout(int width)
+{
+    const int em = fontMetrics().averageCharWidth();
+    const int left = std::clamp(width / 6, 26 * em, 40 * em), right = std::clamp(width / 4, 40 * em, 56 * em);
+    splitter_->setSizes({left, std::max(1, width - left - right - 2 * splitter_->handleWidth()), right});
+    // the authors and the year as wide as they are, in this font
+    auto* header = items_->header();
+    fitting_ = true;
+    header->resizeSection(ItemsModel::Creator, 20 * em);
+    header->resizeSection(ItemsModel::Year, items_->fontMetrics().horizontalAdvance(QStringLiteral("Year")) + 24);
+    fitting_ = false;
+    fitColumns();
+}
+
 void LibraryView::restoreState(const QByteArray& state)
 {
     QDataStream ds(state);

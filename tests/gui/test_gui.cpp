@@ -1414,6 +1414,33 @@ TEST_CASE("main window: open tabs and the library view come back after a restart
     CHECK(library->selectedKeys() == QStringList{paper});
 }
 
+TEST_CASE("the first start: the titles have most of the list, the list most of the window")
+{
+    app();
+    Env env;
+    env.library.createItem(env.lib, Json{{"itemType", "journalArticle"}, {"title", "A title of some length, as papers have"}});
+    for (int width : {1440, 1180}) {
+        INFO(width);
+        env.config.set("/ui/geometry", "");
+        env.config.set("/ui/libraryState", "");
+        env.config.set("/ui/sidePaneWidth", 0);
+        MainWindow window;
+        window.resize(width, 850);
+        window.show();
+        QApplication::processEvents();
+        auto* library = window.findChild<LibraryView*>();
+        QTreeView* list = nullptr;
+        for (auto* t : library->findChildren<QTreeView*>())
+            if (qobject_cast<ItemsModel*>(t->model()))
+                list = t;
+        REQUIRE(list);
+        CHECK(list->width() > width * 45 / 100);
+        CHECK(list->header()->sectionSize(ItemsModel::Title) > 160);
+        CHECK(list->header()->sectionSize(ItemsModel::Title) >= list->header()->sectionSize(ItemsModel::Creator));
+        CHECK(library->findChild<QLineEdit*>("librarySearch")->width() > 120);
+    }
+}
+
 TEST_CASE("reader: Ctrl+Z / Ctrl+Y undo and redo annotation changes, per tab")
 {
     app();
