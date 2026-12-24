@@ -344,8 +344,19 @@ TEST_CASE("library: items, search, collections, sorting, an item's page")
     CHECK(rig.app->collections().size() == 2);
     CHECK(rig.app->collections()[1].toMap()["depth"] == 1);
 
-    rig.app->setCollection(qs(collection));  // with what is in those inside it
+    rig.app->setCollection(qs(collection));  // its own: not what is in those inside it
+    CHECK(rig.app->items()->rowCount() == 0);
+    rig.app->setCollection(qs(inner));
     CHECK(rig.app->items()->rowCount() == 1);
+    rig.lib.addToCollection(rig.library, collection, {a});
+    rig.app->setCollection(qs(collection));
+    REQUIRE(QTest::qWaitFor([&] { return rig.app->items()->rowCount() == 1; }));
+    CHECK(rig.app->items()->index(0, 0).data(ItemsModel::KeyRole) == qs(a));
+    // searched, too
+    rig.app->setQuery("paper");
+    QTest::qWait(300);
+    CHECK(rig.app->items()->rowCount() == 0);
+    rig.app->setQuery("");
     rig.app->setCollection({});
     rig.find("search")->setProperty("text", "wombat");  // in a note of it
     REQUIRE(QTest::qWaitFor([&] { return rig.app->items()->rowCount() == 1; }));
@@ -4759,6 +4770,10 @@ TEST_CASE("a row moved to the left: Move and Delete at its end; all the way, it 
     std::vector<std::string> papers;
     for (int i = 0; i < 9; ++i)
         papers.push_back(rig.addPaper("Paper " + std::to_string(i)));
+    // (one after the other: added in the same second they are in any order, and the last is out of the window)
+    for (int i = 0; i < 9; ++i)
+        rig.lib.updateItem(rig.library, papers[i], [i](Json& d) { d["dateAdded"] = "2026-12-24T10:00:0" + std::to_string(i) + "Z"; });
+    REQUIRE(QTest::qWaitFor([&] { return rig.app->items()->index(0, 0).data(ItemsModel::KeyRole) == qs(papers[8]); }));
     RowTouch finger{rig};
     auto trashed = [&](const std::string& key) { auto i = rig.lib.item(rig.library, key); return i && (i->value("deleted", Json(false)) == Json(true) || i->value("deleted", Json(0)) == Json(1)); };
     auto &a = papers[7], &b = papers[8], &c = papers[6];

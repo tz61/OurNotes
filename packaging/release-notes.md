@@ -22,6 +22,7 @@
 - A search looks in titles, authors and years, in every field, or in everything with the text of
   the PDFs: choose it under the search field
 - On a turned phone, a PDF is beside the camera and no longer under it; so are menus
+- A collection shows the items in it, as on the computer, and not those of the collections inside it
 - The page of an item says when it was published and when it was added, each by its name
 - The rows of the library are alike whatever the length of a title: authors and dates stay in line
 - A dialog opened from a menu has the keyboard at once

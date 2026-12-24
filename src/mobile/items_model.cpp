@@ -212,8 +212,8 @@ void ItemsModel::load(int64_t libraryId, const std::string& collection, const QS
                 found.insert(of);
         }
     std::set<std::string> in;
-    if (!collection.empty())
-        in = lib.collectionItemKeys(libraryId, collection, true);
+    if (!collection.empty())  // (its own, not those of the collections in it: as on the desktop)
+        in = lib.collectionItemKeys(libraryId, collection);
 
     std::set<std::string> tagged;  // (a PDF or a note with the tags: what it is of)
     if (!tags.isEmpty()) {
