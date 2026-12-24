@@ -7,6 +7,7 @@ import OurNotesMobile
 ScrollPage {
     id: page
     objectName: "conflictsPage"
+    function again() { return ["ConflictsPage", {}] }
     title: qsTr("Sync Conflicts")
     property int read: 0
     Connections { target: App.tools; function onConflictsChanged() { ++page.read } }

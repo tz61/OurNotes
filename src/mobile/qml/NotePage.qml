@@ -10,6 +10,8 @@ AppPage {
     property string key: ""         // empty: a new one, with its first words
     property string parentKey: ""   // of a new one: what it is about
     property string collection: ""  // or where it is put
+    property real at: 0  // how far down it is opened
+    function again() { return note.key === "" ? null : ["NotePage", { key: note.key, at: flick.gone }] }
     ground: Theme.paper
     title: { App.revision; return note.key === "" ? qsTr("New Note") : App.noteTitle(note.key) }
 
@@ -27,7 +29,11 @@ AppPage {
         onFailed: message => window.say(message)
         onGone: window.gone(page)
     }
-    Component.onCompleted: note.key = page.key
+    Component.onCompleted: {
+        note.key = page.key
+        if (at > 0)
+            Qt.callLater(() => flick.contentY = Math.max(0, Math.min(at, flick.contentHeight - flick.height + flick.topMargin)) - flick.topMargin)
+    }
     T.StackView.onActivated: if (page.key === "" && note.key === "" && !note.active) edit(0)
     function edit(at) {
         note.active = true

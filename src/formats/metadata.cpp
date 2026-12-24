@@ -95,12 +95,9 @@ Response httpGet(const std::string& url, const std::string& accept, const Sink& 
             throw MetadataError("HTTPS is unavailable: this build of OurNotes was compiled without OpenSSL, so "
                                 "online lookups are disabled.");
 #endif
-        httplib::Client cli(u.origin);
+        auto cli = connectTo(u.origin, kTimeoutSeconds);
         if (!cli.is_valid())
             throw MetadataError("Invalid URL: " + current);
-        cli.set_connection_timeout(kTimeoutSeconds);
-        cli.set_read_timeout(kTimeoutSeconds);
-        cli.set_write_timeout(kTimeoutSeconds);
         cli.set_follow_location(false);
         httplib::Headers headers = {{"User-Agent", userAgent()}, {"Accept", accept}};
 
@@ -877,6 +874,17 @@ void addUnique(std::vector<Identifier>& out, Identifier id)
     out.push_back(std::move(id));
 }
 
+// Where the ID begins in an address of a paper on arXiv (or a site that shows arXiv's papers
+// under the same addresses): of its abstract, its PDF, its web page ("/html/"); npos: it is none.
+size_t arxivIdInUrl(const std::string& lower)
+{
+    for (std::string host : {"arxiv.org/", "ar5iv.org/", "alphaxiv.org/"})
+        for (std::string part : {"abs/", "pdf/", "html/", "format/"})
+            if (auto p = lower.find(host + part); p != std::string::npos)
+                return p + host.size() + part.size();
+    return std::string::npos;
+}
+
 std::optional<Identifier> classifyToken(std::string t)
 {
     auto first = t.find_first_not_of("<([{\"'");
@@ -903,11 +911,8 @@ std::optional<Identifier> classifyToken(std::string t)
             return Identifier{"doi", doi};
     }
     std::string ax = t;
-    auto p = lower.find("arxiv.org/abs/");
-    if (p == std::string::npos)
-        p = lower.find("arxiv.org/pdf/");
-    if (p != std::string::npos) {
-        ax = t.substr(p + 14);
+    if (auto p = arxivIdInUrl(lower); p != std::string::npos) {
+        ax = t.substr(p);
         ax = ax.substr(0, ax.find_first_of("?#"));
         while (!ax.empty() && ax.back() == '/')
             ax.pop_back();

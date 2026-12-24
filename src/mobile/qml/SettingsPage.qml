@@ -5,6 +5,7 @@ import OurNotesMobile
 AppPage {
     id: page
     objectName: "settingsPage"
+    function again() { return ["SettingsPage", {}] }
 
     property bool adding: false  // another server, beside those there are
     function used() { return App.accounts.find(a => a.active) ?? ({ id: "", server: "", username: "" }) }

@@ -7,6 +7,7 @@ AppPage {
     id: page
     objectName: "editPage"
     required property string key
+    function again() { return ["EditPage", { key: key }] }
     property var fields: []
     property bool all: false  // also those that are rarely filled
     readonly property bool more: fields.some(f => !f.main)

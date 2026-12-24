@@ -25,6 +25,7 @@ ApplicationWindow {
         const where = App.arrival()
         if (where !== "")
             say(qsTr("The library of %1").arg(where))
+        comeBack()
     }
 
     // (each page keeps clear of the system's bars itself, so that its colours go under them)
@@ -126,6 +127,35 @@ ApplicationWindow {
         const i = page.StackView.index
         if (i > 0)
             stack.pop(stack.get(i - 1))
+    }
+    // The system may end the app while it is away: what is open then is open again when it is
+    // next started. (iOS shows the last picture of the app meanwhile: one is not to be thrown out
+    // of the page one sees.)
+    function pagesOpen() {
+        const pages = []
+        for (let i = 1; i < stack.depth; ++i) {
+            const again = stack.get(i, StackView.ForceLoad).again()
+            if (!again)
+                break  // (and what was opened from it)
+            pages.push(again)
+        }
+        return pages
+    }
+    function comeBack() {
+        const kept = App.placeKept()
+        const pages = []
+        for (const [page, what] of kept === "" ? [] : JSON.parse(kept)) {
+            const it = what.key !== undefined ? App.item(what.key) : undefined
+            if (it && (it.key === undefined || it.trashed))
+                break  // (gone meanwhile)
+            pages.push(page + ".qml", what)
+        }
+        if (pages.length > 0)
+            stack.push(pages, StackView.Immediate)
+    }
+    Connections {
+        target: App
+        function onLeft() { App.keepPlace(JSON.stringify(window.pagesOpen())) }
     }
     // How long ago something was, as one says it
     property date now: new Date()

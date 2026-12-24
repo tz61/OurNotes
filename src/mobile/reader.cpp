@@ -136,6 +136,13 @@ Reader::Reader(QObject* parent) : QObject(parent), model_(this)
         connect(app, &QGuiApplication::applicationStateChanged, this, [this](Qt::ApplicationState state) {
             if (state != Qt::ApplicationActive && placeTimer_.isActive())
                 sharePlace();  // (the system may end it while it is away)
+            // (the sooner the more it holds)
+            if (state == Qt::ApplicationSuspended && doc_) {
+                doc_->releaseMemory();
+                for (auto* r : {renderer_.get(), smallRenderer_.get()})
+                    if (r)
+                        r->releaseMemory();
+            }
         });
     dark_ = gui::darkPdfPages();
     // a sync brought changes, or another part of the app made them

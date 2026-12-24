@@ -11,6 +11,10 @@ AppPage {
     property string mark: ""  // the annotation to open it at
     property string words: ""  // or words found in it, and the page they are on
     property int wordsPage: 0
+    property var back: null  // or as it was when the app was left
+    function again() {
+        return ["ReaderPage", placed ? { key: key, back: { x: docX(0), y: topY, fits: fits, zoom: zoom / fitZoom, bars: bars } } : { key: key, back: back }]
+    }
     // from the side only: the rest of the page is for the document
     reach: 32
 
@@ -92,6 +96,16 @@ AppPage {
             mark = ""
             const found = words
             words = ""
+            const was = back
+            back = null
+            if (was) {
+                bars = was.bars
+                fits = was.fits
+                zoom = fits ? fitZoom : fitZoom * was.zoom
+                scrollTo(fits ? fitX : was.x * zoom + leftEdge, 6 + was.y * zoom)
+                look()
+                return
+            }
             const y = found !== "" ? pdf.pagePlace(wordsPage).y : last.y
             scrollTo(fitX, at ? 6 + at.y * zoom - flick.height * 0.25 : y > 0 ? 6 + y * zoom : 0)
             if (at)
@@ -119,8 +133,8 @@ AppPage {
     }
 
     // --- the bars ----------------------------------------------------------------------------
-    // Away while one reads on, back when one scrolls up; a tap on the page does both. They stay
-    // while there is something to do with them.
+    // Away while one reads: a scroll, up or down, takes them away and never brings them back. A
+    // tap on the page does both. They stay while there is something to do with them.
     property bool bars: true
     readonly property bool needed: !pdf.ready || pdf.tool !== Reader.Select || pdf.hasSelection || pdf.selectedKey !== "" || finding
     property bool finding: false
@@ -128,17 +142,25 @@ AppPage {
     // so that the title keeps some room
     readonly property bool scarce: width < 390 && pdf.editable && pdf.canUndo
     property real travel: 0
-    onNeededChanged: if (needed) bars = true
+    onNeededChanged: {
+        travel = 0
+        if (needed)
+            bars = true
+    }
     function travelled(dy) {
         if (dy === 0)
             return
-        travel = travel * dy < 0 ? dy : travel + dy
-        if (flick.contentY < 60)
-            bars = true
-        else if (travel > 80 && !needed)
+        travel += Math.abs(dy)
+        if (travel > 80 && !needed)
             bars = false
-        else if (travel < -60)
-            bars = true
+    }
+    // The first of two taps is a tap as well: what it does waits for the second a little. (One
+    // that comes later than that still finds the bars as they were before.)
+    Timer {
+        id: toggling
+        property bool were: true
+        interval: 180
+        onTriggered: if (!view.needed) view.bars = !were
     }
 
     // Goes on after the finger has let go, slowing down as iOS's own views do. (Flickable's own
@@ -392,7 +414,9 @@ AppPage {
             onDrawn: (x, y) => pdf.move(view.docX(x), view.docY(y))
             onDrawEnded: pdf.end()
             onDrawCancelled: pdf.cancel()
+            property bool toggles: false  // the bars, by the last tap
             onTapped: (x, y) => {
+                toggles = false
                 if (inkwell.shown) {
                     inkwell.shown = false
                     return
@@ -400,12 +424,19 @@ AppPage {
                 if (!pdf.tap(view.docX(x), view.docY(y), 10 / view.zoom)) {
                     if (translation.shown)
                         translation.close()
-                    else if (!view.needed)
-                        view.bars = !view.bars
+                    else if (!view.needed) {
+                        toggling.were = view.bars
+                        toggling.restart()
+                        toggles = true
+                    }
                 }
                 view.travel = 0
             }
             onDoubleTapped: (x, y) => {
+                if (toggles) {
+                    toggling.stop()
+                    view.bars = toggling.were
+                }
                 if (pdf.tool === Reader.Select)
                     view.zoomInto(x, y)
             }
@@ -724,7 +755,7 @@ AppPage {
                 MenuRow { menu: menu; objectName: "listsRow"; visible: pdf.ready && !listsButton.visible; icon_: "contents"; text: qsTr("Contents and Annotations"); onClicked: lists.open() }
                 MenuRow { menu: menu; icon_: "moon"; text: qsTr("Dark Pages"); chosen: pdf.dark; onClicked: pdf.dark = !pdf.dark }
                 Brightness { objectName: "brightness"; width: parent.width; dark: pdf.dark }
-                MenuRow { menu: menu; icon_: "goto"; text: qsTr("Go to Page…"); onClicked: { pageNumber.text = ""; pageAsk.open(); pageNumber.forceActiveFocus() } }
+                MenuRow { menu: menu; objectName: "goToRow"; icon_: "goto"; text: qsTr("Go to Page…"); onClicked: { pageNumber.text = ""; pageAsk.open(); pageNumber.forceActiveFocus() } }
                 MenuRow { menu: menu; objectName: "fitText"; visible: pdf.ready; icon_: "fit"; text: qsTr("Fit to Text"); chosen: App.fitsText; onClicked: view.fitText(!App.fitsText) }
                 MenuRow { menu: menu; visible: !view.fits; icon_: "contents"; text: qsTr("Fit the Width"); onClicked: view.zoomTo(view.width / 2, view.height / 2, view.fitZoom) }
                 MenuRow { menu: menu; objectName: "sharePdf"; visible: pdf.ready; icon_: "share"; text: qsTr("Share…"); onClicked: pdf.share() }
@@ -1011,6 +1042,7 @@ AppPage {
         yes: qsTr("Go")
         readonly property int wanted: pdf.pageOf(pageNumber.text.trim())
         ready: wanted >= 0
+        writes: pageNumber
         onAccepted: view.goToPage(wanted)
         Field {
             id: pageNumber

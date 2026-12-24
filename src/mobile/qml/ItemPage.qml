@@ -7,6 +7,7 @@ AppPage {
     id: page
     objectName: "itemPage"
     required property string key
+    function again() { return ["ItemPage", { key: key }] }
     property var item: ({ files: [], notes: [], tags: [], collections: [], fields: [] })
     readonly property bool hasPdf: (item.pdf ?? "") !== ""
     readonly property string address: item.doi ? "https://doi.org/" + item.doi : /^https?:/.test(item.url ?? "") ? item.url : ""

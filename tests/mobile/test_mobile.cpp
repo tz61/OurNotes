@@ -2599,6 +2599,9 @@ TEST_CASE("reader: a key after a button; Find in the menu; back closes the colou
     QTest::qWait(400);
     CHECK(rig.annotations(pdf).size() == 2);  // (a page on, no second undo)
     CHECK(y() > before + 400);
+    CHECK_FALSE(rig.view()->property("bars").toBool());  // (read on: they are away until a tap)
+    rig.view()->setProperty("bars", true);
+    QTest::qWait(300);
     // no room for the button: it is in the menu
     CHECK_FALSE(rig.find("findButton")->isVisible());
     rig.touch("readerMenu");
@@ -2906,6 +2909,180 @@ TEST_CASE("a finger from the left side takes a page back, and is followed by it"
     CHECK(rig.window->isVisible());
 }
 
+TEST_CASE("a dialog opened from a menu can be written in at once")
+{
+    Rig rig;
+    std::string pdf;
+    rig.addPaper("Paper", 12, &pdf);
+    auto writes = [&](const char* field) {  // also once the menu has gone, and given back the focus it had
+        REQUIRE(QTest::qWaitFor([&] { return rig.find(field) && rig.find(field)->isVisible(); }));
+        QTest::qWait(700);
+        INFO(field);
+        auto* has = rig.window->activeFocusItem();
+        std::string who = has ? has->metaObject()->className() : "nothing";
+        INFO(who);
+        CHECK(rig.find(field)->hasActiveFocus());
+        for (char c : std::string("17"))
+            QTest::keyClick(rig.window, c);
+        CHECK(rig.find(field)->property("text").toString().contains("17"));
+        rig.call("back");
+        QTest::qWait(300);
+    };
+    rig.touch("addButton");
+    rig.waitOpened();
+    rig.touch("addById");
+    writes("dialogText");
+    rig.openPdf(pdf);
+    rig.touch("readerMenu");
+    rig.waitOpened();
+    rig.touch("goToRow");
+    writes("pageNumber");
+}
+
+TEST_CASE("the system ended the app while it was away: the page it was left at is there again")
+{
+    Rig rig(false);
+    std::string pdf, gone;
+    auto paper = rig.addPaper("The paper", 12, &pdf);
+    auto other = rig.addPaper("Another", 3, &gone);
+    auto note = jstr(rig.lib.createItem(rig.library, Json{{"itemType", "note"}, {"note", [] {
+        std::string text;
+        for (int i = 0; i < 90; ++i)
+            text += "<p>Line " + std::to_string(i) + "</p>";
+        return text;
+    }()}}), "key");
+    auto shelf = jstr(rig.lib.createCollection(rig.library, "Shelf"), "key");
+    rig.lib.addToCollection(rig.library, shelf, {paper, other});
+    auto leave = [&] {
+        emit qApp->applicationStateChanged(Qt::ApplicationInactive);
+        emit qApp->applicationStateChanged(Qt::ApplicationSuspended);
+        QTest::qWait(30);
+    };
+    auto start = [&] {
+        rig.session.reset();
+        rig.beginSession();
+    };
+    auto page = [&] { return rig.window->findChild<QObject*>("stack")->property("currentItem").value<QQuickItem*>(); };
+    auto depth = [&] { return rig.window->findChild<QObject*>("stack")->property("depth").toInt(); };
+    auto view = [&] { return QPointF(rig.find("readerPage")->property("topY").toReal(), rig.find("readerPage")->property("zoom").toReal()); };
+    auto ready = [&] {
+        rig.reader = rig.find("readerPage")->findChild<Reader*>("reader");
+        return rig.reader && rig.reader->ready() && rig.find("readerPage")->property("placed").toBool();
+    };
+    rig.beginSession();
+    CHECK(depth() == 1);
+
+    // a PDF, over its item, in a collection; in the middle of a page, larger
+    rig.app->setCollection(qs(shelf));
+    rig.call("openDetails", paper);
+    rig.call("openPdf", pdf);
+    REQUIRE(QTest::qWaitFor([&] { return rig.find("readerPage") && ready(); }));
+    QTest::qWait(400);
+    QMetaObject::invokeMethod(rig.view(), "goToPage", Q_ARG(QVariant, 6));
+    QMetaObject::invokeMethod(rig.view(), "zoomAt", Q_ARG(QVariant, 120), Q_ARG(QVariant, 300),
+                              Q_ARG(QVariant, view().y() * 1.7));
+    QTest::qWait(300);
+    rig.view()->setProperty("bars", false);
+    auto before = view();
+    auto beside = rig.view()->property("leftEdge").toReal() - rig.find("readerPage")->findChild<QQuickItem*>("flick")->property("contentX").toReal();
+    CHECK(rig.view()->property("page").toInt() == 6);
+    rig.shot("left-pdf");
+    leave();
+    start();
+    CHECK(depth() == 3);  // (at once: nothing else is seen first)
+    CHECK(page()->objectName() == "readerPage");
+    CHECK(page()->x() == 0);
+    REQUIRE(QTest::qWaitFor(ready));
+    QTest::qWait(300);
+    CHECK(view().x() == doctest::Approx(before.x()).epsilon(0.002));
+    CHECK(view().y() == doctest::Approx(before.y()).epsilon(0.002));
+    CHECK(rig.view()->property("leftEdge").toReal() - rig.find("readerPage")->findChild<QQuickItem*>("flick")->property("contentX").toReal()
+          == doctest::Approx(beside).epsilon(0.02));
+    CHECK_FALSE(rig.view()->property("bars").toBool());
+    rig.shot("back-pdf");
+    // and what it was opened from
+    rig.call("back");
+    REQUIRE(QTest::qWaitFor([&] { return depth() == 2 && page()->objectName() == "itemPage"; }));
+    QTest::qWait(450);
+    rig.call("back");
+    REQUIRE(QTest::qWaitFor([&] { return depth() == 1; }));
+    CHECK(rig.app->collection() == qs(shelf));
+
+    // once: a start after one that it was the end of is without it
+    leave();
+    rig.call("openPdf", pdf);
+    REQUIRE(QTest::qWaitFor([&] { return rig.find("readerPage") && ready(); }));
+    leave();
+    start();
+    CHECK(depth() == 2);
+    REQUIRE(QTest::qWaitFor(ready));
+    start();
+    CHECK(depth() == 1);
+
+    // a note, where it was read
+    rig.call("openNote", note);
+    REQUIRE(QTest::qWaitFor([&] { return rig.find("notePage") && rig.find("noteText")->height() > 2000; }));
+    QTest::qWait(400);
+    auto* text = rig.find("noteText")->parentItem()->parentItem();
+    text->setProperty("contentY", 900);
+    QTest::qWait(50);
+    leave();
+    start();
+    REQUIRE(page()->objectName() == "notePage");
+    QTest::qWait(100);
+    CHECK(rig.find("noteText")->parentItem()->parentItem()->property("contentY").toReal() == doctest::Approx(900).epsilon(0.01));
+    rig.shot("back-note");
+
+    // one just begun, with its words
+    rig.call("back");
+    REQUIRE(QTest::qWaitFor([&] { return depth() == 1; }));
+    QMetaObject::invokeMethod(rig.window, "newNote", Q_ARG(QVariant, QString()));
+    REQUIRE(QTest::qWaitFor([&] { return rig.find("notePage") && rig.find("noteEdit"); }));
+    QTest::qWait(450);
+    for (char c : std::string("Just begun"))
+        QTest::keyClick(rig.window, c);
+    leave();
+    start();
+    REQUIRE(page()->objectName() == "notePage");
+    CHECK(rig.find("noteText")->property("text").toString().contains("Just begun"));
+
+    // the other pages
+    for (std::string what : {"openSettings", "openTools"}) {
+        rig.call(what.c_str());
+        leave();
+        start();
+        CHECK(page()->objectName() == (what == "openTools" ? "toolsPage" : "settingsPage"));
+    }
+    for (QString tool : {"HistoryPage", "ConflictsPage", "StoragePage", "ReadingPage", "DuplicatesPage"}) {
+        QMetaObject::invokeMethod(rig.window, "openTool", Q_ARG(QVariant, tool), Q_ARG(QVariant, QVariant()));
+        leave();
+        start();
+        CHECK(page()->objectName().compare(tool, Qt::CaseInsensitive) == 0);
+        CHECK(depth() == 5);  // (over the note, the settings and the tools)
+        rig.call("back");
+        QTest::qWait(450);
+    }
+
+    // what is gone meanwhile is not opened; what cannot be read is passed over
+    start();
+    rig.call("openDetails", other);
+    rig.call("openPdf", gone);
+    QTest::qWait(500);
+    leave();
+    rig.session.reset();
+    rig.lib.eraseItems(rig.library, {other});
+    rig.beginSession();
+    CHECK(depth() == 1);
+    rig.session.reset();
+    for (auto bad : {Json("words"), Json{{"dir", "library"}, {"library", rig.library}, {"pages", "x"}},
+                     Json{{"dir", "library-of-another"}, {"library", rig.library}, {"pages", Json::array({Json::array({"SettingsPage", Json::object()})})}}}) {
+        rig.config.set("/mobile/place", bad);
+        rig.beginSession();
+        CHECK(depth() == 1);
+        rig.session.reset();
+    }
+}
+
 TEST_CASE("what was read last, at its place; light and dark by choice")
 {
     Rig rig;
@@ -2974,7 +3151,7 @@ TEST_CASE("what was read last, at its place; light and dark by choice")
     rig.app->setAppearance(0);
 }
 
-TEST_CASE("reader: the bars leave while one reads on, and come back; to a page by its number")
+TEST_CASE("reader: the bars leave while one reads, and only a tap brings them back; to a page by its number")
 {
     Rig rig;
     std::string pdf;
@@ -2987,13 +3164,57 @@ TEST_CASE("reader: the bars leave while one reads on, and come back; to a page b
     QTest::qWait(350);
     CHECK_FALSE(rig.find("tools")->isVisible());
     rig.shot("bare");
+    // back up, also to the very top
+    QSignalSpy shown(rig.view(), SIGNAL(barsChanged()));
     rig.drag({200, 300}, {200, 450}, 10, 150);
-    CHECK(bars());
+    rig.drag({200, 200}, {200, 800}, 10, 150);
+    rig.drag({200, 200}, {200, 800}, 10, 150);
+    CHECK(rig.find("flick")->property("contentY").toReal() == 0);
+    QTest::qWait(300);
+    CHECK_FALSE(bars());
+    CHECK(shown.isEmpty());
     // a tap on the page
-    QTest::qWait(400);
+    rig.touch(QPoint(300, 500));
+    REQUIRE(QTest::qWaitFor([&] { return bars(); }));
+    QTest::qWait(400);  // (not a double tap)
     rig.touch(QPoint(300, 500));
     REQUIRE(QTest::qWaitFor([&] { return !bars(); }));
-    QTest::qWait(400);  // (not a double tap)
+    // two taps: the words larger, and the page again; the bars stay as they are, not even for a moment
+    auto zoom = [&] { return rig.view()->property("zoom").toReal(); };
+    for (bool on : {false, true}) {
+        QTest::qWait(400);
+        if (bars() != on)
+            rig.touch(QPoint(300, 500));
+        REQUIRE(QTest::qWaitFor([&] { return bars() == on; }));
+        for (int i = 0; i < 2; ++i) {
+            QTest::qWait(400);
+            shown.clear();
+            auto before = zoom();
+            rig.touch(QPoint(300, 500));
+            QTest::qWait(60);
+            rig.touch(QPoint(300, 500));
+            QTest::qWait(500);
+            CHECK(std::abs(zoom() - before) > before * 0.1);
+            CHECK(bars() == on);
+            CHECK(shown.isEmpty());
+        }
+        // slow ones: the first has done what it does; undone
+        QTest::qWait(400);
+        auto before = zoom();
+        rig.touch(QPoint(300, 500));
+        QTest::qWait(230);
+        rig.touch(QPoint(300, 500));
+        QTest::qWait(500);
+        if (std::abs(zoom() - before) > before * 0.1)  // (else the machine was slow, and they were two)
+            CHECK(bars() == on);
+    }
+    // a scroll up takes them away as well
+    REQUIRE(bars());
+    QMetaObject::invokeMethod(rig.view(), "goToPage", Q_ARG(QVariant, 5));
+    QTest::qWait(300);
+    rig.drag({200, 300}, {200, 600}, 10, 150);
+    CHECK_FALSE(bars());
+    QTest::qWait(400);
     rig.touch(QPoint(300, 500));
     REQUIRE(QTest::qWaitFor([&] { return bars(); }));
     // with a tool they stay

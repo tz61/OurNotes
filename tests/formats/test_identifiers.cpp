@@ -44,6 +44,12 @@ TEST_CASE("parseIdentifiers")
     check("arXiv: 1706.03762", ids({{"arxiv", "1706.03762"}}));
     check("https://arxiv.org/abs/2301.08243v3", ids({{"arxiv", "2301.08243"}}));
     check("https://arxiv.org/pdf/2301.08243v1.pdf", ids({{"arxiv", "2301.08243"}}));
+    check("https://arxiv.org/html/2301.08243v1", ids({{"arxiv", "2301.08243"}}));
+    check("https://arxiv.org/html/2301.08243v1#S3.SS1", ids({{"arxiv", "2301.08243"}}));
+    check("https://arxiv.org/html/hep-th/9901001/", ids({{"arxiv", "hep-th/9901001"}}));
+    check("https://ar5iv.labs.arxiv.org/html/2301.08243", ids({{"arxiv", "2301.08243"}}));
+    check("https://www.alphaxiv.org/abs/2301.08243", ids({{"arxiv", "2301.08243"}}));
+    check("https://arxiv.org/list/cs.LG/recent", {});
     check("hep-th/9901001", ids({{"arxiv", "hep-th/9901001"}}));
     check("arXiv:math.GT/0309136v1", ids({{"arxiv", "math.GT/0309136"}}));
     check("978-0-262-03561-3", ids({{"isbn", "9780262035613"}}));

@@ -1,5 +1,6 @@
 #include "formats/http.h"
 
+#include "core/net.h"
 #include "formats/metadata.h"
 #include "ournotes/version.h"
 
@@ -8,6 +9,22 @@ namespace on::formats {
 std::string userAgent()
 {
     return std::string("OurNotes/") + OURNOTES_VERSION + " (mailto:ournotes@users.noreply.github.com)";
+}
+
+httplib::Client connectTo(const std::string& origin, int timeoutSeconds)
+{
+    outliveBrokenConnections();
+    httplib::Client cli(origin);
+    if (!cli.is_valid())
+        return cli;
+    cli.set_connection_timeout(timeoutSeconds);
+    cli.set_read_timeout(timeoutSeconds);
+    cli.set_write_timeout(timeoutSeconds);
+#ifdef CPPHTTPLIB_SSL_ENABLED
+    if (auto file = certificateAuthorities(); !file.empty())
+        cli.set_ca_cert_path(file);
+#endif
+    return cli;
 }
 
 [[noreturn]] void throwNetworkError(httplib::Error err, const std::string& host)

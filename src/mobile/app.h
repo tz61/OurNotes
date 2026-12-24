@@ -155,6 +155,12 @@ public:
     Q_INVOKABLE void signOut(const QString& id = {});
     // How another library is shown: all is made anew (Session)
     static void setReopen(std::function<void()> reopen);
+    // The system may end the app while it is away. What is shown (the collection, and the pages
+    // over the library as Main's pagesOpen() gives them) is kept as the app is left; at the next
+    // start the collection is there again, and the pages are given back, once: should one of them
+    // be what ended the app, the start after that is without them.
+    Q_INVOKABLE void keepPlace(const QString& pages);
+    Q_INVOKABLE QString placeKept();  // JSON; empty: none, or it was in another server's library
     // Said once, where one has come to: the server's address; empty: nowhere new
     Q_INVOKABLE QString arrival();
     Tools* tools() { return &tools_; }
@@ -189,6 +195,7 @@ public:
     gui::SyncController& controller() { return sync_; }
 
 signals:
+    void left();  // the app, for another or for the home screen: what was open has been saved
     void indexChanged();
     void openCollectionsChanged();
     void brightnessChanged();
@@ -211,6 +218,7 @@ private:
     void chooseLibrary();
     void loadItems();
     void goOver();
+    void comeBack();
     bool anythingUnsent() const;
 
     gui::SyncController sync_;
@@ -223,6 +231,7 @@ private:
     bool inTrash_ = false;
     QStringList tagged_;
     int sort_ = 0, revision_ = 0;
+    QString placeKept_;
     bool signingIn_ = false, syncFailed_ = false;
     bool unsent_ = false;  // changed here since the last sync
     QString syncStatus_;

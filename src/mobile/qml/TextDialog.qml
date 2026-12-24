@@ -6,6 +6,7 @@ import OurNotesMobile
 AskDialog {
     id: dialog
     property alias text: area.text
+    writes: area
     property string hint
     property var done: null
     yes: qsTr("Done")

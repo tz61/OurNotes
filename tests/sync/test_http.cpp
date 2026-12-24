@@ -9,6 +9,16 @@
 
 #include <httplib.h>
 
+#ifndef _WIN32
+#include <arpa/inet.h>
+#include <csignal>
+#include <netinet/in.h>
+#include <poll.h>
+#include <sys/socket.h>
+#include <unistd.h>
+#endif
+
+#include "formats/metadata.h"
 #include "ournotes/version.h"
 #include "sync/change_watcher.h"
 #include "sync/http_transport.h"
@@ -356,6 +366,99 @@ TEST_CASE("http: TLS")
     auto dest = srv.dir / "tls-copy.bin";
     CHECK(alice.download("LIB1", "ATTACH01", dest).md5 == up.md5);
     CHECK(readFile(dest) == content);
+}
+
+#ifndef _WIN32
+// Passes on what goes between one client and a server of this computer, until it cuts the
+// connection as a system does that takes it away: not closed, gone.
+struct Between {
+    int listener = -1, port = 0;
+    std::atomic<bool> cut{false};
+    std::thread thread;
+
+    explicit Between(int to)
+    {
+        listener = socket(AF_INET, SOCK_STREAM, 0);
+        sockaddr_in at{};
+        at.sin_family = AF_INET;
+        at.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
+        socklen_t n = sizeof at;
+        REQUIRE(bind(listener, (sockaddr*)&at, sizeof at) == 0);
+        REQUIRE(listen(listener, 1) == 0);
+        REQUIRE(getsockname(listener, (sockaddr*)&at, &n) == 0);
+        port = ntohs(at.sin_port);
+        at.sin_port = htons((uint16_t)to);
+        thread = std::thread([this, at] {
+            int ends[2] = {accept(listener, nullptr, nullptr), socket(AF_INET, SOCK_STREAM, 0)};
+            bool open = connect(ends[1], (const sockaddr*)&at, sizeof at) == 0;
+            while (open && !cut) {
+                pollfd both[2] = {{ends[0], POLLIN, 0}, {ends[1], POLLIN, 0}};
+                poll(both, 2, 20);
+                for (int i = 0; i < 2; ++i) {
+                    char data[4096];
+                    if (!both[i].revents)
+                        continue;
+                    auto got = recv(ends[i], data, sizeof data, 0);
+                    open = open && got > 0 && send(ends[1 - i], data, (size_t)got, 0) == got;
+                }
+            }
+            linger now{1, 0};
+            setsockopt(ends[0], SOL_SOCKET, SO_LINGER, &now, sizeof now);
+            close(ends[0]);
+            close(ends[1]);
+        });
+    }
+    ~Between()
+    {
+        cut = true;
+        thread.join();
+        close(listener);
+    }
+};
+
+TEST_CASE("http: a connection taken away while a request waits is an error, not the end of the program")
+{
+    TestServer srv({}, true);
+    srv.store.createUser("alice", "pw");
+    auto token = HttpTransport::login(srv.url, "alice", "pw", "phone", false);
+    Between between(std::stoi(srv.url.substr(srv.url.rfind(':') + 1)));
+    // (as in a program that has no server of its own: that has the signal ignored already)
+    std::signal(SIGPIPE, SIG_DFL);
+    HttpTransport phone("https://127.0.0.1:" + std::to_string(between.port), token, false);
+    auto now = phone.awaitLibraries({}, 0);
+    REQUIRE(now);
+    std::thread away([&] {
+        std::this_thread::sleep_for(std::chrono::milliseconds(300));
+        between.cut = true;
+    });
+    // (TLS says goodbye on the connection that is gone: SIGPIPE, unless that is seen to)
+    CHECK(statusOf([&] { phone.awaitLibraries(now->state, 30); }) == 0);
+    away.join();
+}
+#endif
+
+TEST_CASE("http: the online lookups take the authorities that the mobile app brings")
+{
+    TempDir dir;
+    auto server = makeServer(true);
+    server->Get("/paper", [](const httplib::Request&, httplib::Response& res) { res.set_content("a paper", "text/plain"); });
+    int port = server->bind_to_any_port("127.0.0.1");
+    std::thread thread([&] { server->listen_after_bind(); });
+    server->wait_until_ready();
+    auto url = "https://127.0.0.1:" + std::to_string(port) + "/paper";
+    CHECK_THROWS_WITH(formats::downloadFile(url, dir / "a"), doctest::Contains("secure connection"));
+    writeBytes(dir / "authorities.pem", kTestCert);
+#ifdef _WIN32
+    auto set = [](const std::string& value) { _putenv_s("OURNOTES_CA_FILE", value.c_str()); };
+#else
+    auto set = [](const std::string& value) { setenv("OURNOTES_CA_FILE", value.c_str(), 1); };
+#endif
+    set(pathString(dir / "authorities.pem"));
+    CHECK_NOTHROW(formats::downloadFile(url, dir / "b"));
+    CHECK(readFile(dir / "b") == "a paper");
+    set("");
+    server->stop();
+    thread.join();
 }
 #else
 TEST_CASE("http: https URLs need TLS support")

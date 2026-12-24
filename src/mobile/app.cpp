@@ -138,6 +138,8 @@ App::App(QObject* parent) : QObject(parent), items_(this)
         connect(app, &QGuiApplication::applicationStateChanged, this, [this](Qt::ApplicationState state) {
             // (once what else hears of it has saved what it had: a note, the page read, its time)
             QMetaObject::invokeMethod(this, [this, state] {
+                if (state != Qt::ApplicationActive)
+                    emit left();
                 if (signedIn() && (state == Qt::ApplicationActive || (unsent_ && !sync_.isRunning())))
                     sync_.syncNow();
             }, Qt::QueuedConnection);
@@ -159,6 +161,7 @@ App::App(QObject* parent) : QObject(parent), items_(this)
     connect(&reading_, &gui::ReadingTimer::changed, this, &App::readingChanged);
     applyAppearance();
     chooseLibrary();
+    comeBack();
     loadItems();
     if (g_arrived && signedIn())
         QTimer::singleShot(0, this, [this] { sync_.syncNow(); });
@@ -799,6 +802,42 @@ static std::function<void()>& reopening()
     return reopen;
 }
 void App::setReopen(std::function<void()> reopen) { reopening() = std::move(reopen); }
+
+void App::keepPlace(const QString& pages)
+{
+    auto& config = AppContext::get().config();
+    Json place{{"dir", accounts::libraryDir(config)}, {"library", (int64_t)libraryId_}, {"collection", ss(collection_)},
+               {"trash", inTrash_}, {"tags", Json::array()}, {"pages", Json::parse(ss(pages), nullptr, false)}};
+    for (auto& t : tagged_)
+        place["tags"].push_back(ss(t));
+    if (config.get("/mobile/place") == place)
+        return;
+    config.set("/mobile/place", place);
+    config.save();
+}
+
+void App::comeBack()
+{
+    auto& config = AppContext::get().config();
+    auto place = config.get("/mobile/place");
+    if (!place.is_object())
+        return;
+    config.set("/mobile/place", nullptr);
+    config.save();
+    if (g_arrived || jstr(place, "dir") != accounts::libraryDir(config) || jint(place, "library") != libraryId_)
+        return;
+    auto collection = jstr(place, "collection");
+    if (!collection.empty() && AppContext::get().library().collection(libraryId_, collection))
+        collection_ = qs(collection);
+    inTrash_ = jbool(place, "trash");
+    for (auto& t : place.value("tags", Json::array()))
+        if (t.is_string())
+            tagged_ << qs(t.get<std::string>());
+    if (auto pages = place.value("pages", Json()); pages.is_array() && !pages.empty())
+        placeKept_ = qs(pages.dump());
+}
+
+QString App::placeKept() { return std::exchange(placeKept_, {}); }
 
 QString App::arrival() { return std::exchange(g_arrived, false) ? shown(ss(server())) : QString(); }
 

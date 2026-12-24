@@ -7,6 +7,7 @@ import OurNotesMobile
 ScrollPage {
     id: page
     objectName: "duplicatesPage"
+    function again() { return ["DuplicatesPage", {}] }
     title: qsTr("Duplicate Items")
     readonly property var groups: { App.revision; return App.tools.duplicates() }
     Nothing {

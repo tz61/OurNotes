@@ -68,10 +68,7 @@ Release latestRelease()
     throw MetadataError("HTTPS is unavailable: this build of OurNotes was compiled without OpenSSL, so it cannot "
                         "look for updates.");
 #else
-    httplib::Client cli("https://api.github.com");
-    cli.set_connection_timeout(kTimeoutSeconds);
-    cli.set_read_timeout(kTimeoutSeconds);
-    cli.set_write_timeout(kTimeoutSeconds);
+    auto cli = connectTo("https://api.github.com", kTimeoutSeconds);
     cli.set_follow_location(true);  // (a repository renamed)
     httplib::Headers headers = {{"User-Agent", userAgent()}, {"Accept", "application/vnd.github+json"}};
     auto res = cli.Get("/repos/tz61/OurNotes/releases/latest", headers);

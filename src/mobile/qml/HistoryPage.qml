@@ -5,6 +5,7 @@ import OurNotesMobile
 ScrollPage {
     id: page
     objectName: "historyPage"
+    function again() { return ["HistoryPage", {}] }
     title: qsTr("Sync History")
     readonly property var runs: { App.tools.syncs; return App.tools.runs() }
     Nothing {
