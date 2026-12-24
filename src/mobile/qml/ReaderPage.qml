@@ -540,8 +540,15 @@ AppPage {
         PillButton {
             anchors.horizontalCenter: parent.horizontalCenter
             visible: !view.fetching && view.problem !== ""
-            text: qsTr("Try Again")
-            onClicked: { view.problem = ""; view.begin() }
+            text: App.signedIn ? qsTr("Try Again") : qsTr("Sign In…")
+            onClicked: {
+                if (App.signedIn) {
+                    view.problem = ""
+                    view.begin()
+                } else {
+                    window.openSettings()
+                }
+            }
         }
     }
 
@@ -553,7 +560,7 @@ AppPage {
         Behavior on y { NumberAnimation { duration: 240; easing.type: Easing.OutCubic } }
         raised: true
         ground: Theme.raised
-        title: pdf.title
+        title: pdf.ready ? pdf.title : App.pdfTitle(view.key)
         subtitle: pdf.ready ? qsTr("%1 of %2").arg(pdf.pageLabel(view.page)).arg(pdf.pageCount) : ""
         titleShown: view.finding ? 0 : 1
         middle: window.wide
@@ -574,13 +581,13 @@ AppPage {
         }
         IconButton {
             objectName: "findButton"
-            visible: !view.finding && (window.wide || !pdf.canRedo)
+            visible: pdf.ready && !view.finding && (window.wide || !pdf.canRedo)
             name: "search"; label: qsTr("Find")
             onClicked: { view.finding = true; findText.forceActiveFocus() }
         }
         IconButton {
             objectName: "listsButton"
-            visible: !view.finding
+            visible: pdf.ready && !view.finding
             name: "contents"; label: qsTr("Contents and Annotations")
             onClicked: lists.open()
         }

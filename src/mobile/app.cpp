@@ -553,8 +553,18 @@ void App::fetchFile(const QString& key)
 {
     if (fileHere(key))
         emit fileReady(key);
+    else if (!signedIn())
+        emit fileFailed(key, tr("This PDF is not on this device. It comes from your server, once you are signed in."));
     else
         sync_.downloadFile(libraryId_, key);
+}
+
+QString App::pdfTitle(const QString& key) const
+{
+    auto& lib = AppContext::get().library();
+    auto pdf = lib.item(libraryId_, ss(key));
+    auto parent = pdf ? lib.item(libraryId_, jstr(*pdf, "parentItem")) : std::nullopt;
+    return parent ? jqs(*parent, "title") : pdf ? jqs(*pdf, "title") : QString();
 }
 
 QString App::noteTitle(const QString& key) const

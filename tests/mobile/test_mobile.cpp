@@ -1504,6 +1504,19 @@ TEST_CASE("what was read last, at its place; light and dark by choice")
     CHECK(recent[1].toMap()["progress"].toReal() == doctest::Approx(0.5).epsilon(0.1));
     CHECK(rig.find("recent")->isVisible());
     rig.shot("recent");
+    // a PDF that is not here, and no server to get it from
+    std::string gone;
+    rig.addPaper("Elsewhere", 0, &gone);
+    fs::remove(rig.lib.attachmentFile(rig.library, *rig.lib.item(rig.library, gone)));
+    QTest::qWait(300);
+    QMetaObject::invokeMethod(rig.window, "openPdf", Q_ARG(QVariant, qs(gone)));
+    REQUIRE(QTest::qWaitFor([&] { return rig.find("readerProblem") && rig.find("readerProblem")->isVisible(); }));
+    CHECK(rig.find("readerProblem")->property("text").toString().contains("not on this device"));
+    CHECK(rig.find("readerBar")->property("title") == "Elsewhere");
+    QTest::qWait(450);
+    rig.shot("not-here");
+    QMetaObject::invokeMethod(rig.window, "back");
+    QTest::qWait(450);
     // another library has its own
     auto group = rig.lib.createLibrary("Group", "group");
     QSignalSpy others(rig.app, &App::recentChanged);
