@@ -305,6 +305,11 @@ LibraryView::LibraryView(QWidget* parent) : QWidget(parent)
             relayoutWidths_.push_back(header->isSectionHidden(c) ? -1 : header->sectionSize(c));
         relayout_ = true;
     });
+    auto count = [this] { pane_->setInView(model_->rowCount()); };
+    for (auto changed : {&QAbstractItemModel::rowsInserted, &QAbstractItemModel::rowsRemoved})
+        connect(model_, changed, this, count);
+    connect(model_, &QAbstractItemModel::modelReset, this, count);
+    connect(model_, &QAbstractItemModel::layoutChanged, this, count);
     connect(model_, &QAbstractItemModel::layoutChanged, this, [this, header] {  // after the header's
         fitting_ = true;
         for (int c = 0; c < header->count() && c < (int)relayoutWidths_.size(); ++c)

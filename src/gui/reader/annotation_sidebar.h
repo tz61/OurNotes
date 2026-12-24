@@ -37,6 +37,23 @@ private:
     QImage image_;
 };
 
+// Text with its formulas drawn ($…$, $$…$$), wrapped to the width there is.
+class MathTextView : public QWidget {
+public:
+    using QWidget::QWidget;
+    void setText(const QString& text);
+    bool hasHeightForWidth() const override { return true; }
+    int heightForWidth(int width) const override;
+    QSize sizeHint() const override { return {160, heightForWidth(160)}; }
+    QSize minimumSizeHint() const override { return {40, 10}; }
+
+protected:
+    void paintEvent(QPaintEvent* e) override;
+
+private:
+    QString text_;
+};
+
 class AnnotationCard : public QFrame {
     Q_OBJECT
 public:
@@ -59,6 +76,7 @@ signals:
 protected:
     void mousePressEvent(QMouseEvent* e) override;
     void paintEvent(QPaintEvent* e) override;
+    bool eventFilter(QObject* watched, QEvent* e) override;
 
 private:
     void refresh();
@@ -70,6 +88,8 @@ private:
     QLabel* text_;
     FitImageView* image_;
     AutoTextEdit* comment_;
+    MathTextView* formulas_;  // the comment, its formulas drawn, while it is not edited
+    bool editing_ = false;
     QLabel* tags_;
 };
 

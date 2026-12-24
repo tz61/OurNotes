@@ -14,6 +14,8 @@
 #include <QListWidget>
 #include <QMenu>
 #include <QSplitter>
+#include <QStyle>
+#include <QStyleOptionComboBox>
 #include <QTabWidget>
 #include <QMessageBox>
 #include <QMouseEvent>
@@ -69,6 +71,32 @@ QToolButton* smallButton(const QIcon& ic, const QString& tip, QWidget* parent)
     b->setIconSize(QSize(14, 14));
     return b;
 }
+
+// A field takes the width there is: its own (the widest item type's, say) made the form
+// wider than a narrow pane, and its right edge was cut off.
+void anyWidth(QWidget* field)
+{
+    auto p = field->sizePolicy();
+    p.setHorizontalPolicy(QSizePolicy::Ignored);
+    field->setSizePolicy(p);
+}
+
+// As wide as what is chosen, not as the widest there is to choose
+class CreatorTypeBox : public QComboBox {
+public:
+    explicit CreatorTypeBox(QWidget* parent) : QComboBox(parent)
+    {
+        connect(this, &QComboBox::currentIndexChanged, this, [this] { updateGeometry(); });
+    }
+    QSize sizeHint() const override
+    {
+        QStyleOptionComboBox o;
+        initStyleOption(&o);
+        QSize text(fontMetrics().horizontalAdvance(currentText()) + 6, QComboBox::sizeHint().height());
+        return {style()->sizeFromContents(QStyle::CT_ComboBox, &o, text, this).width(), QComboBox::sizeHint().height()};
+    }
+    QSize minimumSizeHint() const override { return sizeHint(); }
+};
 
 void clearLayout(QLayout* layout)
 {
@@ -162,6 +190,7 @@ InfoEditor::InfoEditor(QWidget* parent) : QWidget(parent)
     grid_->setHorizontalSpacing(8);
     grid_->setVerticalSpacing(3);
     grid_->setColumnStretch(1, 1);
+    grid_->setColumnMinimumWidth(1, 140);
     connect(&AppContext::get(), &AppContext::changed, this,
             [this](qint64 lib, const QString& type, const QString&, const QStringList& keys) {
                 // (0: every library, after a sync)
@@ -214,6 +243,7 @@ void InfoEditor::rebuild()
     typeBox->setCurrentIndex(typeBox->findData(qs(type)));
     typeBox->setEnabled(editable_);
     connect(typeBox, &QComboBox::activated, this, [this, typeBox](int i) { changeType(typeBox->itemData(i).toString()); });
+    anyWidth(typeBox);
     grid_->addWidget(typeBox, row++, 1);
 
     // title, then creators, then the remaining fields in schema order
@@ -257,6 +287,7 @@ void InfoEditor::rebuild()
             h->addWidget(open);
             editor = box;
         }
+        anyWidth(editor);
         grid_->addWidget(editor, row++, 1);
     };
     if (std::find(fields.begin(), fields.end(), "title") != fields.end())
@@ -291,6 +322,7 @@ void InfoEditor::rebuild()
         l->setText(value);
         l->setTextInteractionFlags(Qt::TextSelectableByMouse);
         l->setContentsMargins(2, 4, 0, 0);
+        anyWidth(l);
         grid_->addWidget(l, row++, 1);
     };
     addInfo(tr("Date Added"), qs(isoToLocalDisplay(jstr(*data, "dateAdded"))));
@@ -324,12 +356,11 @@ void InfoEditor::addCreatorRow(int index, const std::string& itemType, const std
 {
     CreatorRow cr;
     cr.single = single;
-    cr.type = new QComboBox(this);
+    cr.type = new CreatorTypeBox(this);
     for (auto& ct : schema::creatorTypesFor(itemType))
         cr.type->addItem(qs(schema::creatorLabel(ct)) + ":", qs(ct));
     cr.type->setCurrentIndex(std::max(0, cr.type->findData(qs(creatorType))));
     cr.type->setEnabled(editable_);
-    cr.type->setSizeAdjustPolicy(QComboBox::AdjustToContents);
     cr.type->setFrame(false);
     connect(cr.type, &QComboBox::activated, this, [this] { saveCreators(collectCreators(false)); });
     grid_->addWidget(cr.type, gridRow, 0, Qt::AlignRight | Qt::AlignTop);
@@ -395,6 +426,7 @@ void InfoEditor::addCreatorRow(int index, const std::string& itemType, const std
             saveCreators(collectCreators(true));
         });
     }
+    anyWidth(box);
     grid_->addWidget(box, gridRow, 1);
     creators_.push_back(cr);
 }
@@ -1323,11 +1355,22 @@ ItemPane::ItemPane(QWidget* parent) : QStackedWidget(parent)
 
 void ItemPane::showInfoOrNotes(int tab) { chooseInfoNotesTab(itemPage_, tab); }
 
+void ItemPane::setInView(int items)
+{
+    inView_ = items;
+    if (none_)
+        message_->setText(items == 1 ? tr("1 item in this view") : tr("%1 items in this view").arg(items));
+}
+
 void ItemPane::showItems(int64_t libraryId, const QStringList& keys)
 {
+    none_ = keys.isEmpty();
     if (keys.size() != 1) {
         note_->clear();
-        message_->setText(keys.isEmpty() ? tr("No item selected") : tr("%n items selected", nullptr, keys.size()));
+        if (none_)
+            setInView(inView_);
+        else
+            message_->setText(tr("%n items selected", nullptr, keys.size()));
         setCurrentWidget(message_);
         return;
     }

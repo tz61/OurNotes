@@ -9147,6 +9147,99 @@ TEST_CASE("library: moving between items does not change the window's minimum si
     CHECK(view->findChild<LocationBox*>());
 }
 
+TEST_CASE("item pane: the fields of every item type fit a narrow pane")
+{
+    app();
+    Env env;
+    auto item = jstr(env.library.createItem(env.lib, Json{{"itemType", "journalArticle"}, {"title", "Paper"}}), "key");
+    InfoEditor info;
+    // (the widest item type and creator type made the form wider than the pane beside a
+    // PDF, and its right edge was cut off)
+    int most = 180 + info.fontMetrics().horizontalAdvance("Application Number:");
+    for (auto& type : schema::itemTypes()) {
+        CAPTURE(type);
+        env.library.updateItem(env.lib, item, [&](Json& d) {
+            d["itemType"] = type;
+            d["creators"] = Json::array({{{"creatorType", schema::creatorTypesFor(type).back()}, {"firstName", "A"}, {"lastName", "B"}}});
+        });
+        info.setItem(env.lib, qs(item));
+        CHECK(info.minimumSizeHint().width() <= most);
+    }
+}
+
+TEST_CASE("item pane: with nothing selected, how many items there are")
+{
+    app();
+    Env env;
+    auto collection = jstr(env.library.createCollection(env.lib, "Few"), "key");
+    for (int i = 0; i < 3; ++i) {
+        auto item = env.library.createItem(env.lib, Json{{"itemType", "book"}, {"title", "Book " + std::to_string(i)}});
+        if (i == 0)
+            env.library.addToCollection(env.lib, collection, {jstr(item, "key")});
+    }
+    LibraryView view;
+    view.show();
+    auto* tree = view.findChild<CollectionTree*>();
+    auto says = [&](const QString& what) {
+        auto labels = view.findChild<ItemPane*>()->findChildren<QLabel*>();
+        return std::any_of(labels.begin(), labels.end(), [&](auto* l) { return l->isVisible() && l->text() == what; });
+    };
+    tree->selectScope({env.lib, ScopeKind::Library, {}});
+    CHECK(QTest::qWaitFor([&] { return says("3 items in this view"); }));
+    tree->selectScope({env.lib, ScopeKind::Collection, collection});
+    CHECK(QTest::qWaitFor([&] { return says("1 item in this view"); }));
+    env.library.createItem(env.lib, Json{{"itemType", "book"}, {"title", "Another"}, {"collections", Json::array({collection})}});
+    CHECK(QTest::qWaitFor([&] { return says("2 items in this view"); }));
+}
+
+TEST_CASE("reader: a comment's formulas are drawn in the list of annotations, its source edited")
+{
+    app();
+    Env env;
+    AnnotationSidebar bar;
+    bar.resize(260, 500);
+    Json a{{"key", "AAAAAAAA"}, {"itemType", "annotation"}, {"annotationType", "note"}, {"annotationColor", "#ffd400"},
+           {"annotationComment", "Is $x^2$ it?"}, {"annotationPageLabel", "1"}, {"annotationSortIndex", "00000|000000|00000"},
+           {"annotationPosition", {{"pageIndex", 0}, {"rects", Json::array({Json::array({10, 10, 30, 30})})}}}};
+    bar.setAnnotations({a}, true);
+    bar.show();
+    bar.activateWindow();
+    REQUIRE(QTest::qWaitForWindowExposed(&bar));
+    auto* card = bar.findChild<AnnotationCard*>();
+    REQUIRE(card);
+    auto* drawn = card->findChild<QWidget*>("commentFormulas");
+    auto* source = card->findChild<AutoTextEdit*>();
+    REQUIRE(drawn);
+    CHECK(drawn->isVisible());
+    CHECK_FALSE(source->isVisible());
+    CHECK(drawn->height() > card->fontMetrics().height());
+    // the formula is there, not only the words: more of it is ink than without
+    auto ink = [&](QWidget* w) {
+        auto image = w->grab().toImage();
+        auto ground = image.pixelColor(0, 0);
+        int n = 0;
+        for (int y = 0; y < image.height(); ++y)
+            for (int x = 0; x < image.width(); ++x)
+                n += std::abs(image.pixelColor(x, y).lightness() - ground.lightness()) > 60;
+        return n;
+    };
+    int with = ink(drawn);
+    MathTextView words;
+    words.setText("Is  it?");
+    words.resize(drawn->size());
+    CHECK(with > ink(&words) + 5);
+    // clicked: its source
+    QSignalSpy changed(&bar, &AnnotationSidebar::changed);
+    QTest::mouseClick(drawn, Qt::LeftButton);
+    CHECK(QTest::qWaitFor([&] { return source->isVisible() && source->hasFocus(); }));
+    CHECK_FALSE(drawn->isVisible());
+    QTest::keyClicks(source, " yes");
+    bar.findChild<QLineEdit*>()->setFocus();
+    REQUIRE(changed.size() == 1);
+    CHECK(jstr(changed[0][0].value<on::Json>(), "annotationComment") == "Is $x^2$ it? yes");
+    CHECK(QTest::qWaitFor([&] { return drawn->isVisible() && !source->isVisible(); }));
+}
+
 TEST_CASE("reader: [ and ] again and again never change the window's minimum size")
 {
     app();

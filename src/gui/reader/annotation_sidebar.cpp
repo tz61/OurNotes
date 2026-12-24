@@ -2,6 +2,7 @@
 
 #include <QApplication>
 #include <QClipboard>
+#include <QFontInfo>
 #include <QHBoxLayout>
 #include <QLabel>
 #include <QLineEdit>
@@ -14,10 +15,14 @@
 #include <QToolButton>
 #include <QVBoxLayout>
 
+#include <algorithm>
+#include <cmath>
+
 #include "core/schema.h"
 #include "gui/common.h"
 #include "gui/icons.h"
 #include "gui/item_pane.h"
+#include "gui/math_text.h"
 
 namespace on::gui {
 
@@ -81,6 +86,36 @@ void FitImageView::paintEvent(QPaintEvent*)
     p.drawImage(QRectF((width() - w) / 2, 0, w, h), image_);
 }
 
+// --- MathTextView ------------------------------------------------------------------------
+
+void MathTextView::setText(const QString& text)
+{
+    text_ = text;
+    QSizePolicy sp(QSizePolicy::Preferred, QSizePolicy::Preferred);
+    sp.setHeightForWidth(true);
+    setSizePolicy(sp);
+    updateGeometry();
+    update();
+}
+
+// (the window's font is measured in points, a formula drawn in pixels)
+static QFont inPixels(QFont f)
+{
+    f.setPixelSize(QFontInfo(f).pixelSize());
+    return f;
+}
+
+int MathTextView::heightForWidth(int width) const
+{
+    return int(std::ceil(drawMathText(nullptr, QRectF(0, 0, std::max(20, width - 8), 1e6), text_, inPixels(font()), Qt::black, 1))) + 6;
+}
+
+void MathTextView::paintEvent(QPaintEvent*)
+{
+    QPainter p(this);
+    drawMathText(&p, QRectF(rect()).adjusted(4, 3, -4, -3), text_, inPixels(font()), palette().color(QPalette::Text), devicePixelRatioF());
+}
+
 // --- AnnotationCard ----------------------------------------------------------------------
 
 AnnotationCard::AnnotationCard(const Json& data, bool editable, QWidget* parent)
@@ -108,6 +143,11 @@ AnnotationCard::AnnotationCard(const Json& data, bool editable, QWidget* parent)
     comment_ = new AutoTextEdit(false, this);
     comment_->setPlaceholderText(tr("Add comment"));
     v->addWidget(comment_);
+    comment_->installEventFilter(this);
+    formulas_ = new MathTextView(this);
+    formulas_->setObjectName("commentFormulas");
+    formulas_->installEventFilter(this);
+    v->addWidget(formulas_);
     tags_ = new QLabel(this);
     tags_->setTextFormat(Qt::PlainText);
     tags_->setWordWrap(true);
@@ -162,8 +202,22 @@ bool AnnotationCard::isEditing() const { return comment_->hasFocus(); }
 
 void AnnotationCard::focusComment()
 {
+    editing_ = true;  // (its source, when its formulas were drawn)
+    refresh();
     comment_->setFocus();
     comment_->moveCursor(QTextCursor::End);
+}
+
+bool AnnotationCard::eventFilter(QObject* watched, QEvent* e)
+{
+    if (watched == comment_ && e->type() == QEvent::FocusOut &&
+        static_cast<QFocusEvent*>(e)->reason() != Qt::PopupFocusReason) {
+        editing_ = false;
+        QMetaObject::invokeMethod(this, &AnnotationCard::refresh, Qt::QueuedConnection);  // once it is saved
+    }
+    if (watched == formulas_ && e->type() == QEvent::MouseButtonRelease && !comment_->isReadOnly())
+        focusComment();
+    return QFrame::eventFilter(watched, e);
 }
 
 void AnnotationCard::setSelected(bool selected)
@@ -200,7 +254,14 @@ void AnnotationCard::refresh()
         comment_->setTextSilently(jqs(data_, "annotationComment"));
     comment_->setReadOnly(!editable_ || external);
     bool hasComment = !comment_->toPlainText().isEmpty();
-    comment_->setVisible(hasComment || (selected_ && !comment_->isReadOnly()) || comment_->hasFocus());
+    auto runs = mathTextRuns(comment_->toPlainText());
+    bool drawn = !editing_ && !comment_->hasFocus() &&
+                 std::any_of(runs.begin(), runs.end(), [](auto& r) { return r.kind != MathTextRun::Text; });
+    if (drawn)
+        formulas_->setText(comment_->toPlainText());
+    formulas_->setCursor(comment_->isReadOnly() ? Qt::ArrowCursor : Qt::IBeamCursor);
+    formulas_->setVisible(drawn);
+    comment_->setVisible(!drawn && (hasComment || (selected_ && !comment_->isReadOnly()) || editing_ || comment_->hasFocus()));
     QStringList tags;
     for (auto& t : data_.value("tags", Json::array()))
         tags << "#" + jqs(t, "tag");
