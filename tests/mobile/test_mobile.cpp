@@ -3046,12 +3046,22 @@ TEST_CASE("fuzz" * doctest::skip())
         case 17: step = "keyboard"; Keyboard::get().setHeight(below(2) ? 0 : std::min(336, rig.window->height() / 2)); break;
         case 18:
             step = "a page";
-            switch (below(5)) {
+            switch (below(8)) {
             case 0: if (auto k = any("attachment"); !k.empty()) QMetaObject::invokeMethod(rig.window, "openPdf", Q_ARG(QVariant, qs(k))); break;
             case 1: if (auto k = any("note"); !k.empty()) QMetaObject::invokeMethod(rig.window, "openNote", Q_ARG(QVariant, qs(k))); break;
             case 2: if (auto k = any("journalArticle"); !k.empty()) QMetaObject::invokeMethod(rig.window, "openDetails", Q_ARG(QVariant, qs(k))); break;
             case 3: QMetaObject::invokeMethod(rig.window, "openSettings"); break;
-            default: rig.config.set("/mobile/appearance", below(4)); break;
+            case 4: QMetaObject::invokeMethod(rig.window, "openTools"); break;
+            case 5: {
+                const char* tools[] = {"HistoryPage", "ConflictsPage", "StoragePage", "ReadingPage", "DuplicatesPage"};
+                QMetaObject::invokeMethod(rig.window, "openTool", Q_ARG(QVariant, tools[below(5)]), Q_ARG(QVariant, QVariantMap()));
+                break;
+            }
+            case 6:  // (its thread reads the PDFs while all goes on)
+                rig.app->rebuildIndex();
+                rig.app->setQuery(below(2) ? "ether" : "");
+                break;
+            default: rig.app->setAppearance(below(4)); break;
             }
             break;
         case 19: case 20: {
