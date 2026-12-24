@@ -1,3 +1,37 @@
+## What's new
+
+**On the phone and the tablet**
+
+- A new look, light and dark, and a swipe back that follows the finger, from the edge or the
+  middle of a page
+- Notes are written there: headings, lists, quotes, pictures, links and formulas, with an undo
+  that goes back word by word
+- New papers: by DOI, arXiv ID or ISBN, from a PDF, or shared from another app; an item's
+  title, authors and other fields, its tags and its collections are changed on its page
+- What was read last, how far, and the time read today, together with the computer's
+- A search shows the words it found, in an abstract, a note or a highlight, and opens them there
+- Two taps make a column as wide as the screen; *Fit to Text* leaves out the margins of every
+  page; all pages of a PDF at a glance; a selection translated; a PDF shared with its annotations
+- On a tablet the contents stay beside the page, and a keyboard's keys work
+- Smoother: 120 pictures a second are asked for on iPhones whose screen shows as many; the first flick on a
+  page just opened moves it, and so does a quick one in a list that came up from the bottom
+
+**On the computer**
+
+- Formulas are drawn in the list of annotations; the info beside a PDF fits its pane; the
+  list of an item's notes shows whole rows, the last edited first
+- *Help → Keyboard Shortcuts* (F1) lists every key; the preferences are in groups, with
+  reading and notes on a page of their own
+
+**Sync**
+
+- A first sync broken off goes on where it was, and nothing written is lost over a connection
+  that comes and goes, or when several devices change the same item at once
+- What is deleted stays deleted; a note that another device changed or deleted while you write
+  in it is kept, both versions; so are two PDFs that replaced the same one on two computers
+- One file that cannot be read no longer keeps the others from being synced
+- The server needs no update; update all your computers and phones
+
 ## Downloads
 
 | System | File | |
@@ -22,8 +56,7 @@ method needs the `ibus` package installed: OurNotes reaches fcitx5 through Qt's 
 so fcitx5 must be running when OurNotes starts (if typing through it does nothing, restart
 OurNotes).
 
-**Phones and tablets:** the app reads and annotates the library of your `ournotesd` server
-(notes and items are edited on a computer). Sign in with the server, user name and password
+**Phones and tablets:** the app works on the library of your `ournotesd` server. Sign in with the server, user name and password
 you use there. Android asks to allow installing apps from the browser or file manager that
 opens the package.
 
