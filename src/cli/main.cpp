@@ -12,6 +12,7 @@
 #include "ournotes/version.h"
 
 #include "cli/commands.h"
+#include "cli/mcp_http.h"
 
 #ifdef _WIN32
 #ifndef NOMINMAX
@@ -163,6 +164,9 @@ For a chat with Claude (or another MCP client):
   mcp [--write]                     a Model Context Protocol server on standard input and
                                     output: tools to search and read the library (--write:
                                     and to change it); see docs/mcp.md
+  mcp --http [HOST:]PORT --server URL [--insecure] --data-dir DIR
+                                    the same over HTTP, beside an ournotesd server, for Claude
+                                    on the web and the phone: reading, and adding to it
 
 The data directory defaults to the one configured in the desktop app
 (~/OurNotes unless changed); OURNOTES_DATA_DIR overrides it.
@@ -267,6 +271,8 @@ int main(int argc, char** argv)
         auto dataDir = args.option("--data-dir");
         if (dataDir.empty())
             migrateFromFreePen();
+        if (args.command == "mcp" && args.flag("--http"))
+            return serveMcpHttp(args);
         Config config;
         Library lib(dataDir.empty() ? config.dataDir() : u8path(dataDir));
         lib.setOrigin("ournotes-cli");  // the app's sync history tells its changes apart

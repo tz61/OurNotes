@@ -133,6 +133,10 @@ public:
     // for the sync history (see changedBy); when it is done (this instance goes), that it
     // wrote is counted (programWrites).
     void setOrigin(std::string name) { origin_ = std::move(name); }
+    // Not: an attachment that is a link to a file (linked_file, with a path that came from another
+    // computer) has none here. For a library kept for someone elsewhere, whose links would
+    // otherwise lead to the files of this one.
+    void setFollowsLinks(bool on) { followsLinks_ = on; }
 
     // --- change notification ---------------------------------------------------------
     using Listener = std::function<void(const ChangeEvent&)>;
@@ -390,6 +394,7 @@ private:
 
     fs::path dataDir_;
     std::string origin_;
+    bool followsLinks_ = true;
     sql::Db db_;
     std::unique_ptr<FulltextIndex> fulltext_;
     std::map<int, Listener> listeners_;

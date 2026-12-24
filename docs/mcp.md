@@ -71,7 +71,56 @@ claude mcp add ournotes -- ~/.local/bin/ournotes-cli mcp
 ```
 
 (Claude Code can also run `ournotes-cli` itself: see [agents.md](agents.md).) The
-claude.ai website cannot start programs on your computer, so it cannot use this server.
+claude.ai website and the phone app cannot start programs on your computer: for them there
+is the next section.
+
+## On the web and the phone
+
+Claude on the web and in the phone app reaches a *custom connector* over the internet, from
+Anthropic's own addresses. If you have an [ournotesd server](server.md), `ournotes-cli mcp
+--http` beside it is one: you ask for papers on a subject, and those you want are in your
+library with their PDFs, on all your devices.
+
+It offers the tools that read, and of those that change the library only the ones that
+**add** to it: papers, notes, marks in PDFs, collections, tags. Nothing is replaced, taken
+away or deleted (Claude's research mode uses a connector's tools without asking each time).
+Who asks shows a token of your ournotesd server, which you give Claude and can take back; the
+service itself keeps none. Paths of files and addresses of pictures are refused, so that a
+text Claude has read cannot send it to the server's own files or network. Searching the
+PDFs' text is not offered; reading a PDF is.
+
+1. On the server, put `ournotes-cli` in `/usr/local/bin` and start the service, which listens
+   on 127.0.0.1:8643 only:
+
+   ```sh
+   sudo install -m 644 packaging/ournotes-mcp.service /etc/systemd/system/
+   sudo systemctl daemon-reload
+   sudo systemctl enable --now ournotes-mcp
+   ```
+
+2. A reverse proxy passes `/mcp` on to it, under a name of its own on port 443 (Claude takes
+   no other port). For nginx:
+
+   ```nginx
+   location = /mcp {
+       proxy_pass http://127.0.0.1:8643;
+       proxy_http_version 1.1;
+       proxy_buffering off;
+       proxy_read_timeout 300s;
+       client_max_body_size 8m;
+   }
+   ```
+
+   Only [Anthropic's addresses](https://platform.claude.com/docs/en/api/ip-addresses) need to
+   get there; every customer of theirs has the same, so the token is what counts.
+
+3. A token for Claude alone: `sudo ournotesd token alice --device Claude`.
+
+4. On claude.ai, *Settings → Connectors → Add custom connector*: the address
+   `https://…/mcp`, and as the way to sign in *API key*, sent as *Authorization: Bearer*, with
+   that token. The phone app has the connector then as well.
+
+`journalctl -u ournotes-mcp` tells which tool was used when, not with what.
 
 ## The tools
 

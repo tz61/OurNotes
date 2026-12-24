@@ -1,0 +1,43 @@
+# OurNotes for Claude on the web and the phone: `ournotes-cli mcp --http` beside ournotesd,
+# behind a reverse proxy (docs/mcp.md). It keeps no token and no password: who asks shows a
+# token of the ournotesd server. /var/lib/ournotes-mcp holds copies of the users' libraries,
+# without the files; it can be deleted while the service is stopped, and is made anew.
+[Unit]
+Description=OurNotes MCP server
+Documentation=https://github.com/tz61/OurNotes/blob/main/docs/mcp.md
+After=network-online.target ournotesd.service
+Wants=network-online.target
+
+[Service]
+# (--insecure: ournotesd on this same machine, with a certificate of its own making)
+ExecStart=/usr/local/bin/ournotes-cli mcp --http 127.0.0.1:8643 --server https://127.0.0.1:8642 --insecure --data-dir /var/lib/ournotes-mcp
+DynamicUser=yes
+StateDirectory=ournotes-mcp
+StateDirectoryMode=0700
+UMask=0077
+Restart=on-failure
+RestartSec=5
+# It opens PDFs from the internet: a damaged one may cost this process, not the machine
+MemoryMax=400M
+TasksMax=64
+LimitCORE=0
+
+NoNewPrivileges=yes
+CapabilityBoundingSet=
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+PrivateDevices=yes
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectControlGroups=yes
+RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX
+RestrictNamespaces=yes
+RestrictSUIDSGID=yes
+LockPersonality=yes
+SystemCallArchitectures=native
+SystemCallFilter=@system-service
+SystemCallFilter=~@privileged @resources
+
+[Install]
+WantedBy=multi-user.target

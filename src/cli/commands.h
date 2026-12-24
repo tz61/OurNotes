@@ -39,7 +39,7 @@ struct Args {
             "--parent",   "--to",      "--to-library", "--into", "--title",     "--tag",       "--position",
             "--type",     "--page",    "--quote",   "--at",     "--rect",       "--ink",       "--color",
             "--comment",  "--tags",    "--font-size", "--zoom", "--limit",      "--name",      "--width",
-            "--dpi",      "--margin",  "--height",  "--caption", "--from"};
+            "--dpi",      "--margin",  "--height",  "--caption", "--from",      "--http",      "--server"};
         bool text = false;  // after --
         for (int i = 1; i < argc; ++i) {
             std::string a = argv[i];
@@ -117,6 +117,11 @@ void requireYes(const Args& args, const std::string& what);
 
 // A colour by its name (yellow, red, green, blue, purple, magenta, orange, gray) or as #rrggbb.
 std::string annotationColorValue(const std::string& spec);
+
+// Set while the commands run for a chat at another computer (`mcp --http`): what they are given
+// names no file of this one and no address for it to fetch, and they tell no paths of its files.
+bool confined();
+void setConfined(bool on);
 
 using CommandMap = std::map<std::string, std::function<int(on::Library&, Args&)>>;
 

@@ -98,7 +98,7 @@ Json attachmentJson(Library& lib, int64_t id, const Json& a)
            {"contentType", jstr(a, "contentType")},
            {"linkMode", jstr(a, "linkMode")}};
     auto path = lib.attachmentFile(id, a);
-    if (!path.empty()) {
+    if (!path.empty() && !confined()) {
         j["path"] = pathString(path);
         j["exists"] = lib.attachmentFileExists(id, a);
     }
@@ -398,7 +398,7 @@ int cmdText(Library& lib, Args& args)
                 continue;
             auto att = lib.item(id, key);
             auto path = att ? lib.attachmentFile(id, *att) : fs::path();
-            shown += html.substr(last, at - last) + "<p>[picture: " + htmlEscape(path.empty() ? key : pathString(path)) +
+            shown += html.substr(last, at - last) + "<p>[picture: " + htmlEscape(path.empty() || confined() ? key : pathString(path)) +
                      "]</p>";
             last = at + length;
         }
@@ -618,6 +618,8 @@ std::vector<NotePicture> notePictures(Library& lib, const std::string& html, con
                 throw Error("a note shows PNG, JPEG, GIF and SVG pictures: the data: one is none");
             p.file = name.concat(kind);
             writeFileAtomic(p.file, bytes);
+        } else if (confined()) {
+            throw Error("a picture cannot be put in from a file or an address here: give a link to it, or its data (data:image/png;base64,...)");
         } else if (startsWith(src, "http://") || startsWith(src, "https://")) {
             formats::downloadFile(src, name, false);
             auto kind = pictureKind(readFile(name).substr(0, 512));
@@ -995,10 +997,17 @@ void requirePositionals(const Args& args, size_t most)
         throw Error("what is \"" + args.positionals[most] + "\" for? (see: ournotes-cli help)");
 }
 
+static bool g_confined = false;
+bool confined() { return g_confined; }
+void setConfined(bool on) { g_confined = on; }
+
 void requireFile(Library& lib, int64_t id, const Json& att)
 {
     if (lib.attachmentFileExists(id, att))
         return;
+    if (confined())
+        throw Error(jstr(att, "linkMode") == "linked_file" ? "the PDF is a link to a file on one of the user's computers, not in the library"
+                                                           : "the PDF's file is not on the server (not uploaded yet, or never was)");
     if (jstr(att, "linkMode") == "linked_file")
         throw Error("the file " + jstr(att, "key") + " links to is not at " + pathString(lib.attachmentFile(id, att)));
     throw Error("the file of " + jstr(att, "key") + " is not on this computer (not downloaded)");

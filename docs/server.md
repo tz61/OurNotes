@@ -182,6 +182,11 @@ server and from there to Google. Every device signed in to the server uses it. W
 or while the server is out of reach, each translates as it can by itself: an iPhone or iPad
 (iOS 18 and later) on the device, the others as Google Translate's own page does.
 
+## Claude on the web and the phone
+
+`ournotes-cli mcp --http` beside the server lets Claude read the library and add papers, notes
+and marks to it, from the phone too: see [mcp.md](mcp.md#on-the-web-and-the-phone).
+
 ## Data directory and backups
 
 ```
