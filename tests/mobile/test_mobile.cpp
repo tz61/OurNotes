@@ -31,6 +31,7 @@
 #include "gui/common.h"
 #include "gui/note_html.h"
 #include "gui/note_text.h"
+#include "core/reading_log.h"
 #include "mobile/adder.h"
 #include "mobile/app.h"
 #include "mobile/note_editing.h"
@@ -1058,6 +1059,56 @@ TEST_CASE("reader: its pages, small, to go to; formulas in the list of comments"
     CHECK(rig.find("commentFormulas")->height() > 10);
     QTest::qWait(200);
     rig.shot("comments");
+}
+
+TEST_CASE("the page read and the time of it are shared with the user's computers")
+{
+    Rig rig;
+    std::string a, b;
+    rig.addPaper("Read on the computer", 5, &a);
+    rig.addPaper("Read here", 5, &b);
+    // on the computer: its page, and a session in the log
+    rig.lib.setSetting(rig.library, "lastPageIndex_" + a, 3);
+    auto now = QDateTime::currentSecsSinceEpoch();
+    ReadingSession s;
+    s.start = now - 600;
+    s.end = now - 300;
+    s.library = rig.lib.library(rig.library)->uid;
+    s.attachment = s.item = a;
+    recordReadingSession(rig.lib, rig.library, ss(QDateTime::fromSecsSinceEpoch(s.start).date().toString("yyyyMMdd")), "AAAAAAAA", "desk", s);
+    REQUIRE(rig.app->recent().size() == 1);
+    CHECK(rig.app->recent()[0].toMap()["key"] == qs(a));
+    CHECK(rig.app->recent()[0].toMap()["progress"].toReal() == -1);  // (its pages were not counted here)
+    rig.shot("read-elsewhere");
+    // it opens there
+    int64_t time = now * 1000;
+    rig.app->reading().clock = [&] { return time; };
+    rig.openPdf(a);
+    REQUIRE(QTest::qWaitFor([&] { return rig.view()->property("page").toInt() == 3; }));
+    // scrolled here: told the others, once it stays
+    QMetaObject::invokeMethod(rig.view(), "goTo", Q_ARG(QVariant, rig.reader->pageTop(1)));
+    REQUIRE(QTest::qWaitFor([&] { return rig.lib.setting(rig.library, "lastPageIndex_" + a) == Json(1); }));
+    // and the time, once it is left
+    CHECK(rig.app->reading().reading());
+    time += 90 * 1000;
+    QMetaObject::invokeMethod(rig.window, "back");
+    REQUIRE(QTest::qWaitFor([&] { return !rig.app->reading().reading(); }));
+    auto log = readingSessions(rig.lib, rig.library, "20000101", "29990101");
+    REQUIRE(log.size() == 2);
+    CHECK(log[1].attachment == a);
+    CHECK(log[1].seconds() == 90);
+    CHECK(QTest::qWaitFor([&] { return std::abs(rig.app->recent()[0].toMap()["progress"].toReal() - 0.25) < 0.01; }));
+    CHECK(rig.app->readToday() != "");
+    REQUIRE(rig.find("readToday"));
+    CHECK(rig.find("readToday")->isVisible());
+    QTest::qWait(400);
+    rig.shot("read-today");
+    // not counted, when that is chosen
+    rig.app->setCountsReading(false);
+    CHECK(rig.app->readToday() == "");
+    rig.openPdf(b);
+    QTest::qWait(700);
+    CHECK_FALSE(rig.app->reading().reading());
 }
 
 TEST_CASE("signing in, syncing, a file when it is opened, and an annotation back to the server")

@@ -150,7 +150,7 @@ AppPage {
                 return
             }
             view.show(true)
-            pdf.savePlace(view.topY)
+            pdf.savePlace(view.topY, view.page)
             // (scrolled away from what was tapped: it is done with)
             if (pdf.selectedKey !== "" && !dialog.visible && (frame.y > view.height || frame.y + frame.height < 0))
                 pdf.select("")
@@ -212,7 +212,10 @@ AppPage {
     }
     // where it is read, for the library's "Continue Reading"
     function remember() { if (pdf.ready) App.reading(key, page, pdf.pageCount) }
-    Component.onDestruction: remember()
+    Component.onDestruction: { remember(); if (inFront) App.readNow("", "") }
+    // and the time of it
+    readonly property bool inFront: pdf.ready && T.StackView.status === T.StackView.Active
+    onInFrontChanged: App.readNow(inFront ? key : "", pdf.title)
     Connections {
         target: Application
         function onStateChanged() { if (Application.state !== Qt.ApplicationActive) view.remember() }

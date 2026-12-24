@@ -170,6 +170,17 @@ AppPage {
                             color: Theme.ink
                             font.pixelSize: 19
                             font.weight: Font.Bold
+                            Text {
+                                objectName: "readToday"
+                                visible: App.readToday !== ""
+                                x: list.width - Theme.pad - width
+                                anchors.baseline: parent.baseline
+                                text: qsTr("%1 today").arg(App.readToday)
+                                textFormat: Text.PlainText
+                                color: Theme.soft
+                                font.pixelSize: 13
+                                font.weight: Font.DemiBold
+                            }
                         }
                         ListView {
                             width: parent.width
@@ -204,6 +215,7 @@ AppPage {
                                         kind: "pdf"
                                     }
                                     Rectangle {
+                                        visible: card.modelData.progress >= 0
                                         y: 146
                                         width: 104
                                         height: 3

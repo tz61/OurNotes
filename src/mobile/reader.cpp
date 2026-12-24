@@ -123,6 +123,9 @@ void PageModel::setRange(int first, int last)
 
 Reader::Reader(QObject* parent) : QObject(parent), model_(this)
 {
+    placeTimer_.setSingleShot(true);
+    placeTimer_.setInterval(1500);
+    connect(&placeTimer_, &QTimer::timeout, this, &Reader::sharePlace);
     dark_ = gui::darkPdfPages();
     // a sync brought changes, or another part of the app made them
     reloadTimer_.setSingleShot(true);
@@ -168,9 +171,20 @@ Reader::Reader(QObject* parent) : QObject(parent), model_(this)
 
 Reader::~Reader() { close(); }
 
+// The page read, as the desktop's reader keeps it for the user's other computers
+void Reader::sharePlace()
+{
+    placeTimer_.stop();
+    if (placePage_ >= 0 && doc_)
+        AppContext::get().library().setSetting(libraryId_, "lastPageIndex_" + ss(key_), placePage_);
+    placePage_ = -1;
+}
+
 void Reader::close()
 {
     ++opening_;  // (one on its way is not wanted any more)
+    if (placeTimer_.isActive())
+        sharePlace();
     findTimer_.stop();
     renderer_.reset();
     smallRenderer_.reset();
@@ -315,20 +329,24 @@ QVariantMap Reader::lastPlace() const
 {
     if (!doc_)
         return {};
-    auto state = AppContext::get().library().readerState(ss(key_));
+    auto& lib = AppContext::get().library();
+    auto state = lib.readerState(ss(key_));
+    // (read further on another computer: the page there)
+    auto shared = lib.setting(libraryId_, "lastPageIndex_" + ss(key_));
+    if (shared.is_number_integer() && state.value("pageIndex", Json()) != shared)
+        state = Json{{"pageIndex", shared}};
     auto index = state.value("pageIndex", Json()), top = state.value("top", Json());
     int page = index.is_number_integer() ? std::clamp(index.get<int>(), 0, pageCount() - 1) : 0;
     qreal y = 0;
     if (top.is_number())
-        y = std::clamp<qreal>(doc_->pdfToPage(page, pdf::Point{0, top.get<float>()}).y, 0, places_[page].height());
-    return {{"page", page}, {"y", places_[page].top() + y}};
+        y = std::clamp<qreal>(doc_->pdfToPage(page, pdf::Point{0, top.get<float>()}).y, -places_[page].height(), places_[page].height());
+    return {{"page", page}, {"y", std::max<qreal>(0, places_[page].top() + y)}};
 }
 
-void Reader::savePlace(qreal y)
+void Reader::savePlace(qreal y, int page)
 {
-    if (!doc_ || places_.empty())
+    if (!doc_ || page < 0 || page >= pageCount())
         return;
-    int page = pageAt(y);
     auto& lib = AppContext::get().library();
     // (the zoom is left as it is: a computer's, whose screen is another)
     auto state = lib.readerState(ss(key_));
@@ -339,6 +357,10 @@ void Reader::savePlace(qreal y)
     if (!state.contains("scale"))
         state["scale"] = "page-width";
     lib.setReaderState(ss(key_), state);
+    if (page != placePage_) {
+        placePage_ = page;
+        placeTimer_.start();
+    }
 }
 
 void Reader::setDark(bool dark)

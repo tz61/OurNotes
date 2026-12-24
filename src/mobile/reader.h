@@ -89,7 +89,7 @@ public:
     Q_INVOKABLE void open(qint64 libraryId, const QString& key);
     // Where it was left: {page, y (of the document), zoomed (its width over the view's)}
     Q_INVOKABLE QVariantMap lastPlace() const;
-    Q_INVOKABLE void savePlace(qreal y);
+    Q_INVOKABLE void savePlace(qreal y, int page);  // page: the one read, which may begin below y
 
     QString title() const { return title_; }
     QString item() const { return item_; }
@@ -244,6 +244,7 @@ private:
     bool marked(int page) const;
     void requestPages();
     void eraseAt(QPointF at);
+    void sharePlace();
     Json newAnnotation(const char* type, int page, int offset, qreal top) const;
     Json position(int page, const std::vector<QRectF>& rects) const;
     Json moved(const Ann& a, const QRectF& to) const;
@@ -284,6 +285,8 @@ private:
     size_t undone_ = 0;
     int group_ = 0;
     QTimer reloadTimer_;
+    QTimer placeTimer_;  // the page read, told the other computers once it stays
+    int placePage_ = -1;
     bool changing_ = false;
 
     QTimer findTimer_;

@@ -160,12 +160,20 @@ AppPage {
 
             Card {
                 title: qsTr("Reading")
-                remark: qsTr("With a pen only: a finger scrolls with any tool, and a palm on the screen draws nothing.")
+                remark: qsTr("With a pen only: a finger scrolls with any tool, and a palm on the screen draws nothing. The time you read is kept in your own library, with your computers'.")
                 CardRow {
                     icon_: "pen"
                     text: qsTr("Draw with a pen only")
                     onClicked: App.penOnly = !App.penOnly
                     Toggle { checked: App.penOnly; onToggled: App.penOnly = checked }
+                }
+                CardRow {
+                    objectName: "countReading"
+                    line: true
+                    icon_: "clock"
+                    text: qsTr("Count the time I read")
+                    onClicked: App.countsReading = !App.countsReading
+                    Toggle { checked: App.countsReading; onToggled: App.countsReading = checked }
                 }
             }
 

@@ -49,6 +49,7 @@ public:
     std::vector<ReadingSession> sessions(QDate first, QDate last) const;
     int64_t secondsOn(QDate day) const;  // read that day here (local time), on every computer
 
+    static void setDeviceName(const QString& name);  // in the log, for the computer's own (a phone's: "localhost")
     static bool enabled();
     static int idleSeconds();
     static constexpr int kShortestSeconds = 5;  // a session shorter is not kept (a tab passed through)

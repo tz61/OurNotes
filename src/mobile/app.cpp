@@ -6,17 +6,24 @@
 #include <QPalette>
 #include <QGuiApplication>
 #include <QPointer>
+#include <QScreen>
 #include <QStyleHints>
 #include <QSysInfo>
 #include <QTextDocument>
 #include <QUrl>
 
+#ifdef Q_OS_ANDROID
+#include <QJniObject>
+#endif
+
+#include <algorithm>
 #include <functional>
 #include <map>
 #include <set>
 #include <thread>
 
 #include "core/hash.h"
+#include "core/reading_log.h"
 #include "core/schema.h"
 #include "formats/citation.h"
 #include "gui/app_context.h"
@@ -47,8 +54,10 @@ App::App(QObject* parent) : QObject(parent), items_(this)
     searchTimer_.setSingleShot(true);
     searchTimer_.setInterval(200);
     connect(&searchTimer_, &QTimer::timeout, this, &App::loadItems);
-    connect(&ctx, &AppContext::changed, this, [this] {
-        refreshTimer_.start();
+    connect(&ctx, &AppContext::changed, this, [this](qint64, const QString& type, const QString&, const QStringList& keys) {
+        // (a page read or the time of it changes nothing that is listed)
+        if (type != "setting" || keys.contains("tagColors"))
+            refreshTimer_.start();
         if (!sync_.isRunning())
             unsent_ = true;
     });
@@ -89,6 +98,21 @@ App::App(QObject* parent) : QObject(parent), items_(this)
             if (signedIn() && (state == Qt::ApplicationActive || (unsent_ && !sync_.isRunning())))
                 sync_.syncNow();
         });
+    // the time PDFs are read, with the user's other computers'
+#ifdef Q_OS_ANDROID
+    gui::ReadingTimer::setDeviceName(QJniObject::getStaticObjectField<jstring>("android/os/Build", "MODEL").toString());
+#elif defined(Q_OS_IOS)
+    auto* screen = QGuiApplication::primaryScreen();
+    gui::ReadingTimer::setDeviceName(screen && std::min(screen->size().width(), screen->size().height()) >= 700 ? "iPad" : "iPhone");
+#endif
+    reading_.target = [this]() -> std::optional<gui::ReadingTimer::Target> {
+        if (readNow_.attachmentKey.isEmpty() || QGuiApplication::applicationState() != Qt::ApplicationActive)
+            return std::nullopt;
+        return readNow_;
+    };
+    if (auto* app = qobject_cast<QGuiApplication*>(QCoreApplication::instance()))
+        connect(app, &QGuiApplication::applicationStateChanged, &reading_, &gui::ReadingTimer::activity);
+    connect(&reading_, &gui::ReadingTimer::changed, this, &App::readingChanged);
     applyAppearance();
     chooseLibrary();
     loadItems();
@@ -102,6 +126,7 @@ void App::refresh()
     emit libraryChanged();
     emit revisionChanged();
     emit recentChanged();
+    emit readingChanged();
 }
 
 // The one looked at, as long as it is there (a first sync replaces the empty one the app began with).
@@ -345,36 +370,69 @@ QString App::cover(const QString& pdf) const
 
 namespace {
 constexpr size_t kRecent = 12;
-}
+constexpr int kRecentDays = 30;
+
+} // namespace
 
 void App::reading(const QString& pdf, int page, int pages)
 {
     auto& config = AppContext::get().config();
     auto all = config.get("/mobile/recent", Json::array());
-    Json now = Json::array({Json{{"library", libraryId_}, {"key", ss(pdf)}, {"page", page}, {"pages", pages}}});
+    Json now = Json::array({Json{{"library", libraryId_}, {"key", ss(pdf)}, {"page", page}, {"pages", pages},
+                                 {"time", (int64_t)QDateTime::currentSecsSinceEpoch()}}});
     if (all.is_array())
         for (auto& r : all)
             if (now.size() < kRecent && r.is_object() && (jstr(r, "key") != ss(pdf) || jint(r, "library") != libraryId_))
                 now.push_back(r);
-    if (now == all)
-        return;
     config.set("/mobile/recent", now);
     config.save();
     emit recentChanged();
 }
 
+// What was read here, and on the user's other computers (their reading time is synced), the
+// last first.
 QVariantList App::recent() const
 {
     auto& lib = AppContext::get().library();
+    struct Read {
+        std::string key;
+        int64_t time = 0;
+        int page = -1, pages = 0;
+    };
+    std::vector<Read> read;
+    auto of = [&](const std::string& key) -> Read& {
+        for (auto& r : read)
+            if (r.key == key)
+                return r;
+        read.push_back({key});
+        return read.back();
+    };
+    auto here = AppContext::get().config().get("/mobile/recent", Json::array());
+    if (here.is_array())
+        for (auto& r : here)
+            if (r.is_object() && jint(r, "library") == libraryId_) {
+                auto& e = of(jstr(r, "key"));
+                e.time = jint(r, "time");
+                e.page = (int)jint(r, "page");
+                e.pages = (int)jint(r, "pages");
+            }
+    auto info = lib.library(libraryId_);
+    if (auto log = readingLogLibrary(lib); log && info) {
+        auto today = QDate::currentDate();
+        for (auto& s : readingSessions(lib, *log, gui::readingDay(today.addDays(-kRecentDays)), gui::readingDay(today)))
+            if (s.library == info->uid) {
+                auto& e = of(s.attachment);
+                e.time = std::max(e.time, s.end);
+            }
+    }
+    std::stable_sort(read.begin(), read.end(), [](const Read& a, const Read& b) { return a.time > b.time; });
+
     QVariantList out;
-    auto all = AppContext::get().config().get("/mobile/recent", Json::array());
-    if (!all.is_array())
-        return out;
-    for (auto& r : all) {
-        if (!r.is_object() || jint(r, "library") != libraryId_)
-            continue;
-        auto pdf = lib.item(libraryId_, jstr(r, "key"));
-        if (!pdf || jbool(*pdf, "deleted") || jint(*pdf, "deleted"))
+    for (auto& r : read) {
+        if (out.size() >= (int)kRecent)
+            break;
+        auto pdf = lib.item(libraryId_, r.key);
+        if (!pdf || jbool(*pdf, "deleted") || jint(*pdf, "deleted") || jstr(*pdf, "contentType") != "application/pdf")
             continue;
         auto parent = lib.item(libraryId_, jstr(*pdf, "parentItem"));
         if (parent && (jbool(*parent, "deleted") || jint(*parent, "deleted")))
@@ -385,14 +443,39 @@ QVariantList App::recent() const
             by = jqs(c, "name").isEmpty() ? jqs(c, "lastName") : jqs(c, "name");
             break;
         }
-        int pages = (int)jint(r, "pages");
-        out << QVariantMap{{"key", jqs(r, "key")},
+        // (read further elsewhere: the page there)
+        if (auto shared = lib.setting(libraryId_, "lastPageIndex_" + r.key); shared.is_number_integer())
+            r.page = shared.get<int>();
+        out << QVariantMap{{"key", qs(r.key)},
                            {"title", jqs(d, "title")},
                            {"subtitle", by},
-                           {"cover", Covers::url(jqs(r, "key"), lib.attachmentFile(libraryId_, *pdf))},
-                           {"progress", pages > 1 ? std::clamp(double(jint(r, "page")) / (pages - 1), 0.0, 1.0) : 1.0}};
+                           {"cover", Covers::url(qs(r.key), lib.attachmentFile(libraryId_, *pdf))},
+                           // (-1: how many pages it has is not known here)
+                           {"progress", r.pages > 1 ? std::clamp(double(r.page) / (r.pages - 1), 0.0, 1.0) : r.pages == 1 ? 1.0 : -1.0}};
     }
     return out;
+}
+
+void App::readNow(const QString& pdf, const QString& title)
+{
+    readNow_ = {libraryId_, pdf, title};
+    reading_.activity();
+}
+
+QString App::readToday() const
+{
+    auto seconds = countsReading() ? reading_.secondsOn(QDate::currentDate()) : 0;
+    return seconds < 60 ? QString() : gui::readingDuration(seconds);
+}
+
+void App::setCountsReading(bool on)
+{
+    auto& config = AppContext::get().config();
+    config.set("/reading/enabled", on);
+    config.save();
+    reading_.activity();
+    emit settingsChanged();
+    emit readingChanged();
 }
 
 bool App::editable() const { return libraryId_ && AppContext::get().editable(libraryId_); }

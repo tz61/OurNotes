@@ -7,6 +7,7 @@
 #include <QVariantMap>
 #include <QtQmlIntegration/qqmlintegration.h>
 
+#include "gui/reading_timer.h"
 #include "gui/sync_controller.h"
 #include "mobile/items_model.h"
 
@@ -46,6 +47,8 @@ class App : public QObject {
     Q_PROPERTY(bool penOnly READ penOnly WRITE setPenOnly NOTIFY settingsChanged)
     Q_PROPERTY(int appearance READ appearance WRITE setAppearance NOTIFY settingsChanged)  // 0 the system's, 1 light, 2 dark
     Q_PROPERTY(QVariantList recent READ recent NOTIFY recentChanged)  // the PDFs read last
+    Q_PROPERTY(QString readToday READ readToday NOTIFY readingChanged)  // "23 min", on every device; empty: nothing yet
+    Q_PROPERTY(bool countsReading READ countsReading WRITE setCountsReading NOTIFY settingsChanged)
     Q_PROPERTY(QString version READ version CONSTANT)
     Q_PROPERTY(QString built READ built CONSTANT)  // when, in local time; empty: not known
 
@@ -80,6 +83,12 @@ public:
     // A PDF is read: at `page` of `pages`. {key, title, subtitle, cover, progress} of each in `recent`.
     Q_INVOKABLE void reading(const QString& pdf, int page, int pages);
     QVariantList recent() const;
+    // The PDF in front now, for the time it is read; empty: none.
+    Q_INVOKABLE void readNow(const QString& pdf, const QString& title);
+    QString readToday() const;
+    bool countsReading() const { return gui::ReadingTimer::enabled(); }
+    void setCountsReading(bool on);
+    gui::ReadingTimer& reading() { return reading_; }
     // The item as a reference (in the style of the computer's Copy Bibliography), to the clipboard
     Q_INVOKABLE bool copyReference(const QString& key);
     Q_INVOKABLE void copy(const QString& text);
@@ -121,6 +130,7 @@ signals:
     void syncChanged();
     void settingsChanged();
     void recentChanged();
+    void readingChanged();
     void fileReady(const QString& key);
     void fileFailed(const QString& key, const QString& message);
 
@@ -131,6 +141,8 @@ private:
     void loadItems();
 
     gui::SyncController sync_;
+    gui::ReadingTimer reading_;
+    gui::ReadingTimer::Target readNow_;
     ItemsModel items_;
     QTimer refreshTimer_, searchTimer_;
     qint64 libraryId_ = 0;
