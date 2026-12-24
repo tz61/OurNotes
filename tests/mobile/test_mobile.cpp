@@ -18,6 +18,7 @@
 #include <QTextDocument>
 #include <QtPlugin>
 
+#include <mutex>
 #include <thread>
 
 #include "core/sync/engine.h"
@@ -27,6 +28,7 @@
 #include "mobile/page_items.h"
 #include "mobile/setup.h"
 #include "mobile/touch_area.h"
+#include "mobile/translator.h"
 #include "pdf/sample_pdf.h"
 #include "sync/http_transport.h"
 #include "sync/server_api.h"
@@ -382,6 +384,61 @@ TEST_CASE("reader: a held word is selected, its ends moved, and marked")
     REQUIRE(rig.annotations(pdf).size() == 1);
     CHECK(jstr(rig.annotations(pdf)[0], "annotationType") == "underline");
     CHECK_FALSE(rig.reader->hasSelection());
+}
+
+TEST_CASE("reader: chosen words are translated, at the bottom of the page")
+{
+    std::vector<std::string> asked;
+    std::mutex lock;
+    auto before = std::exchange(Translator::service(), [&](const std::string& text, const std::string& target) {
+        std::lock_guard g(lock);
+        asked.push_back(target + ":" + text);
+        if (text == "World")
+            throw Error("no network");
+        formats::Translation t;
+        t.text = target == "ja" ? "こんにちは" : "你好";
+        t.source = "en";
+        t.target = target;
+        t.phonetic = "həˈlō";
+        t.dictionary = {{"感叹词", {"你好", "喂"}}, {"名词", {"招呼", "问候"}}};
+        return t;
+    });
+    {
+        Rig rig;
+        rig.config.set("/translate/target", "zh-CN");
+        std::string pdf;
+        rig.addPaper("Paper", 0, &pdf);
+        rig.openPdf(pdf);
+        auto shown = [&] { return rig.find("translation")->property("text").toString(); };
+        rig.reader->selectWord(90, 85);
+        rig.touch("translateSelection");
+        REQUIRE(QTest::qWaitFor([&] { return shown() == QString::fromUtf8("你好"); }));
+        CHECK(asked == std::vector<std::string>{"zh-CN:Hello"});
+        CHECK_FALSE(rig.find("tools")->property("shown").toBool());
+        rig.shot("translation");
+        // the next words as well; what went wrong is said
+        rig.reader->selectWord(165, 85);
+        REQUIRE(QTest::qWaitFor([&] { return shown() == "no network"; }));
+        // into another language, kept
+        rig.reader->selectWord(90, 85);
+        REQUIRE(QTest::qWaitFor([&] { return shown() == QString::fromUtf8("你好"); }));
+        rig.touch("translateInto");
+        QTest::qWait(500);
+        rig.shot("languages");
+        QMetaObject::invokeMethod(rig.window, "back");
+        rig.view()->findChild<Translator*>("translator")->setTarget("ja");
+        REQUIRE(QTest::qWaitFor([&] { return shown() == QString::fromUtf8("こんにちは"); }));
+        CHECK(rig.config.get("/translate/target", "").get<std::string>() == "ja");
+        // back: it goes, then the selection, then the page
+        QTest::qWait(400);
+        QMetaObject::invokeMethod(rig.window, "back");
+        CHECK_FALSE(rig.find("translationCard")->property("shown").toBool());
+        CHECK(rig.reader->hasSelection());
+        QMetaObject::invokeMethod(rig.window, "back");
+        CHECK_FALSE(rig.reader->hasSelection());
+        CHECK(rig.find("readerPage")->isVisible());
+    }
+    Translator::service() = before;
 }
 
 TEST_CASE("reader: back closes the lists beside the page, then the page")

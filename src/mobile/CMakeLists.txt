@@ -7,12 +7,12 @@ include(MicroTeX)
 
 # From the desktop's interface: what draws or syncs without its windows
 set(_shared app_context icons math_render math_text note_html rich_text_images sync_controller theme
-    reader/picture_source)
+    translation reader/picture_source)
 list(TRANSFORM _shared PREPEND "${PROJECT_SOURCE_DIR}/src/gui/")
 list(TRANSFORM _shared APPEND ".cpp")
 add_library(ournotes_mobile_shared STATIC ${_shared})
 set_target_properties(ournotes_mobile_shared PROPERTIES AUTOMOC ON)
-target_link_libraries(ournotes_mobile_shared PUBLIC ournotes_core ournotes_sync ournotes_pdf Qt6::Widgets Qt6::Svg
+target_link_libraries(ournotes_mobile_shared PUBLIC ournotes_core ournotes_sync ournotes_pdf ournotes_formats Qt6::Widgets Qt6::Svg
     PRIVATE on_microtex)
 
 qt_add_library(ournotes_mobile STATIC)
@@ -32,6 +32,7 @@ qt_add_qml_module(ournotes_mobile
         setup.cpp setup.h
         swipe_back.cpp swipe_back.h
         touch_area.cpp touch_area.h
+        translator.cpp translator.h
     QML_FILES
         qml/Main.qml
         qml/LibraryPage.qml
@@ -62,6 +63,7 @@ qt_add_qml_module(ournotes_mobile
         qml/Sheet.qml
         qml/TextDialog.qml
         qml/Toggle.qml
+        qml/TranslationCard.qml
         qml/TopBar.qml)
 if(IOS)
     target_sources(ournotes_mobile PRIVATE ios/photo_picker.mm photo_picker.h)

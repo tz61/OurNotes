@@ -8,7 +8,6 @@
 #include <QHBoxLayout>
 #include <QKeyEvent>
 #include <QLabel>
-#include <QLocale>
 #include <QMouseEvent>
 #include <QPointer>
 #include <QScrollBar>
@@ -26,6 +25,7 @@
 #include "gui/app_context.h"
 #include "gui/common.h"
 #include "gui/icons.h"
+#include "gui/translation.h"
 
 namespace on::gui {
 
@@ -33,18 +33,6 @@ namespace {
 
 constexpr int kMaxWidth = 440;
 constexpr int kMaxHeight = 360;
-
-bool isCjk(QChar c)
-{
-    auto u = c.unicode();
-    return (u >= 0x2E80 && u <= 0x9FFF) || (u >= 0xAC00 && u <= 0xD7AF) || (u >= 0xF900 && u <= 0xFAFF) ||
-           (u >= 0xFF00 && u <= 0xFFEF);
-}
-
-bool isLineBreak(QChar c)
-{
-    return c == '\n' || c == '\r' || c == QChar::LineSeparator || c == QChar::ParagraphSeparator;
-}
 
 QString dim(const QWidget* w) { return w->palette().color(QPalette::PlaceholderText).name(); }
 
@@ -58,27 +46,9 @@ TranslationPopup::Translator& TranslationPopup::translator()
     return t;
 }
 
-QString TranslationPopup::targetLanguage()
-{
-    if (auto* ctx = AppContext::tryGet()) {
-        auto code = ctx->config().get("/translate/target", "").get<std::string>();
-        if (!code.empty())
-            return qs(code);
-    }
-    auto locale = QLocale::system();
-    return qs(formats::translationLanguageFor(ss(locale.uiLanguages().value(0, locale.name()))));
-}
+QString TranslationPopup::targetLanguage() { return translationTarget(); }
 
-void TranslationPopup::setTargetLanguage(const QString& code)
-{
-    if (auto* ctx = AppContext::tryGet()) {
-        ctx->config().set("/translate/target", ss(code));
-        try {
-            ctx->config().save();
-        } catch (const std::exception&) {
-        }
-    }
-}
+void TranslationPopup::setTargetLanguage(const QString& code) { setTranslationTarget(code); }
 
 bool TranslationPopup::translateAtOnce()
 {
@@ -100,44 +70,7 @@ void TranslationPopup::fillLanguages(QComboBox* box, const QString& current)
     box->setCurrentIndex(std::max(i, 0));
 }
 
-QString TranslationPopup::cleanText(const QString& text, bool* cut)
-{
-    QString out;
-    out.reserve(text.size());
-    for (int i = 0; i < text.size(); ++i) {
-        if (!isLineBreak(text[i])) {
-            out += text[i].isSpace() ? QChar(' ') : text[i];
-            continue;
-        }
-        int j = i + 1;
-        while (j < text.size() && text[j].isSpace())
-            ++j;
-        QChar next = j < text.size() ? text[j] : QChar();
-        while (out.endsWith(' '))
-            out.chop(1);
-        QChar prev = out.isEmpty() ? QChar() : out.back();
-        if (prev == '-' && out.size() >= 2 && out[out.size() - 2].isLetter()) {
-            if (next.isLower())
-                out.chop(1);  // a word broken at the line's end; ("Self-Attention": a hyphen of its own)
-        } else if (!out.isEmpty() && !(isCjk(prev) && isCjk(next)))
-            out += ' ';  // (Chinese, Japanese: the lines run on without one)
-        i = j - 1;
-    }
-    out = out.simplified();
-    bool longer = out.size() > kMaxCharacters;
-    if (longer) {
-        int end = kMaxCharacters;
-        int space = out.lastIndexOf(' ', end);
-        if (space > end - 200)
-            end = space;  // (not in a word)
-        if (end > 0 && out[end - 1].isHighSurrogate())
-            --end;
-        out.truncate(end);
-    }
-    if (cut)
-        *cut = longer;
-    return out;
-}
+QString TranslationPopup::cleanText(const QString& text, bool* cut) { return cleanForTranslation(text, kMaxCharacters, cut); }
 
 TranslationPopup::TranslationPopup(QWidget* parent) : QFrame(parent)
 {
@@ -237,34 +170,20 @@ void TranslationPopup::request()
     QPointer<TranslationPopup> self(this);
     auto target = ss(to_->currentData().toString());
     std::thread([self, generation, text = ss(text_), target, fn = translator()] {
-        formats::Translation t;
-        bool intoEnglish = false;
-        QString error;
-        try {
-            t = fn(text, target);
-            // already in the language asked for: into English then
-            if (formats::sameLanguage(t.source, target) && !formats::sameLanguage(target, "en")) {
-                auto source = t.source;
-                t = fn(text, "en");
-                t.source = source;
-                intoEnglish = true;
-            }
-        } catch (const std::exception& e) {
-            error = QString::fromUtf8(e.what());
-        }
+        auto t = translateText(text, target, fn);
         auto* app = QCoreApplication::instance();
         if (!app)
             return;
         QMetaObject::invokeMethod(
             app,
-            [self, generation, t, intoEnglish, error] {
+            [self, generation, t] {
                 if (!self || self->generation_ != generation)
                     return;  // (closed, or something else asked since)
                 self->busy_ = false;
-                if (error.isEmpty())
-                    self->showResult(t, intoEnglish);
+                if (t.error.isEmpty())
+                    self->showResult(t.answer, t.intoEnglish);
                 else
-                    self->showError(error);
+                    self->showError(t.error);
             },
             Qt::QueuedConnection);
     }).detach();

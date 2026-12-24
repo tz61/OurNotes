@@ -176,7 +176,9 @@ AppPage {
             else
                 pictures.open()
         }
-        onToolChanged: inkwell.shown = false
+        onToolChanged: { inkwell.shown = false; translation.close() }
+        onSelectionChanged: if (translation.shown && pdf.hasSelection) another.restart()
+        onSelectedChanged: if (pdf.selectedKey !== "") translation.close()
     }
     property bool pastes: false
     property real pictureX: 0
@@ -219,6 +221,8 @@ AppPage {
     function goBack() {
         if (finding)
             finding = false
+        else if (translation.shown)
+            translation.close()
         else if (pdf.hasSelection)
             pdf.clearSelection()
         else if (pdf.selectedKey !== "")
@@ -273,6 +277,7 @@ AppPage {
             property bool penSeen: false
             begin: (x, y, pen) => {
                 glide.stop()
+                raise.stop()
                 zooming.stop()
                 if (pen)
                     penSeen = true
@@ -288,8 +293,12 @@ AppPage {
                     inkwell.shown = false
                     return
                 }
-                if (!pdf.tap(view.docX(x), view.docY(y), 10 / view.zoom) && !view.needed)
-                    view.bars = !view.bars
+                if (!pdf.tap(view.docX(x), view.docY(y), 10 / view.zoom)) {
+                    if (translation.shown)
+                        translation.close()
+                    else if (!view.needed)
+                        view.bars = !view.bars
+                }
                 view.travel = 0
             }
             onDoubleTapped: (x, y) => {
@@ -430,6 +439,7 @@ AppPage {
                     onChosen: color => pdf.markSelection(false, color)
                 }
                 IconButton { objectName: "underlineSelection"; visible: pdf.editable; name: "underline"; label: qsTr("Underline"); iconSize: 22; onClicked: pdf.markSelection(true, pdf.colorOf(Reader.Underline)) }
+                IconButton { objectName: "translateSelection"; name: "translate"; label: qsTr("Translate"); iconSize: 22; onClicked: translation.show(pdf.selectedText) }
                 IconButton { name: "copy"; label: qsTr("Copy"); iconSize: 22; onClicked: { pdf.copySelection(); window.say(qsTr("Copied")) } }
             }
         }
@@ -636,7 +646,7 @@ AppPage {
     Item {  // the tools
         id: tools
         objectName: "tools"
-        readonly property bool shown: view.bars && pdf.ready && pdf.editable && !view.choosing && !pdf.hasSelection
+        readonly property bool shown: view.bars && pdf.ready && pdf.editable && !view.choosing && !pdf.hasSelection && !translation.shown
         visible: y < view.height
         anchors.horizontalCenter: parent.horizontalCenter
         width: toolRow.width + 16
@@ -804,6 +814,11 @@ AppPage {
                     onClicked: { pdf.copySelection(); window.say(qsTr("Copied")) }
                 }
                 IconButton {
+                    visible: (chosen.it.text ?? "") !== ""
+                    name: "translate"; label: qsTr("Translate")
+                    onClicked: { translation.show(chosen.it.text); pdf.select("") }
+                }
+                IconButton {
                     objectName: "removeAnnotation"
                     visible: chosen.it.editable === true
                     name: "trash"; label: qsTr("Delete")
@@ -815,6 +830,37 @@ AppPage {
         }
     }
 
+    TranslationCard { id: translation; objectName: "translationCard"; parent: view.contentItem }
+    // What a card at the bottom is about stays in sight over it
+    readonly property real cardTop: translation.shown ? height - translation.height - Math.max(window.safeBottom, 8) - 10
+        : choosing ? height - chosen.height - Math.max(window.safeBottom, 8) - 10 : height
+    onCardTopChanged: if (cardTop < height) uncover.restart()
+    Timer {
+        id: uncover
+        interval: 60
+        onTriggered: {
+            if (area.busy || glide.running || view.cardTop >= view.height)
+                return
+            const low = pdf.hasSelection ? lastHandle.place.y + lastHandle.place.height + 14 : pdf.selectedKey !== "" ? frame.y + frame.height + 6 : 0
+            const by = Math.min(low - view.cardTop + 12, (pdf.hasSelection ? firstHandle.place.y : frame.y) - bar.height - 70)
+            if (low > 0 && low < view.height + 40 && by > 0) {
+                raise.from = flick.contentY
+                raise.to = Math.min(flick.contentY + by, flick.contentHeight - flick.height)
+                raise.restart()
+            }
+        }
+    }
+    NumberAnimation { id: raise; target: flick; property: "contentY"; duration: 220; easing.type: Easing.OutCubic }
+    Timer {  // (while it is there, the next words chosen are translated as well)
+        id: another
+        interval: 250
+        onTriggered: {
+            if (area.busy || firstHandle.held || lastHandle.held)
+                restart()
+            else if (translation.shown && pdf.hasSelection)
+                translation.show(pdf.selectedText)
+        }
+    }
     TextDialog { id: dialog; objectName: "dialog" }
     AskDialog {
         id: pageAsk
