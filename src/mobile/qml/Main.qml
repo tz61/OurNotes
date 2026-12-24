@@ -50,6 +50,7 @@ ApplicationWindow {
             openDetails(key)
     }
     function openDetails(key) { stack.push("ItemPage.qml", { key: key }) }
+    function editDetails(key) { stack.push("EditPage.qml", { key: key }) }
     function showTag(tag) {  // what has it, in the whole library
         App.collection = ""
         App.tagged = [tag]

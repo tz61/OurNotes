@@ -624,6 +624,61 @@ TEST_CASE("reader: chosen words are translated, at the bottom of the page")
     Translator::service() = before;
 }
 
+TEST_CASE("an item's fields changed on the phone; the authors, a line each")
+{
+    Rig rig;
+    auto key = jstr(rig.lib.createItem(rig.library, Json{{"itemType", "journalArticle"}, {"title", "A papper"}, {"date", "2024"},
+        {"creators", Json::array({Json{{"creatorType", "author"}, {"firstName", "Ada"}, {"lastName", "Lovelace"}},
+                                  Json{{"creatorType", "author"}, {"firstName", "Jan"}, {"lastName", "Van Der Berg"}},
+                                  Json{{"creatorType", "author"}, {"name", "Bell Labs Research"}},
+                                  Json{{"creatorType", "editor"}, {"firstName", "Charles"}, {"lastName", "Babbage"}}})}}), "key");
+    auto of = [&](const char* name) {
+        for (auto& f : rig.app->fields(qs(key)))
+            if (f.toMap()["name"] == name)
+                return f.toMap();
+        return QVariantMap();
+    };
+    CHECK(rig.app->fields(qs(key)).first().toMap()["name"] == "title");
+    CHECK(of("creators")["value"] == "Ada Lovelace\nVan Der Berg, Jan\nBell Labs Research\nCharles Babbage (Editor)");
+    CHECK(of("DOI")["main"].toBool());
+    CHECK_FALSE(of("callNumber")["main"].toBool());
+    auto creators = [&] { return rig.lib.item(rig.library, key)->at("creators"); };
+    const Json before = creators();
+    auto version = rig.lib.item(rig.library, key)->dump();
+    CHECK(rig.app->setField(qs(key), "creators", of("creators")["value"].toString() + "\n\n").isEmpty());
+    CHECK(rig.lib.item(rig.library, key)->dump() == version);  // (nothing was changed)
+    // one more in the middle, one gone, one put right: the others as they were
+    rig.app->setField(qs(key), "creators", "Grace Hopper\nVan Der Berg, Jan\nBell Laboratories Research\nCharles Babbage (Editor)");
+    CHECK(creators() == Json::array({Json{{"firstName", "Grace"}, {"lastName", "Hopper"}, {"creatorType", "author"}}, before[1],
+                                     Json{{"name", "Bell Laboratories Research"}, {"creatorType", "author"}}, before[3]}));
+
+    QMetaObject::invokeMethod(rig.window, "openDetails", Q_ARG(QVariant, qs(key)));
+    REQUIRE(QTest::qWaitFor([&] { return rig.find("itemMenu") != nullptr; }));
+    QTest::qWait(500);
+    rig.touch("itemMenu");
+    QTest::qWait(300);
+    rig.touch("editDetails");
+    REQUIRE(QTest::qWaitFor([&] { return rig.find("field-title") != nullptr; }));
+    QTest::qWait(600);
+    rig.shot("edit");
+    rig.touch("field-title");
+    auto* title = rig.find("field-title");
+    REQUIRE(QTest::qWaitFor([&] { return title->hasActiveFocus(); }));
+    title->setProperty("text", "A paper");
+    rig.touch("field-date");  // left: kept
+    CHECK(jstr(*rig.lib.item(rig.library, key), "title") == "A paper");
+    CHECK_FALSE(rig.find("field-callNumber")->isVisible());
+    rig.touch("moreFields");
+    REQUIRE(QTest::qWaitFor([&] { return rig.find("field-callNumber")->isVisible(); }));
+    rig.shot("edit-more");
+    rig.find("field-volume")->setProperty("text", "12");
+    // the page left with the way back: what is still written in is kept as well
+    QMetaObject::invokeMethod(rig.window, "back");
+    REQUIRE(QTest::qWaitFor([&] { return rig.find("editPage") == nullptr; }));
+    CHECK(jstr(*rig.lib.item(rig.library, key), "volume") == "12");
+    CHECK(rig.find("itemTitle")->property("text") == "A paper");
+}
+
 TEST_CASE("a tablet: the lists stay beside the page while one goes from part to part")
 {
     Rig rig(false);

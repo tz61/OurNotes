@@ -382,6 +382,14 @@ AppPage {
                 x: parent.width - width - 4
                 y: parent.height + 2
                 MenuRow {
+                    objectName: "editDetails"
+                    menu: menu
+                    visible: App.editable
+                    icon_: "pen"
+                    text: qsTr("Edit Details…")
+                    onClicked: window.editDetails(page.key)
+                }
+                MenuRow {
                     menu: menu
                     icon_: "quote"
                     text: qsTr("Copy Reference")

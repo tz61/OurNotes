@@ -100,6 +100,10 @@ public:
     // Android: behind what was before it, still there when it is called again. False: elsewhere.
     Q_INVOKABLE bool stepBack();
     Q_INVOKABLE void trash(const QString& key, bool trashed = true);  // an item or a note, or back from there
+    // An item's fields to write in: {name, label, value, tall, main}, the creators as lines of one
+    // of them. Set: what went wrong, or nothing.
+    Q_INVOKABLE QVariantList fields(const QString& key) const;
+    Q_INVOKABLE QString setField(const QString& key, const QString& name, const QString& value);
     // An item's tag, or a collection it is in: set or taken away
     Q_INVOKABLE void setTag(const QString& key, const QString& tag, bool on);
     Q_INVOKABLE void setFiled(const QString& key, const QString& collection, bool on);

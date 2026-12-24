@@ -28,6 +28,7 @@ qt_add_qml_module(ournotes_mobile
         covers.cpp covers.h
         formula_text.cpp formula_text.h
         glyphs.cpp glyphs.h
+        item_fields.cpp
         items_model.cpp items_model.h
         keyboard.cpp keyboard.h
         note_editing.cpp note_editing.h
@@ -44,6 +45,7 @@ qt_add_qml_module(ournotes_mobile
         qml/LibraryPage.qml
         qml/LibraryPanel.qml
         qml/ItemPage.qml
+        qml/EditPage.qml
         qml/FormulaDialog.qml
         qml/NotePage.qml
         qml/ReaderPage.qml
