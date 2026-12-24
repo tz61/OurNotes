@@ -10,20 +10,8 @@ AppPage {
 
     readonly property string scope: App.collection === "" ? qsTr("All Items") : App.collectionName
     readonly property var orders: [qsTr("Newest First"), qsTr("By Title"), qsTr("By Author"), qsTr("By Year")]
-    property date now: new Date()
-    Timer { interval: 30000; repeat: true; running: page.visible; onTriggered: page.now = new Date() }
-    function ago(then) {
-        const minutes = Math.floor((page.now - then) / 60000)
-        return minutes < 1 ? qsTr("just now") : minutes < 60 ? qsTr("%1 min ago").arg(minutes)
-            : minutes < 1440 ? qsTr("%1 h ago").arg(Math.floor(minutes / 60)) : then.toLocaleDateString(Qt.locale(), Locale.ShortFormat)
-    }
     readonly property string state_: !App.signedIn ? "" : App.syncing ? qsTr("Syncing…") : App.syncFailed ? qsTr("Sync failed")
-        : isNaN(App.lastSync) ? "" : qsTr("Synced %1").arg(ago(App.lastSync))
-    onVisibleChanged: now = new Date()
-    Connections {
-        target: App
-        function onSyncChanged() { page.now = new Date() }
-    }
+        : window.synced
 
     T.Drawer {
         id: drawer
@@ -83,7 +71,19 @@ AppPage {
                     if (!dragging && pulls && App.signedIn && !App.syncing)
                         App.sync()
                 }
-                onGoneChanged: if (dragging) pulls = gone < -84
+                onGoneChanged: {
+                    if (dragging)
+                        pulls = gone < -84
+                    if (moving)
+                        atTop = gone < 2
+                }
+                // (the header grows and shrinks by what was read last: its top stays in sight)
+                property bool atTop: true
+                onMovementEnded: atTop = gone < 2
+                Connections {
+                    target: list.headerItem
+                    function onHeightChanged() { if (list.atTop && !list.moving) list.positionViewAtBeginning() }
+                }
 
                 header: Column {
                     width: list.width

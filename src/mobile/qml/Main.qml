@@ -46,6 +46,21 @@ ApplicationWindow {
         if (i > 0)
             stack.pop(stack.get(i - 1))
     }
+    // How long ago something was, as one says it
+    property date now: new Date()
+    Timer { interval: 20000; repeat: true; running: Application.state === Qt.ApplicationActive; onTriggered: window.now = new Date() }
+    onActiveChanged: now = new Date()
+    function ago(then) {
+        const minutes = Math.floor((Math.max(now.getTime(), then.getTime()) - then.getTime()) / 60000)
+        return minutes < 1 ? qsTr("just now") : minutes < 60 ? qsTr("%1 min ago").arg(minutes)
+            : then.toDateString() === now.toDateString() ? qsTr("at %1").arg(then.toLocaleTimeString(Qt.locale(), Locale.ShortFormat))
+            : qsTr("on %1").arg(then.toLocaleDateString(Qt.locale(), Locale.ShortFormat))
+    }
+    readonly property string synced: isNaN(App.lastSync) ? "" : qsTr("Synced %1").arg(ago(App.lastSync))
+    Connections {
+        target: App
+        function onSyncChanged() { window.now = new Date() }
+    }
     function say(message) {
         toast.text = message
         toast.open()

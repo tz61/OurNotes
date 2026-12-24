@@ -1,9 +1,10 @@
 pragma Singleton
 import QtQuick
+import OurNotesMobile
 
 // Colours, sizes and times of the whole app.
 QtObject {
-    readonly property bool dark: Application.styleHints.colorScheme === Qt.Dark
+    readonly property bool dark: App.appearance === 0 ? Application.styleHints.colorScheme === Qt.Dark : App.appearance === 2
 
     readonly property color ground: dark ? "#0f1013" : "#f3f4f7"    // behind everything
     readonly property color surface: dark ? "#1a1c21" : "#ffffff"   // cards
@@ -17,7 +18,7 @@ QtObject {
     readonly property color overAccent: dark ? "#0c1b3f" : "#ffffff"
     readonly property color tint: dark ? "#3384a9ff" : "#1c2b5fdd"   // behind what is chosen
     readonly property color danger: dark ? "#ff8080" : "#cf2f3b"
-    readonly property color desk: dark ? "#08090b" : "#dfe1e6"       // around a PDF's pages
+    readonly property color desk: dark ? "#1f2127" : "#dfe1e6"       // around a PDF's pages
     readonly property color shade: dark ? "#8c000000" : "#59101420"  // over what waits behind a sheet
 
     readonly property int pad: 16

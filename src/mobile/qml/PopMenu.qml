@@ -12,7 +12,7 @@ T.Popup {
     topPadding: 6
     bottomPadding: 6
     width: Math.min(300, Math.max(210, column.implicitWidth))
-    implicitHeight: column.height + 12
+    implicitHeight: column.implicitHeight + 12
     modal: true
     dim: false
     onAboutToShow: window.popup = menu

@@ -6,18 +6,6 @@ AppPage {
     id: page
     objectName: "settingsPage"
 
-    // when the last sync was, as one says it
-    property date now: new Date()
-    Timer { interval: 20000; repeat: true; running: page.visible; onTriggered: page.now = new Date() }
-    readonly property string synced: {
-        const then = App.lastSync
-        if (isNaN(then))
-            return ""
-        const minutes = Math.floor((Math.max(now.getTime(), then.getTime()) - then.getTime()) / 60000)
-        return minutes < 1 ? qsTr("Up to date") : minutes < 60 ? qsTr("Synced %1 min ago").arg(minutes)
-            : then.toDateString() === now.toDateString() ? qsTr("Synced at %1").arg(then.toLocaleTimeString(Qt.locale(), Locale.ShortFormat))
-            : qsTr("Synced on %1").arg(then.toLocaleDateString(Qt.locale(), Locale.ShortFormat))
-    }
     Connections {
         target: App
         function onAccountChanged() { if (App.signedIn) password.clear() }
@@ -128,7 +116,7 @@ AppPage {
                     icon_: App.syncFailed ? "cloud-alert" : "sync"
                     iconColor: App.syncFailed ? Theme.danger : Theme.accent
                     text: App.syncing ? qsTr("Syncing…") : App.syncFailed ? qsTr("Try Again") : qsTr("Sync Now")
-                    subtitle: App.syncFailed ? App.syncStatus : page.synced
+                    subtitle: App.syncFailed ? App.syncStatus : window.synced
                     enabled: !App.syncing
                     onClicked: App.sync()
                 }

@@ -25,6 +25,7 @@ Sheet {
 
     Segments {
         id: tabs
+        objectName: "tabs"
         x: Theme.pad
         width: parent.width - 2 * Theme.pad
         model: [qsTr("Contents"), qsTr("Annotations")]
@@ -86,6 +87,8 @@ Sheet {
         maximumFlickVelocity: 8000  // (iOS: 2500 without it)
         anchors.fill: parent
         anchors.topMargin: tabs.height + 14
+        anchors.leftMargin: Theme.pad
+        anchors.rightMargin: Theme.pad
         bottomMargin: window.safeBottom + 12
         visible: tabs.current === 1
         clip: true
@@ -94,8 +97,7 @@ Sheet {
         delegate: T.AbstractButton {
             id: mark
             required property var modelData
-            x: Theme.pad
-            width: annotations.width - 2 * Theme.pad
+            width: annotations.width
             implicitHeight: inside.height + 24
             Accessible.name: words.text
             onClicked: { lists.close(); lists.choose(modelData.key, modelData.y) }

@@ -732,6 +732,284 @@ TEST_CASE("signing in, syncing, a file when it is opened, and an annotation back
     }
 }
 
+TEST_CASE("a finger from the left side takes a page back, and is followed by it")
+{
+    Rig rig;
+    std::string pdf;
+    auto item = rig.addPaper("Paper", 5, &pdf);
+    auto* swipe = rig.find("swipe");
+    REQUIRE(swipe);
+    auto press = [&](QPoint at) { QTest::touchEvent(rig.window, rig.finger).press(1, at, rig.window); };
+    auto slide = [&](QPoint from, QPoint to, int steps, int each = 8) {
+        for (int i = 1; i <= steps; ++i) {
+            QTest::touchEvent(rig.window, rig.finger).move(1, from + (to - from) * i / steps, rig.window);
+            QTest::qWait(each);
+        }
+    };
+    auto release = [&](QPoint at) { QTest::touchEvent(rig.window, rig.finger).release(1, at, rig.window); };
+    auto settled = [&] {
+        return QTest::qWaitFor([&] { return swipe->property("over").value<QQuickItem*>() == nullptr; });
+    };
+
+    QMetaObject::invokeMethod(rig.window, "openDetails", Q_ARG(QVariant, qs(item)));
+    REQUIRE(QTest::qWaitFor([&] { return rig.find("itemPage") && rig.find("itemPage")->x() == 0; }));
+    QTest::qWait(450);
+    auto* page = rig.find("itemPage");
+    auto* under = rig.find("libraryPage");
+    CHECK_FALSE(under->isVisible());
+    // part of the way and still: both pages are where the finger has them; let go, it stays
+    press({8, 500});
+    slide({8, 500}, {150, 505}, 12);
+    CHECK(swipe->property("swiping").toBool());
+    CHECK(page->x() > 100);
+    CHECK(page->x() < 150);
+    CHECK(under->isVisible());
+    CHECK(under->x() < -60);
+    slide({150, 505}, {90, 505}, 8, 20);
+    QTest::qWait(150);
+    release({90, 505});
+    REQUIRE(settled());
+    CHECK(rig.find("itemPage") == page);
+    CHECK(page->x() == 0);
+    CHECK_FALSE(under->isVisible());
+    // up and down it is the page's own
+    press({20, 500});
+    slide({20, 500}, {24, 300}, 10);
+    CHECK_FALSE(swipe->property("swiping").toBool());
+    release({24, 300});
+    QTest::qWait(300);
+    // a quick one goes back, though short
+    press({8, 500});
+    slide({8, 500}, {120, 500}, 5, 5);
+    release({120, 500});
+    REQUIRE(QTest::qWaitFor([&] { return rig.find("itemPage") == nullptr; }));
+    CHECK(under->isVisible());
+    CHECK(under->x() == 0);
+    CHECK(under->property("dim").toReal() == 0);
+
+    // in the reader from its side only: elsewhere a finger draws
+    rig.openPdf(pdf);
+    rig.reader->setTool(Reader::Ink);
+    rig.drag({90, 500}, {300, 500});
+    CHECK(rig.annotations(pdf).size() == 1);
+    CHECK_FALSE(swipe->property("swiping").toBool());
+    press({8, 500});
+    slide({8, 500}, {330, 500}, 16);
+    release({330, 500});
+    REQUIRE(QTest::qWaitFor([&] { auto* p = rig.find("readerPage"); return !p || !p->isVisible(); }));
+    CHECK(rig.annotations(pdf).size() == 1);
+    // (nothing under the first page: a finger there takes out the collections)
+    QTest::qWait(300);
+    auto* drawer = rig.window->findChild<QObject*>("drawer");
+    REQUIRE(drawer);
+    rig.drag({60, 600}, {330, 600});
+    CHECK(QTest::qWaitFor([&] { return drawer->property("opened").toBool(); }));
+    rig.shot("drawer");
+    rig.window->close();  // (Android's back, with a popup open)
+    CHECK(QTest::qWaitFor([&] { return !drawer->property("visible").toBool(); }));
+    CHECK(rig.window->isVisible());
+}
+
+TEST_CASE("what was read last, at its place; light and dark by choice")
+{
+    Rig rig;
+    std::string a, b;
+    rig.addPaper("First", 12, &a);
+    rig.addPaper("Second", 3, &b);
+    CHECK(rig.app->recent().isEmpty());
+    rig.openPdf(a);
+    QMetaObject::invokeMethod(rig.view(), "goToPage", Q_ARG(QVariant, 5));
+    QTest::qWait(300);
+    CHECK(rig.view()->property("page").toInt() == 5);
+    QTest::keyClick(rig.window, Qt::Key_Back);
+    REQUIRE(QTest::qWaitFor([&] { return rig.find("readerPage") == nullptr; }));
+    rig.openPdf(b);
+    QTest::keyClick(rig.window, Qt::Key_Back);
+    REQUIRE(QTest::qWaitFor([&] { return rig.find("readerPage") == nullptr; }));
+    auto recent = rig.app->recent();
+    REQUIRE(recent.size() == 2);
+    CHECK(recent[0].toMap()["title"] == "Second");
+    CHECK(recent[1].toMap()["key"] == qs(a));
+    CHECK(recent[1].toMap()["progress"].toReal() == doctest::Approx(0.5).epsilon(0.1));
+    CHECK(rig.find("recent")->isVisible());
+    rig.shot("recent");
+    // the covers are drawn, and kept
+    REQUIRE(QTest::qWaitFor([&] {
+        std::error_code ec;
+        auto files = fs::directory_iterator(rig.dir / "covers", ec);
+        return !ec && std::distance(fs::begin(files), fs::end(files)) == 2;
+    }));
+    // one that is deleted is not offered any more
+    rig.lib.eraseItems(rig.library, {b});
+    REQUIRE(QTest::qWaitFor([&] { return rig.app->recent().size() == 1; }));
+
+    auto ground = [&] { return rig.window->property("color").value<QColor>().lightness(); };
+    rig.app->setAppearance(2);
+    REQUIRE(QTest::qWaitFor([&] { return ground() < 60; }));
+    rig.shot("dark-library");
+    rig.app->setAppearance(1);
+    REQUIRE(QTest::qWaitFor([&] { return ground() > 200; }));
+    CHECK(rig.config.get("/mobile/appearance", 0).get<int>() == 1);
+    rig.app->setAppearance(0);
+}
+
+TEST_CASE("reader: the bars leave while one reads on, and come back; to a page by its number")
+{
+    Rig rig;
+    std::string pdf;
+    rig.addPaper("Long", 40, &pdf);
+    rig.openPdf(pdf);
+    auto bars = [&] { return rig.view()->property("bars").toBool(); };
+    CHECK(bars());
+    rig.drag({200, 700}, {200, 300}, 10, 150);
+    CHECK_FALSE(bars());
+    QTest::qWait(350);
+    CHECK_FALSE(rig.find("tools")->isVisible());
+    rig.shot("bare");
+    rig.drag({200, 300}, {200, 450}, 10, 150);
+    CHECK(bars());
+    // a tap on the page
+    QTest::qWait(400);
+    rig.touch(QPoint(300, 500));
+    REQUIRE(QTest::qWaitFor([&] { return !bars(); }));
+    QTest::qWait(400);  // (not a double tap)
+    rig.touch(QPoint(300, 500));
+    REQUIRE(QTest::qWaitFor([&] { return bars(); }));
+    // with a tool they stay
+    QTest::qWait(400);
+    rig.app->setPenOnly(true);
+    rig.touch("tool-highlight");
+    rig.drag({200, 700}, {200, 300}, 10, 150);
+    CHECK(bars());
+    rig.touch("tool-highlight");  // again: its colours
+    REQUIRE(QTest::qWaitFor([&] { return rig.find("colors")->isVisible(); }));
+    rig.reader->setTool(Reader::Select);
+
+    CHECK(rig.reader->pageOf("12") == 11);
+    CHECK(rig.reader->pageOf("41") == -1);
+    CHECK(rig.reader->pageOf("") == -1);
+    rig.touch("readerMenu");
+    QTest::qWait(300);
+    rig.shot("reader-menu");
+    auto* ask = rig.window->findChild<QObject*>("pageAsk");
+    REQUIRE(ask);
+    QMetaObject::invokeMethod(rig.window, "back");
+    QMetaObject::invokeMethod(ask, "open");
+    REQUIRE(QTest::qWaitFor([&] { return ask->property("opened").toBool(); }));
+    rig.find("pageNumber")->setProperty("text", "23");
+    rig.shot("page-ask");
+    rig.accept();
+    QTest::qWait(300);
+    CHECK(rig.view()->property("page").toInt() == 22);
+}
+
+// Pictures of every page, for the README and to look at: OURNOTES_DEMO=<a library's
+// directory, copied first> OURNOTES_SHOTS=<dir> test_mobile -tc=pictures -ns
+TEST_CASE("pictures" * doctest::skip())
+{
+    fs::path demo = qEnvironmentVariable("OURNOTES_DEMO").toStdString();
+    bool wide = qEnvironmentVariableIsSet("OURNOTES_DEMO_WIDE");
+    REQUIRE(!demo.empty());
+    for (bool dark : {false, true}) {
+        TempDir copy;
+        fs::copy(demo, copy / "library", fs::copy_options::recursive);
+        Rig rig(false);
+        Library lib(copy / "library");
+        rig.context = std::make_unique<gui::AppContext>(rig.config, lib);
+        rig.engine = std::make_unique<QQmlApplicationEngine>();
+        addImages(rig.engine.get(), copy / "covers");
+        rig.config.set("/mobile/appearance", dark ? 2 : 1);
+        rig.engine->loadFromModule("OurNotesMobile", "Main");
+        rig.window = qobject_cast<QQuickWindow*>(rig.engine->rootObjects().first());
+        rig.app = rig.engine->singletonInstance<App*>("OurNotesMobile", "App");
+        wide ? rig.window->resize(1180, 820) : rig.window->resize(412, 870);
+        REQUIRE(QTest::qWaitForWindowExposed(rig.window));
+        auto shot = [&](const char* name) {
+            rig.shot((std::string(wide ? "w-" : "") + (dark ? "d-" : "") + name).c_str());
+        };
+        auto library = lib.defaultLibrary();
+        auto key = [&](const char* title) {
+            for (auto& i : lib.allItems(library))
+                if (jstr(i, "title").rfind(title, 0) == 0)
+                    return jstr(i, "key");
+            FAIL(title);
+            return std::string();
+        };
+        auto pdfOf = [&](const std::string& item) { return rig.app->pdfOf(qs(item)); };
+        rig.app->reading(pdfOf(key("On the Relative")), 1, 4);
+        rig.app->reading(pdfOf(key("Sketch of")), 2, 6);
+        rig.app->reading(pdfOf(key("On the Electrodynamics")), 0, 7);
+        QTest::qWait(900);  // (the covers are drawn)
+        shot("library");
+        if (!wide) {
+            rig.touch("menuButton");
+            QTest::qWait(400);
+            shot("drawer");
+            QMetaObject::invokeMethod(rig.window, "back");
+            QTest::qWait(400);
+        }
+        rig.touch("sortButton");
+        QTest::qWait(200);
+        shot("sort");
+        QMetaObject::invokeMethod(rig.window, "back");
+        QTest::qWait(300);
+        QMetaObject::invokeMethod(rig.window, "openDetails", Q_ARG(QVariant, qs(key("On the Electrodynamics"))));
+        QTest::qWait(700);
+        shot("item");
+        QMetaObject::invokeMethod(rig.window, "openPdf", Q_ARG(QVariant, pdfOf(key("On the Electrodynamics"))));
+        QTest::qWait(1200);
+        rig.reader = rig.find("readerPage")->findChild<Reader*>("reader");
+        shot("reader");
+        rig.touch("tool-ink");
+        rig.touch("tool-ink");
+        QTest::qWait(200);
+        shot("inks");
+        rig.touch("tool-select");
+        for (auto& a : lib.annotations(library, ss(pdfOf(key("On the Electrodynamics")))))
+            if (jstr(a, "annotationColor") == "#5fb236")
+                rig.reader->select(gui::jqs(a, "key"));
+        QTest::qWait(200);
+        shot("chosen");
+        rig.reader->select({});
+        QMetaObject::invokeMethod(rig.view(), "scrollTo", Q_ARG(QVariant, 0), Q_ARG(QVariant, 60));
+        QPoint word = rig.at(300, 330);
+        rig.reader->selectWord(300, 330);
+        QTest::qWait(200);
+        shot("words");
+        rig.reader->clearSelection();
+        rig.touch("listsButton");
+        QTest::qWait(500);
+        shot("contents");
+        rig.find("tabs")->setProperty("current", 1);
+        QTest::qWait(300);
+        shot("annotations");
+        QMetaObject::invokeMethod(rig.window, "back");
+        QTest::qWait(400);
+        if (!wide) {  // on its way back, under a finger
+            QTest::touchEvent(rig.window, rig.finger).press(1, {5, 500}, rig.window);
+            for (int x = 10; x < 190; x += 12) {
+                QTest::touchEvent(rig.window, rig.finger).move(1, {x, 500}, rig.window);
+                QTest::qWait(8);
+            }
+            shot("swipe");
+            QTest::touchEvent(rig.window, rig.finger).release(1, {190, 500}, rig.window);
+            QTest::qWait(500);
+        }
+        auto notes = rig.app->item(qs(key("On the Electrodynamics")))["notes"].toList();
+        REQUIRE(!notes.isEmpty());
+        for (auto& n : notes)
+            if (n.toMap()["title"].toString().startsWith("Reading"))
+                QMetaObject::invokeMethod(rig.window, "openNote", Q_ARG(QVariant, n.toMap()["key"]));
+        QTest::qWait(700);
+        shot("note");
+        QMetaObject::invokeMethod(rig.window, "openSettings");
+        QTest::qWait(700);
+        shot("settings");
+        rig.engine.reset();
+        rig.context.reset();
+    }
+}
+
 int main(int argc, char** argv)
 {
     qputenv("QT_IM_MODULE", "compose");  // (none of the desktop's)
