@@ -84,7 +84,7 @@ T.AbstractButton {
             T.AbstractButton {  // why it is among them; a note and a mark open there
                 id: why
                 objectName: "foundLine"
-                readonly property bool leads: row.foundAt.note !== undefined || row.foundAt.mark !== undefined
+                readonly property bool leads: row.foundAt.note !== undefined || row.foundAt.mark !== undefined || row.foundAt.words !== undefined
                 Layout.fillWidth: true
                 visible: row.found !== ""
                 enabled: leads

@@ -71,5 +71,13 @@ ScrollPage {
             leads: true
             onClicked: window.openTool("DuplicatesPage")
         }
+        CardRow {
+            objectName: "toolIndex"
+            line: true
+            icon_: "search"
+            text: qsTr("Rebuild Full-Text Index")
+            subtitle: App.indexStatus
+            onClicked: { App.rebuildIndex(); window.say(qsTr("The PDFs on this device are read again, to find words in them")) }
+        }
     }
 }

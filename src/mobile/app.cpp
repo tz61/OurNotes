@@ -25,6 +25,7 @@
 #include <thread>
 #include <utility>
 
+#include "core/fulltext.h"
 #include "core/hash.h"
 #include "core/reading_log.h"
 #include "core/schema.h"
@@ -89,13 +90,35 @@ App::App(QObject* parent) : QObject(parent), items_(this)
         }
         emit syncChanged();
     });
+    // The text of the PDFs here, for searches
+    auto indexed = [this] {
+        int files = 0;
+        for (auto& l : AppContext::get().library().libraries())
+            files += AppContext::get().library().fulltext().count(l.id);
+        indexStatus_ = files == 1 ? tr("1 file can be searched") : tr("%1 files can be searched").arg(files);
+        emit indexChanged();
+    };
+    connect(&indexer_, &gui::FulltextIndexer::progress, this, [this](int done, int total) {
+        indexStatus_ = tr("Reading %1 of %2…").arg(done).arg(total);
+        emit indexChanged();
+    });
+    connect(&indexer_, &gui::FulltextIndexer::finished, this, [this, indexed](int read) {
+        indexed();
+        if (read > 0 && !query_.trimmed().isEmpty())
+            refreshTimer_.start();
+    });
+    indexed();
+    indexer_.schedule(8000);
     connect(&sync_, &gui::SyncController::filesDownloaded, this, [this] {
+        indexer_.schedule(5000);
         items_.fileChanged({});
         refreshTimer_.start();  // (what shows an item says whether its files are here)
     });
     connect(&sync_, &gui::SyncController::fileDownloaded, this,
             [this](qint64, const QString& key, bool ok, const QString& error) {
                 items_.fileChanged(key);
+                if (ok)
+                    indexer_.schedule(5000);
                 if (ok && fileHere(key))
                     emit fileReady(key);
                 else

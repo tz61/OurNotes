@@ -84,6 +84,7 @@ struct Rig {
     explicit Rig(bool start = true)
     {
         config.set("/sync/files", "on_demand");
+        config.set("/fulltext/enabled", false);  // (no thread that reads PDFs meanwhile; its own test asks for it)
         library = lib.defaultLibrary();
         if (start)
             begin();
@@ -3638,3 +3639,40 @@ int main(int argc, char** argv)
 }
 
 #include "test_mobile.moc"
+
+TEST_CASE("words in the text of a PDF are found, and the line leads to them; the index is made again")
+{
+    Rig rig(false);
+    std::string pdf;
+    auto key = rig.addPaper("Bees", 1, &pdf);
+    writeTextPdf(rig.lib.attachmentFile(rig.library, *rig.lib.item(rig.library, pdf)),
+                 {{{72, 80, "The first page is about hives."}}, {{72, 80, "Nothing here."}}, {{72, 80, "On this one a drone waits for the summer to end."}}});
+    rig.lib.updateItem(rig.library, pdf, [](Json& d) { d.erase("md5"); });
+    rig.begin();
+    QTest::qWait(100);
+    CHECK(rig.app->property("indexStatus").toString() == "0 files can be searched");
+    rig.app->setQuery("drone");
+    QTest::qWait(250);
+    CHECK(rig.app->items()->rowCount() == 0);
+
+    QMetaObject::invokeMethod(rig.window, "openTools");
+    REQUIRE(QTest::qWaitFor([&] { return rig.find("toolIndex") != nullptr; }));
+    QTest::qWait(500);
+    rig.shot("tools-index");
+    rig.touch("toolIndex");
+    REQUIRE(QTest::qWaitFor([&] { return rig.app->property("indexStatus").toString() == "1 file can be searched"; }, 10000));
+    QMetaObject::invokeMethod(rig.window, "back");
+    REQUIRE(QTest::qWaitFor([&] { return rig.app->items()->rowCount() == 1; }));  // (the search is made again by itself)
+    CHECK(rig.app->items()->index(0, 0).data(ItemsModel::FoundRole).toString().startsWith("On page 3: "));
+    CHECK(rig.app->items()->index(0, 0).data(ItemsModel::FoundRole).toString().contains("a <b>drone</b> waits"));
+    QTest::qWait(500);
+    rig.shot("found-words");
+    rig.touch("foundLine");
+    REQUIRE(QTest::qWaitFor([&] { return rig.find("readerPage") != nullptr; }));
+    auto* reader = rig.find("readerPage")->findChild<Reader*>("reader");
+    REQUIRE(QTest::qWaitFor([&] { return !reader->property("foundPlace").toRectF().isEmpty(); }));
+    CHECK(reader->pageAt(reader->property("foundPlace").toRectF().center().y()) == 2);
+    CHECK(rig.find("findText")->property("text").toString() == "drone");
+    QTest::qWait(400);
+    rig.shot("found-pdf-there");
+}

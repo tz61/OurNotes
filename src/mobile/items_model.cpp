@@ -7,6 +7,7 @@
 #include <set>
 #include <tuple>
 
+#include "core/fulltext.h"
 #include "core/schema.h"
 #include "core/util.h"
 #include "gui/app_context.h"
@@ -125,7 +126,24 @@ ItemsModel::Found ItemsModel::look(const Row& r) const
         if (value.is_string() && name != "key" && name != "itemType" && name != "abstractNote" && name != "note")
             if (auto s = in(qs(schema::fieldLabel(name)), qs(value.get<std::string>())); !s.isEmpty())
                 return {s, {}};
-    return {};
+    // In the text of a PDF: a page's at most is made tidy, not a book's
+    auto inFile = [&](const std::string& file) -> Found {
+        const QString text = qs(lib.fulltext().text(library, file));
+        for (auto& w : words) {
+            const qsizetype at = text.indexOf(w, 0, Qt::CaseInsensitive);
+            if (at < 0)
+                continue;
+            const int page = int(text.left(at).count('\f'));
+            const qsizetype from = std::max<qsizetype>(text.lastIndexOf('\f', at) + 1, at - 200);
+            if (auto s = in(QObject::tr("On page %1").arg(page + 1), text.mid(from, at - from + w.size() + 300)); !s.isEmpty())
+                return {s, {{"file", qs(file)}, {"words", w}, {"page", page}}};
+        }
+        return {};
+    };
+    for (auto& c : lib.children(library, gui::ss(r.key), "attachment"))
+        if (auto s = inFile(jstr(c, "key")); !s.text.isEmpty())
+            return s;
+    return inFile(gui::ss(r.key));
 }
 
 fs::path ItemsModel::fileOf(const Row& r) const
@@ -162,7 +180,7 @@ void ItemsModel::load(int64_t libraryId, const std::string& collection, const QS
     std::set<std::string> found;
     bool searched = !query.trimmed().isEmpty();
     if (searched)  // what is found under an item (a note, a PDF, a comment) finds the item
-        for (auto& key : lib.search(libraryId, gui::ss(query), SearchMode::AllFields))
+        for (auto& key : lib.search(libraryId, gui::ss(query), SearchMode::Everything))
             found.insert(lib.topLevelKey(libraryId, key));
     std::set<std::string> in;
     if (!collection.empty())

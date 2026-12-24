@@ -16,7 +16,11 @@
 - New papers: by DOI, arXiv ID or ISBN, from a PDF, or shared from another app; an item's
   title, authors and other fields, its tags and its collections are changed on its page
 - What was read last, how far, and the time read today, together with the computer's
-- A search shows the words it found, in an abstract, a note or a highlight, and opens them there
+- A search shows the words it found, in an abstract, a note, a highlight or the text of a PDF,
+  and opens them there
+- *Tools*, as on the computer: sync history and conflicts, storage and sync status, reading
+  time, duplicates to merge, the full-text index
+- Several servers: add them in *Settings*, touch one to sync with it from then on
 - Two taps make a column as wide as the screen; *Fit to Text* leaves out the margins of every
   page; all pages of a PDF at a glance; a selection translated; a PDF shared with its annotations
 - On a tablet the contents stay beside the page, and a keyboard's keys work

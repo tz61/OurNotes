@@ -9,6 +9,7 @@
 #include <QtQmlIntegration/qqmlintegration.h>
 
 #include "gui/reading_timer.h"
+#include "gui/fulltext_indexer.h"
 #include "gui/sync_controller.h"
 #include "mobile/items_model.h"
 #include "mobile/tools.h"
@@ -44,6 +45,7 @@ class App : public QObject {
     Q_PROPERTY(QVariantList accounts READ accounts NOTIFY accountChanged)  // {id, server, username, active} of each server
     Q_PROPERTY(QString goingOver READ goingOver NOTIFY accountChanged)  // to this server, once the sync with the other has ended
     Q_PROPERTY(on::mobile::Tools* tools READ tools CONSTANT)
+    Q_PROPERTY(QString indexStatus READ indexStatus NOTIFY indexChanged)  // of the text in PDFs: "12 files", "Reading 3 of 20…"
     Q_PROPERTY(bool syncing READ syncing NOTIFY syncChanged)
     Q_PROPERTY(QString syncStatus READ syncStatus NOTIFY syncChanged)
     Q_PROPERTY(bool syncFailed READ syncFailed NOTIFY syncChanged)
@@ -132,6 +134,8 @@ public:
     // is used then, if there are any.
     Q_INVOKABLE void signOut(const QString& id = {});
     Tools* tools() { return &tools_; }
+    QString indexStatus() const { return indexStatus_; }
+    Q_INVOKABLE void rebuildIndex() { indexer_.rebuild(); }
     Q_INVOKABLE void sync() { sync_.syncNow(); }
     bool syncing() const { return sync_.isRunning(); }
     QString syncStatus() const { return syncStatus_; }
@@ -154,6 +158,7 @@ public:
     gui::SyncController& controller() { return sync_; }
 
 signals:
+    void indexChanged();
     void libraryChanged();
     void scopeChanged();
     void revisionChanged();
@@ -188,6 +193,8 @@ private:
     QString syncStatus_;
     std::string next_;  // the server to go over to
     Tools tools_{this};
+    gui::FulltextIndexer indexer_{this};
+    QString indexStatus_;
 };
 
 } // namespace on::mobile
