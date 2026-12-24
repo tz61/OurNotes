@@ -42,6 +42,7 @@
             android:name="org.ournotes.ShareActivity"
             android:label="OurNotes"
             android:theme="@android:style/Theme.Translucent.NoTitleBar"
+            android:launchMode="singleTop"
             android:taskAffinity=""
             android:excludeFromRecents="true"
             android:exported="true">

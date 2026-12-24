@@ -25,11 +25,22 @@ import java.util.UUID;
  * And the other way: a PDF of OurNotes given to another app.
  */
 public class ShareActivity extends Activity {
+    private int coming;  // intents whose files are being copied
+
     @Override
     protected void onCreate(Bundle state) {
         super.onCreate(state);
+        receive(getIntent());
+    }
+
+    @Override
+    protected void onNewIntent(Intent intent) {  // (another one while the first is copied)
+        super.onNewIntent(intent);
+        receive(intent);
+    }
+
+    private void receive(Intent intent) {
         final List<Uri> uris = new ArrayList<>();
-        Intent intent = getIntent();
         if (intent != null) {
             if (Intent.ACTION_SEND_MULTIPLE.equals(intent.getAction())) {
                 List<Uri> all = intent.getParcelableArrayListExtra(Intent.EXTRA_STREAM);
@@ -41,11 +52,14 @@ public class ShareActivity extends Activity {
                 uris.add(intent.getData());
             }
         }
+        ++coming;
         new Thread(() -> {
             for (Uri uri : uris)
                 if (uri != null && "content".equals(uri.getScheme()))
                     take(uri);
             runOnUiThread(() -> {
+                if (--coming > 0 || isFinishing())
+                    return;
                 Intent app = getPackageManager().getLaunchIntentForPackage(getPackageName());
                 if (app != null)
                     startActivity(app);
