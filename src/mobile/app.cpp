@@ -55,6 +55,7 @@ App::App(QObject* parent) : QObject(parent), items_(this)
 {
     auto& ctx = AppContext::get();
     sort_ = ctx.config().get("/mobile/sort", 0).get<int>();
+    searchIn_ = (SearchMode)std::clamp(ctx.config().get("/mobile/searchIn", (int)searchIn_).get<int>(), 0, 2);
     refreshTimer_.setSingleShot(true);
     refreshTimer_.setInterval(100);
     connect(&refreshTimer_, &QTimer::timeout, this, &App::refresh);
@@ -196,7 +197,7 @@ void App::chooseLibrary()
 
 void App::loadItems()
 {
-    items_.load(libraryId_, ss(collection_), tagged_, query_, (ItemsModel::Sort)std::clamp(sort_, 0, 3), inTrash_);
+    items_.load(libraryId_, ss(collection_), tagged_, query_, (ItemsModel::Sort)std::clamp(sort_, 0, 3), inTrash_, searchIn_);
 }
 
 QVariantList App::libraries() const
@@ -351,6 +352,19 @@ void App::setQuery(const QString& query)
     emit scopeChanged();
 }
 
+void App::setSearchIn(int where)
+{
+    if (where == searchIn() || where < 0 || where > 2)
+        return;
+    searchIn_ = (SearchMode)where;
+    auto& config = AppContext::get().config();
+    config.set("/mobile/searchIn", where);
+    config.save();
+    if (!query_.trimmed().isEmpty())
+        loadItems();
+    emit scopeChanged();
+}
+
 void App::setSort(int sort)
 {
     if (sort == sort_)
@@ -445,6 +459,7 @@ QVariantMap App::item(const QString& key) const
         if (!value.trimmed().isEmpty() && !elsewhere.count(f) && !elsewhere.count(b))
             fields << QVariantMap{{"name", qs(schema::fieldLabel(f))}, {"value", value}};
     }
+    const auto added = qs(isoToLocalDisplay(jstr(*d, "dateAdded")));  // "2026-12-23 19:12"
     QString pdf = pdfOf(key);
     QVariant reading;
     if (auto it = readAt.constFind(pdf); it != readAt.constEnd() && it->first > 1 && it->first <= it->second)
@@ -455,6 +470,7 @@ QVariantMap App::item(const QString& key) const
             {"type", qs(schema::typeLabel(type))},
             {"creators", creators.join(", ")},
             {"date", dateInWords(jqs(*d, "date"))},
+            {"added", dateInWords(added.section(' ', 0, 0)) + (added.contains(' ') ? ", " + added.section(' ', 1) : QString())},
             {"publication", qs(schema::getField(*d, "publicationTitle"))},
             {"abstract", jqs(*d, "abstractNote")},
             {"doi", jqs(*d, "DOI")},

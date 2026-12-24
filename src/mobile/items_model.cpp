@@ -119,6 +119,12 @@ ItemsModel::Found ItemsModel::look(const Row& r) const
         }
         return {};
     };
+    QStringList people;
+    for (auto& c : item->value("creators", Json::array()))
+        people << (jstr(c, "name").empty() ? (jqs(c, "firstName") + ' ' + jqs(c, "lastName")).trimmed() : jqs(c, "name"));
+    const auto where = std::get<SearchMode>(scope_);
+    if (where == SearchMode::TitleCreatorYear)  // (nowhere else was looked)
+        return {in(QObject::tr("By"), people.join(", ")), {}};
     if (auto s = in(QObject::tr("In the abstract"), jqs(*item, "abstractNote")); !s.isEmpty())
         return {s, {}};
     if (auto s = in(QObject::tr("In the note"), note(*item)); !s.isEmpty())
@@ -134,15 +140,14 @@ ItemsModel::Found ItemsModel::look(const Row& r) const
     for (auto& t : item->value("tags", Json::array()))
         if (auto s = in(QObject::tr("Tag"), jqs(t, "tag")); !s.isEmpty())
             return {s, {}};
-    QStringList people;
-    for (auto& c : item->value("creators", Json::array()))
-        people << (jstr(c, "name").empty() ? (jqs(c, "firstName") + ' ' + jqs(c, "lastName")).trimmed() : jqs(c, "name"));
     if (auto s = in(QObject::tr("By"), people.join(", ")); !s.isEmpty())
         return {s, {}};
     for (auto& [name, value] : item->items())
         if (value.is_string() && name != "key" && name != "itemType" && name != "abstractNote" && name != "note")
             if (auto s = in(qs(schema::fieldLabel(name)), qs(value.get<std::string>())); !s.isEmpty())
                 return {s, {}};
+    if (where != SearchMode::Everything)
+        return {};
     // In the text of a PDF: a page's at most is made tidy, not a book's
     auto inFile = [&](const std::string& file) -> Found {
         const QString text = qs(lib.fulltext().text(library, file));
@@ -183,7 +188,7 @@ void ItemsModel::fileChanged(const QString& attachment)
 }
 
 void ItemsModel::load(int64_t libraryId, const std::string& collection, const QStringList& tags, const QString& query, Sort sort,
-                      bool trash)
+                      bool trash, SearchMode where)
 {
     auto& lib = gui::AppContext::get().library();
     auto all = lib.itemRows(libraryId);
@@ -200,8 +205,12 @@ void ItemsModel::load(int64_t libraryId, const std::string& collection, const QS
     std::set<std::string> found;
     bool searched = !query.trimmed().isEmpty();
     if (searched)  // what is found under an item (a note, a PDF, a comment) finds the item
-        for (auto& key : lib.search(libraryId, gui::ss(query), SearchMode::Everything))
-            found.insert(trash && byKey.count(key) && byKey[key]->trashed ? key : lib.topLevelKey(libraryId, key));
+        for (auto& key : lib.search(libraryId, gui::ss(query), where)) {
+            auto of = trash && byKey.count(key) && byKey[key]->trashed ? key : lib.topLevelKey(libraryId, key);
+            // (among titles its own: what is marked in a PDF is the title of the mark)
+            if (where != SearchMode::TitleCreatorYear || of == key)
+                found.insert(of);
+        }
     std::set<std::string> in;
     if (!collection.empty())
         in = lib.collectionItemKeys(libraryId, collection, true);
@@ -271,7 +280,7 @@ void ItemsModel::load(int64_t libraryId, const std::string& collection, const QS
         }
         rows.push_back(std::move(row));
     }
-    auto scope = std::tuple(libraryId, collection, tags, query, sort, trash);
+    auto scope = std::tuple(libraryId, collection, tags, query, sort, trash, where);
     const bool same = scope == scope_ && !rows_.empty();
     if (!found_.empty()) {  // (what they show of it may be another text now)
         found_.clear();

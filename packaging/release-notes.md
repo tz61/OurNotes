@@ -19,6 +19,11 @@
 - While you read, scrolling takes the buttons away and no longer brings them back; a tap on the
   page does. Two taps still zoom, and leave the buttons as they are
 - Hold a word and move on without lifting the finger: the selection follows
+- A search looks in titles, authors and years, in every field, or in everything with the text of
+  the PDFs: choose it under the search field
+- On a turned phone, a PDF is beside the camera and no longer under it; so are menus
+- The page of an item says when it was published and when it was added, each by its name
+- The rows of the library are alike whatever the length of a title: authors and dates stay in line
 - A dialog opened from a menu has the keyboard at once
 
 **Everywhere**

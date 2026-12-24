@@ -38,6 +38,7 @@
 #include <set>
 #include <thread>
 
+#include "core/fulltext.h"
 #include "core/sync/engine.h"
 #include "gui/app_context.h"
 #include "gui/theme.h"
@@ -47,6 +48,7 @@
 #include "core/reading_log.h"
 #include "mobile/adder.h"
 #include "mobile/app.h"
+#include "mobile/items_model.h"
 #include "mobile/keyboard.h"
 #include "mobile/note_editing.h"
 #include "mobile/page_items.h"
@@ -2320,6 +2322,81 @@ TEST_CASE("the library: back, out of a search, then of a tag, then of a collecti
     CHECK_FALSE(back());
 }
 
+TEST_CASE("the library: searched by title, in every field, or in all there is; as it was chosen")
+{
+    Rig rig(false);
+    std::string pdf, marked;
+    auto titled = rig.addPaper("Ether and motion", 0, &pdf);
+    auto abstract = rig.addPaper("Another", 0);
+    rig.lib.updateItem(rig.library, abstract, [](Json& d) { d["abstractNote"] = "It is about ether."; });
+    auto noted = rig.addPaper("With a note", 0);
+    rig.lib.createNote(rig.library, "<p>Ether is the title of this note</p>", noted);
+    auto highlighted = rig.addPaper("With a mark", 0, &marked);
+    rig.lib.createItem(rig.library, Json{{"itemType", "annotation"}, {"parentItem", marked}, {"annotationType", "highlight"},
+        {"annotationText", "the ether"}, {"annotationColor", "#ffd400"}, {"annotationPageLabel", "1"}, {"annotationSortIndex", "00000|000000|00000"},
+        {"annotationPosition", R"({"pageIndex":0,"rects":[[72,600,200,640]]})"}});
+    auto inside = rig.addPaper("Only in its PDF", 0, &pdf);
+    rig.lib.fulltext().store(rig.library, pdf, "md5", "ether in the text", 1);
+    auto byAuthor = rig.addPaper("By somebody", 0);
+    rig.lib.updateItem(rig.library, byAuthor, [](Json& d) {
+        d["creators"].push_back(Json{{"creatorType", "author"}, {"firstName", "B."}, {"lastName", "Second"}});
+        d["creators"].push_back(Json{{"creatorType", "author"}, {"firstName", "C."}, {"lastName", "Etherington"}});
+        d["abstractNote"] = "Nothing on ether.";
+    });
+    rig.begin();
+    using Keys = std::set<std::string>;
+    auto listed = [&] {
+        QTest::qWait(300);
+        Keys keys;
+        auto* m = rig.app->items();
+        for (int i = 0; i < m->rowCount(); ++i)
+            keys.insert(ss(m->index(i, 0).data(ItemsModel::KeyRole).toString()));
+        return keys;
+    };
+    auto says = [&](const std::string& key) {
+        auto* m = rig.app->items();
+        for (int i = 0; i < m->rowCount(); ++i)
+            if (ss(m->index(i, 0).data(ItemsModel::KeyRole).toString()) == key)
+                return ss(m->index(i, 0).data(ItemsModel::FoundRole).toString());
+        return std::string("not listed");
+    };
+    auto* choice = rig.find("searchIn");
+    REQUIRE(choice);
+    CHECK_FALSE(choice->isVisible());
+    CHECK(rig.app->searchIn() == 2);
+    // it comes with the field
+    rig.touch("search");
+    REQUIRE(QTest::qWaitFor([&] { return choice->isVisible() && choice->parentItem()->height() > 47; }));
+    for (char c : std::string("ether"))
+        QTest::keyClick(rig.window, c);
+    CHECK(listed() == Keys{titled, abstract, noted, highlighted, inside, byAuthor});
+    CHECK(says(inside).find("On page 1") != std::string::npos);
+    rig.shot("search-in-all");
+    auto choose = [&](int i) {
+        const auto at = rig.place(choice);
+        rig.touch(QPointF(at.left() + at.width() * (i + 0.5) / 3, at.center().y()).toPoint());
+        REQUIRE(QTest::qWaitFor([&] { return rig.app->searchIn() == i; }));
+        CHECK(rig.find("search")->hasActiveFocus());  // (one goes on writing)
+    };
+    choose(0);
+    CHECK(listed() == Keys{titled, byAuthor});
+    CHECK(says(titled) == "");
+    CHECK(says(byAuthor).find("By") == 0);  // (not its abstract, where nobody looked)
+    rig.shot("search-in-titles");
+    choose(1);
+    CHECK(listed() == Keys{titled, abstract, noted, highlighted, byAuthor});
+    CHECK(says(abstract).find("In the abstract") == 0);
+    CHECK(says(noted).find("In a note") == 0);
+    rig.shot("search-in-fields");
+    // kept; away with the search
+    rig.touch("searchCancel");
+    REQUIRE(QTest::qWaitFor([&] { return !choice->isVisible(); }));
+    CHECK(listed().size() == 6);
+    CHECK(rig.config.get("/mobile/searchIn", 2).get<int>() == 1);
+    rig.app->setQuery("ether");
+    CHECK(listed().size() == 5);
+}
+
 TEST_CASE("the tags of an item, then the collections while the list glides: from their top")
 {
     Rig rig(false);
@@ -2343,6 +2420,75 @@ TEST_CASE("the tags of an item, then the collections while the list glides: from
     QTest::qWait(700);
     CHECK(tabs->property("current").toInt() == 1);
     CHECK(list->property("contentY").toReal() - list->property("originY").toReal() == doctest::Approx(0).epsilon(0.5));
+}
+
+TEST_CASE("the rows of the library are alike, whatever the length of the title: what is under it stays in line")
+{
+    Rig rig;
+    std::vector<std::string> keys = {
+        rig.addPaper("Short"),
+        rig.addPaper("A title that is so long that it goes on in a second line, and is cut short there because even that is not enough for it"),
+        rig.addPaper("\u4eff\u751f\u5730\u96f7\u4eba\u65e0\u6cd5\u89e6\u78b0\u7535\u5b50\u6ef4\u8721\u718a"),
+        rig.addPaper("\u4eff\u751f\u5730\u96f7\u4eba\u65e0\u6cd5\u89e6\u78b0\u7535\u5b50\u6ef4\u8721\u718a\uff0c\u4eff\u751f\u5730\u96f7\u4eba\u65e0\u6cd5\u89e6\u78b0\u7535\u5b50\u6ef4\u8721\u718a"),
+        rig.addPaper("By somebody"),
+    };
+    rig.lib.updateItem(rig.library, keys[4], [](Json& d) {
+        d["creators"] = Json::array({Json{{"creatorType", "author"}, {"name", "\u5b81\u6ce2\u97f3\u6e38\u540c\u597d\u4f1a"}}});
+    });
+    QTest::qWait(500);
+    auto part = [&](const std::string& key, const char* name) {
+        QList<QQuickItem*> todo{rig.row(key)};
+        while (!todo.isEmpty()) {
+            auto* item = todo.takeFirst();
+            if (item->objectName() == name)
+                return item;
+            todo += item->childItems();
+        }
+        FAIL("no such part");
+        return (QQuickItem*)nullptr;
+    };
+    auto from = [&](const std::string& key, const char* name) { return rig.place(part(key, name)).top() - rig.place(rig.row(key)).top(); };
+    auto baseline = [&](const std::string& key, const char* name) { return from(key, name) + part(key, name)->baselineOffset(); };
+    auto middle = [&](const std::string& key, const char* name) { return from(key, name) + part(key, name)->height() / 2; };
+    CHECK(part(keys[0], "rowTitle")->property("lineCount").toInt() == 1);
+    CHECK(part(keys[1], "rowTitle")->property("lineCount").toInt() == 2);
+    for (auto& key : keys) {
+        INFO(key);
+        CHECK(rig.row(key)->height() == 80);
+        CHECK(baseline(key, "added") == doctest::Approx(baseline(keys[0], "added")).epsilon(0.02));
+        CHECK(baseline(key, "rowSubtitle") == doctest::Approx(baseline(key, "added")).epsilon(0.02));
+        CHECK(middle(key, "rowInfo") == doctest::Approx(middle(key, "rowTitle")).epsilon(0.02));
+    }
+    rig.shot("rows-alike");
+}
+
+TEST_CASE("an item's page says when it was published and when it was added, each by its name")
+{
+    Rig rig;
+    auto key = rig.addPaper("Paper");
+    rig.lib.updateItem(rig.library, key, [](Json& d) {
+        d["date"] = "2017-06-12";
+        d["publicationTitle"] = "A Journal";
+        d["dateAdded"] = "2026-12-24T19:02:33Z";
+    });
+    auto shown = ss(qs(isoToLocalDisplay("2026-12-24T19:02:33Z")).section(' ', 1));  // (in this computer's time zone)
+    auto open = [&](const std::string& which) {
+        rig.call("openDetails", which);
+        REQUIRE(QTest::qWaitFor([&] { return rig.find("itemDates") != nullptr; }));
+        QTest::qWait(400);
+        return ss(rig.find("itemDates")->property("text").toString());
+    };
+    auto dates = open(key);
+    CHECK(startsWith(dates, "Published 12 June 2017\nAdded "));
+    CHECK(endsWith(dates, " December 2026, " + shown));
+    rig.shot("item-dates");
+    rig.call("back");
+    QTest::qWait(450);
+    // without a date of its own: when it was added alone
+    auto note = jstr(rig.lib.createNote(rig.library, "<p>A note</p>"), "key");
+    dates = open(note);
+    CHECK(startsWith(dates, "Added "));
+    CHECK(dates.find('\n') == std::string::npos);
 }
 
 TEST_CASE("an item's tags and collections, changed on its page")

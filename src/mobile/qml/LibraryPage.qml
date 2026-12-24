@@ -225,7 +225,8 @@ AppPage {
                         property real less: cancel.shown ? cancel.width - Theme.pad : 0
                         Behavior on less { NumberAnimation { duration: 180; easing.type: Easing.OutCubic } }
                         width: parent.width - 2 * Theme.pad - less
-                        hint: App.inTrash ? qsTr("Search the trash") : App.collection === "" ? qsTr("Titles, authors, notes…") : qsTr("Search %1").arg(App.collectionName)
+                        hint: activeFocus ? [qsTr("Titles, authors, years"), qsTr("Fields, tags, notes"), qsTr("Fields, notes, text of PDFs")][App.searchIn]
+                            : App.inTrash ? qsTr("Search the trash") : App.collection === "" ? qsTr("Titles, authors, notes…") : qsTr("Search %1").arg(App.collectionName)
                         onTypedChanged: App.query = typed
                         Component.onCompleted: page.searches = search
                         T.AbstractButton {
@@ -255,6 +256,23 @@ AppPage {
                                     font.pixelSize: Theme.body
                                 }
                             }
+                        }
+                    }
+                    Item {  // where it is looked for
+                        width: parent.width
+                        height: cancelled ? 0 : 48
+                        readonly property bool cancelled: !search.activeFocus && search.typed === ""
+                        visible: height > 0
+                        clip: true
+                        Behavior on height { NumberAnimation { duration: 180; easing.type: Easing.OutCubic } }
+                        Segments {
+                            objectName: "searchIn"
+                            x: Theme.pad
+                            y: 10
+                            width: parent.width - 2 * Theme.pad
+                            model: [qsTr("Title"), qsTr("All Fields"), qsTr("Everything")]
+                            current: App.searchIn
+                            onChosen: index => App.searchIn = index
                         }
                     }
                     Flow {  // only what has these tags

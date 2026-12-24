@@ -103,11 +103,23 @@ AppPage {
                     Text {
                         width: parent.width
                         visible: text !== ""
-                        text: [page.item.publication, page.item.date].filter(s => s).join(" · ")
+                        text: page.item.publication ?? ""
                         textFormat: Text.PlainText
                         wrapMode: Text.Wrap
                         color: Theme.soft
                         font.pixelSize: Theme.small
+                    }
+                    // when it came out, and when it came into the library
+                    Text {
+                        objectName: "itemDates"
+                        width: parent.width
+                        visible: text !== ""
+                        text: [page.item.date ? qsTr("Published %1").arg(page.item.date) : "", page.item.added ? qsTr("Added %1").arg(page.item.added) : ""].filter(s => s).join("\n")
+                        textFormat: Text.PlainText
+                        wrapMode: Text.Wrap
+                        color: Theme.soft
+                        font.pixelSize: Theme.small
+                        lineHeight: 1.15
                     }
                 }
             }

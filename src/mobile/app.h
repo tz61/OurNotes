@@ -39,6 +39,7 @@ class App : public QObject {
     Q_PROPERTY(QVariantList tags READ tags NOTIFY libraryChanged)  // {name, color}: those with one first, then the most used
     Q_PROPERTY(QStringList tagged READ tagged WRITE setTagged NOTIFY scopeChanged)  // only what has these
     Q_PROPERTY(QString query READ query WRITE setQuery NOTIFY scopeChanged)
+    Q_PROPERTY(int searchIn READ searchIn WRITE setSearchIn NOTIFY scopeChanged)  // 0 titles, authors and years, 1 every field, 2 PDFs too
     Q_PROPERTY(int sort READ sort WRITE setSort NOTIFY scopeChanged)
     Q_PROPERTY(QAbstractItemModel* items READ items CONSTANT)
     Q_PROPERTY(int revision READ revision NOTIFY revisionChanged)  // of the library: what shows items reads them again
@@ -89,6 +90,8 @@ public:
     void setTagged(const QStringList& tags);
     QString query() const { return query_; }
     void setQuery(const QString& query);
+    int searchIn() const { return (int)searchIn_; }
+    void setSearchIn(int where);
     int sort() const { return sort_; }
     void setSort(int sort);
     QAbstractItemModel* items() { return &items_; }
@@ -231,6 +234,7 @@ private:
     bool inTrash_ = false;
     QStringList tagged_;
     int sort_ = 0, revision_ = 0;
+    SearchMode searchIn_ = SearchMode::Everything;
     QString placeKept_;
     bool signingIn_ = false, syncFailed_ = false;
     bool unsent_ = false;  // changed here since the last sync

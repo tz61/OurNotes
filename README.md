@@ -338,7 +338,8 @@ certificate*). A PDF is downloaded when it is first opened and stays on the devi
 ![OurNotes on a phone: the library, a paper with its highlights, its page and a note](docs/images/phone.png)
 
 - The library: collections, tags, search, sorting, when each item was added, what was read last
-  with how far, light, dark or in the *HUD* theme. A search shows the words it found in an
+  with how far, light, dark or in the *HUD* theme. A search looks in titles, in every
+  field, or also in the text of the PDFs, and shows the words it found in an
   abstract, a note, a highlight or the text of a PDF, and a tap on them opens them there. A tap
   opens an item's PDF, or a web page in the browser; ⓘ shows its details. A swipe to the right
   goes back, from the edge as from the middle of a page.
