@@ -12,7 +12,6 @@ Column {
     Text {
         visible: text !== ""
         width: parent.width
-        leftPadding: 4
         bottomPadding: 8
         text: card.title
         textFormat: Text.PlainText
@@ -35,8 +34,6 @@ Column {
     Text {
         visible: text !== ""
         width: parent.width
-        leftPadding: 4
-        rightPadding: 4
         topPadding: 8
         text: card.remark
         textFormat: Text.PlainText

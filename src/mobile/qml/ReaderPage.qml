@@ -15,7 +15,23 @@ AppPage {
     // `topEdge`. The document goes under the bars, which can be away.
     property real zoom: 1
     property bool fits: true  // as wide as the screen, also after it is turned
-    readonly property real fitZoom: pdf.contentWidth > 0 ? flick.width / pdf.contentWidth : 1
+    // (the whole page, or its text with a little room at its sides)
+    property rect span: Qt.rect(0, 0, 0, 0)
+    readonly property bool byText: App.fitsText && span.width > 0
+    readonly property real pageZoom: pdf.contentWidth > 0 ? flick.width / pdf.contentWidth : 1
+    readonly property real fitZoom: byText ? Math.max(pageZoom, Math.min(flick.width / (span.width + 2 * beside), pageZoom * 3)) : pageZoom
+    readonly property real fitX: byText ? Math.max(0, (span.x + span.width / 2) * fitZoom - flick.width / 2) : 0
+    readonly property real beside: 9  // points
+    function fitText(on) {
+        App.fitsText = on
+        lookForText()
+        const y = topY
+        fits = true
+        zoom = fitZoom
+        scrollTo(fitX, 6 + y * zoom)
+        look()
+    }
+    function lookForText() { span = App.fitsText && pdf.ready ? pdf.textSpan() : Qt.rect(0, 0, 0, 0) }
     readonly property real leftEdge: Math.max(0, (flick.width - pdf.contentWidth * zoom) / 2)
     readonly property real topEdge: bar.height + 6
     readonly property real bottomEdge: window.safeBottom + 92
@@ -42,11 +58,23 @@ AppPage {
     function goToPage(n) { goTo(pdf.pageTop(n) + 24 / zoom - 6 / zoom) }
     function zoomAt(x, y, to) {
         const dx = docX(x), dy = docY(y)
-        zoom = Math.max(fitZoom * 0.5, Math.min(to, fitZoom * 10))
+        zoom = Math.max(pageZoom * 0.5, Math.min(to, pageZoom * 10))
         fits = Math.abs(zoom - fitZoom) < fitZoom * 0.02
         if (fits)
             zoom = fitZoom
-        scrollTo(dx * zoom + leftEdge - x, dy * zoom + topEdge - y)
+        scrollTo(fits ? fitX : dx * zoom + leftEdge - x, dy * zoom + topEdge - y)
+    }
+    // Two taps: the column under them as wide as the screen; again: the page
+    function zoomInto(x, y) {
+        const column = zoom < fitZoom * 1.15 || zoom < pageZoom * 1.15 ? pdf.columnAt(docX(x), docY(y)) : Qt.rect(0, 0, 0, 0)
+        const to = column.width > 60 ? Math.min(flick.width / (column.width + 2 * beside), pageZoom * 4) : 0
+        if (to > zoom * 1.12) {
+            // (the point that stays in its place while the column comes to have the screen's width)
+            const at = to * ((flick.contentX - leftEdge) / zoom - (column.x - beside)) / (1 - to / zoom)
+            zoomTo(at, y, to)
+        } else {
+            zoomTo(x, y, zoom < fitZoom * 1.15 ? pageZoom * 2 : fitZoom)
+        }
     }
     function refit() {
         if (!pdf.ready || flick.width <= 0 || flick.height <= 0)
@@ -57,9 +85,9 @@ AppPage {
         if (!placed) {
             placed = true
             const last = pdf.lastPlace()
-            scrollTo(0, last.y > 0 ? 6 + last.y * zoom : 0)
+            scrollTo(fitX, last.y > 0 ? 6 + last.y * zoom : 0)
         } else {
-            scrollTo(flick.contentX, 6 + y * zoom)
+            scrollTo(fits ? fitX : flick.contentX, 6 + y * zoom)
         }
         look()
     }
@@ -160,7 +188,7 @@ AppPage {
     Reader {
         id: pdf
         objectName: "reader"
-        onOpened: { view.placed = false; view.fits = true; Qt.callLater(view.refit) }
+        onOpened: { view.placed = false; view.fits = true; view.lookForText(); Qt.callLater(view.refit) }
         onGoTo: y => view.goTo(y)
         onFailed: message => window.say(message)
         onLinkTapped: url => { if (/^(https?|mailto):/.test(url)) Qt.openUrlExternally(url) }
@@ -278,7 +306,12 @@ AppPage {
             objectName: "touchArea"
             anchors.fill: parent
             property bool penSeen: false
+            // A finger that goes down the page goes straight down, not a little to the side as well
+            property int rail: 0  // 0: not known yet, 1: down or up, 2: anywhere
+            property real across: 0
+            property real along: 0
             begin: (x, y, pen) => {
+                rail = across = along = 0
                 glide.stop()
                 raise.stop()
                 zooming.stop()
@@ -306,16 +339,24 @@ AppPage {
             }
             onDoubleTapped: (x, y) => {
                 if (pdf.tool === Reader.Select)
-                    view.zoomTo(x, y, view.zoom < view.fitZoom * 1.4 ? view.fitZoom * 2 : view.fitZoom)
+                    view.zoomInto(x, y)
             }
             onHeld: (x, y) => { if (pdf.tool === Reader.Select) pdf.selectWord(view.docX(x), view.docY(y)) }
             onPanned: (dx, dy) => {
                 glide.stop()
-                view.travelled(view.moveTo(flick.contentX - dx, flick.contentY - dy))
+                if (rail === 0) {
+                    across += dx
+                    along += dy
+                    if (Math.abs(across) + Math.abs(along) > 14)
+                        rail = Math.abs(along) > 1.6 * Math.abs(across) ? 1 : 2
+                    if (rail === 2)
+                        dx = across  // (what was kept back)
+                }
+                view.travelled(view.moveTo(flick.contentX - (rail === 2 ? dx : 0), flick.contentY - dy))
             }
             onFlung: (vx, vy) => {
                 // (mostly down the page: not sideways at all)
-                if (Math.abs(vy) > 2 * Math.abs(vx) || flick.contentWidth <= flick.width)
+                if (rail === 1 || Math.abs(vy) > 2 * Math.abs(vx) || flick.contentWidth <= flick.width)
                     vx = 0
                 if (Math.max(Math.abs(vx), Math.abs(vy)) > 80)
                     glide.go(Math.max(-9000, Math.min(vx, 9000)), Math.max(-9000, Math.min(vy, 9000)))
@@ -437,8 +478,8 @@ AppPage {
                 Dots {
                     visible: pdf.editable
                     colors: pdf.colors.slice(0, 5)
-                    each: 34
-                    size: 24
+                    each: Math.min(42, (view.width - 184) / 5)
+                    size: 26
                     onChosen: color => pdf.markSelection(false, color)
                 }
                 IconButton { objectName: "underlineSelection"; visible: pdf.editable; name: "underline"; label: qsTr("Underline"); iconSize: 22; onClicked: pdf.markSelection(true, pdf.colorOf(Reader.Underline)) }
@@ -559,7 +600,7 @@ AppPage {
         z: 9
         width: parent.width
         height: window.safeTop
-        color: !Theme.dark ? "white" : pdf.dark ? "black" : Theme.ground
+        color: Theme.paper
     }
     TopBar {
         id: bar
@@ -567,7 +608,7 @@ AppPage {
         y: view.bars ? 0 : -height - 2
         Behavior on y { NumberAnimation { duration: 240; easing.type: Easing.OutCubic } }
         raised: true
-        ground: Theme.raised
+        ground: Theme.paper
         title: pdf.ready ? pdf.title : App.pdfTitle(view.key)
         subtitle: pdf.ready ? qsTr("%1 of %2").arg(pdf.pageLabel(view.page)).arg(pdf.pageCount) : ""
         titleShown: view.finding ? 0 : 1
@@ -609,8 +650,8 @@ AppPage {
                 x: parent.width - width - 4
                 y: parent.height + 4
                 MenuRow { menu: menu; icon_: "moon"; text: qsTr("Dark Pages"); chosen: pdf.dark; onClicked: pdf.dark = !pdf.dark }
-                MenuRow { menu: menu; icon_: "pages"; text: qsTr("Go to Page…"); onClicked: { pageNumber.text = ""; pageAsk.open(); pageNumber.forceActiveFocus() } }
-                MenuRow { menu: menu; icon_: "search"; text: qsTr("Find…"); onClicked: { view.finding = true; findText.forceActiveFocus() } }
+                MenuRow { menu: menu; icon_: "goto"; text: qsTr("Go to Page…"); onClicked: { pageNumber.text = ""; pageAsk.open(); pageNumber.forceActiveFocus() } }
+                MenuRow { menu: menu; objectName: "fitText"; visible: pdf.ready; icon_: "fit"; text: qsTr("Fit to Text"); chosen: App.fitsText; onClicked: view.fitText(!App.fitsText) }
                 MenuRow { menu: menu; visible: !view.fits; icon_: "contents"; text: qsTr("Fit the Width"); onClicked: view.zoomTo(view.width / 2, view.height / 2, view.fitZoom) }
                 MenuRow { menu: menu; objectName: "sharePdf"; visible: pdf.ready; icon_: "share"; text: qsTr("Share…"); onClicked: pdf.share() }
                 MenuRow { menu: menu; visible: pdf.item !== ""; icon_: "info"; text: qsTr("Details"); onClicked: window.openDetails(pdf.item) }
@@ -665,7 +706,7 @@ AppPage {
     Item {  // the tools
         id: tools
         objectName: "tools"
-        readonly property bool shown: view.bars && pdf.ready && pdf.editable && !view.choosing && !pdf.hasSelection && !translation.shown
+        readonly property bool shown: view.bars && pdf.ready && pdf.editable && !view.choosing && !view.finding && !pdf.hasSelection && !translation.shown
         visible: y < view.height
         anchors.horizontalCenter: parent.horizontalCenter
         width: toolRow.width + 16
@@ -943,6 +984,7 @@ AppPage {
         id: lists
         pdf: pdf
         page: view.page
+        place: view.topY + flick.height * 0.3 / view.zoom
         onGoTo: y => view.goTo(y)
         onChoose: (key, y) => {
             pdf.tool = Reader.Select

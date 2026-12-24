@@ -44,7 +44,8 @@ namespace {
 constexpr int kSaveAfter = 700;         // ms without a change
 constexpr size_t kUndone = 50;
 constexpr int kLargestPicture = 2000;   // pixels: a photo is put in no larger
-constexpr qreal kBelow = 6, kAboveHeading = 12;
+constexpr qreal kBelow = 7, kAboveHeading = 16;
+constexpr qreal kIndent = 28;  // of a list (Qt's own, 40, is much of a phone's line)
 
 // The room around paragraphs on a phone (not part of the note: it is not saved)
 QString styleSheet()
@@ -134,6 +135,7 @@ void NoteEditing::setInk(const QColor& ink)
         if (auto* doc = document()) {
             ++busy_;
             gui::adaptNoteColors(doc, ground_, link_);
+            dressTables();
             doc->markContentsDirty(0, doc->characterCount());
             --busy_;
         }
@@ -250,6 +252,7 @@ void NoteEditing::load(bool force)
     ++busy_;
     int at = target_->property("cursorPosition").toInt();
     doc->setDefaultStyleSheet(styleSheet());
+    doc->setIndentWidth(kIndent);
     doc->setHtml(gui::noteHtmlForEditor(html, library_, doc));
     // (pictures not here: Qt Quick would go to fetch them, and show the sign of a missing file)
     static const QRegularExpression picture("data-attachment-key=\"([A-Za-z0-9]+)\"");
@@ -258,6 +261,7 @@ void NoteEditing::load(bool force)
         if (auto a = lib.item(library_, ss(m.captured(1))); !a || !lib.attachmentFileExists(library_, *a))
             doc->addResource(QTextDocument::ImageResource, QUrl("attachment:" + m.captured(1)), QImage());
     gui::prepareNote(doc);
+    dressTables();
     gui::adaptNoteColors(doc, ground_, link_);
     doc->clearUndoRedoStacks();
     doc->setModified(false);
@@ -272,6 +276,14 @@ void NoteEditing::load(bool force)
     typing_.reset();
     target_->setProperty("cursorPosition", std::min(at, doc->characterCount() - 1));
     emit moved();
+}
+
+void NoteEditing::dressTables()
+{
+    auto* doc = document();
+    doc->setProperty(gui::kTableLineProperty, line_);
+    doc->setProperty(gui::kTableHeadProperty, head_);
+    gui::styleNoteTables(doc);
 }
 
 // Pictures not on this device yet, asked for once (what the server lacks stays missing)
@@ -728,6 +740,7 @@ void NoteEditing::paste()
                 first.setBlockFormat(bf);
         }
         evenOut(from, c.position());
+        dressTables();
     });
 }
 

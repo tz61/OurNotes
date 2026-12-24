@@ -315,6 +315,7 @@ TEST_CASE("library: items, search, collections, sorting, an item's page")
     CHECK(search->property("text").toString().isEmpty());
     CHECK_FALSE(hint->isVisible());
     REQUIRE(QTest::qWaitFor([&] { return rig.app->items()->rowCount() == 1; }));
+    CHECK(rig.app->items()->index(0, 0).data(ItemsModel::FoundRole) == "In a note: <b>wombat</b> habitat");
     rig.shot("searching");
     QInputMethodEvent dropped("", {});
     QCoreApplication::sendEvent(search, &dropped);
@@ -337,6 +338,10 @@ TEST_CASE("library: items, search, collections, sorting, an item's page")
     REQUIRE(QTest::qWaitFor([&] { return rig.find("itemPage") != nullptr; }));
     QTest::qWait(500);
     CHECK(rig.find("itemTitle")->property("text") == "A Second Paper");
+    REQUIRE(rig.find("readButton"));
+    CHECK(rig.find("readButton")->isVisible());
+    CHECK(rig.find("readButton")->property("text") == "Read");
+    CHECK_FALSE(rig.find("webButton")->isVisible());  // (no address)
     rig.shot("item");
     QTest::keyClick(rig.window, Qt::Key_Back);
     REQUIRE(QTest::qWaitFor([&] { return rig.find("itemPage") == nullptr; }));
@@ -348,6 +353,132 @@ TEST_CASE("library: items, search, collections, sorting, an item's page")
     REQUIRE(QTest::qWaitFor([&] { return rig.find("readerPage") != nullptr; }));
     QTest::qWait(500);
     CHECK(rig.find("stack")->property("depth").toInt() == 2);
+}
+
+TEST_CASE("what an item's page says: where one was, dates in words; why a search found it")
+{
+    Rig rig(false);
+    std::string pdf;
+    auto key = rig.addPaper("Bees", 12, &pdf);
+    rig.lib.updateItem(rig.library, key, [](Json& d) {
+        d["date"] = "1905-06-30";
+        d["url"] = "https://example.org/bees";
+        d["abstractNote"] = "What is known of <hives>, and of how the queen of one is chosen by all the others in the course of a long summer.";
+    });
+    rig.lib.createItem(rig.library, Json{{"itemType", "annotation"}, {"parentItem", pdf}, {"annotationType", "highlight"},
+        {"annotationText", "honey is made"}, {"annotationColor", "#ffd400"}, {"annotationPageLabel", "1"},
+        {"annotationSortIndex", "00000|000000|00000"}, {"annotationPosition", R"({"pageIndex":0,"rects":[[72,600,200,640]]})"}});
+    rig.config.set("/mobile/recent", Json::array({Json{{"library", rig.library}, {"key", pdf}, {"page", 6}, {"pages", 12}}}));
+    rig.begin();
+    auto item = rig.app->item(qs(key));
+    CHECK(item["date"] == "30 June 1905");
+    CHECK(item["reading"].toMap()["page"].toInt() == 7);
+    CHECK(item["files"].toList().first().toMap()["about"] == QString("12 pages \u00b7 1 annotation"));
+    QMetaObject::invokeMethod(rig.window, "openDetails", Q_ARG(QVariant, qs(key)));
+    REQUIRE(QTest::qWaitFor([&] { return rig.find("readButton") != nullptr; }));
+    QTest::qWait(500);
+    CHECK(rig.find("readButton")->property("text") == "Continue on Page 7 of 12");
+    CHECK(rig.find("webButton")->isVisible());
+    rig.shot("item-reading");
+    QMetaObject::invokeMethod(rig.window, "back");
+
+    auto found = [&](const QString& words) {
+        rig.app->setQuery(words);
+        QTest::qWait(250);
+        return rig.app->items()->rowCount() == 1 ? rig.app->items()->index(0, 0).data(ItemsModel::FoundRole).toString() : QString("(none)");
+    };
+    CHECK(found("bees") == "");  // (in the title: seen)
+    CHECK(found("hives") == "In the abstract: What is known of &lt;<b>hives</b>&gt;, and of how the queen of one is chosen by all the others in the course of a long summer.");
+    CHECK(found("bees queen").contains(QString::fromUtf8("In the abstract: …of <hives>, and of how the <b>queen</b> of").replace("<hives>", "&lt;hives&gt;")));
+    CHECK(found("honey") == "Marked: <b>honey</b> is made");
+}
+
+TEST_CASE("reader: two taps make a column as wide as the screen; the text as wide, always")
+{
+    Rig rig;
+    auto file = rig.dir / "columns.pdf";
+    std::vector<PdfTextLine> lines{{72, 60, "A Title over both of the columns, in one long line of words, to its end"}};
+    for (int i = 0; i < 20; ++i) {
+        lines.push_back({72, 100.0 + 14 * i, "Words of the left column, all as long."});
+        lines.push_back({330, 100.0 + 14 * i, "Words of the other one, just as long."});
+    }
+    writeTextPdf(file, {lines, lines});
+    auto pdf = jstr(rig.lib.importAttachment(rig.library, file, {}), "key");
+    rig.openPdf(pdf);
+    auto left = rig.reader->columnAt(150, 200), right = rig.reader->columnAt(400, 200);
+    CHECK(left.left() == doctest::Approx(72).epsilon(0.05));
+    CHECK(left.right() < 320);
+    CHECK(right.left() == doctest::Approx(330).epsilon(0.02));
+    CHECK(rig.reader->columnAt(400, 700).isNull());  // (no words there)
+    auto zoom = [&] { return rig.view()->property("zoom").toReal(); };
+    const qreal whole = zoom();
+    auto twice = [&](QPoint at) {
+        rig.touch(at);
+        QTest::qWait(60);
+        rig.touch(at);
+        QTest::qWait(500);
+    };
+    twice(rig.at(400, 200));
+    CHECK(zoom() == doctest::Approx(420 / (right.width() + 18)).epsilon(0.02));
+    CHECK(std::abs(rig.at(right.left(), 200).x() - 9 * zoom()) < 4);  // its left side, with a little room
+    rig.shot("column");
+    twice(rig.at(400, 200));
+    CHECK(zoom() == doctest::Approx(whole));
+    CHECK(std::abs(rig.at(0, 0).x()) <= 1);
+    // where there are no words: as before, twice as near
+    twice(rig.at(300, 700));
+    CHECK(zoom() == doctest::Approx(2 * whole).epsilon(0.02));
+    twice(rig.at(300, 700));
+    CHECK(zoom() == doctest::Approx(whole));
+
+    QMetaObject::invokeMethod(rig.view(), "fitText", Q_ARG(QVariant, true));
+    QTest::qWait(300);
+    CHECK(rig.app->fitsText());
+    auto span = rig.reader->textSpan();
+    CHECK(span.left() == doctest::Approx(72).epsilon(0.05));
+    CHECK(span.right() > right.right() - 1);
+    CHECK(zoom() == doctest::Approx(420 / (span.width() + 18)).epsilon(0.02));
+    CHECK(rig.at(span.left(), 100).x() > 0);
+    CHECK(rig.at(span.right(), 100).x() < 420);
+    rig.shot("fit-text");
+    // a finger down the page, not quite straight: the page goes straight
+    const int before = rig.at(72, 300).x();
+    rig.drag({200, 600}, {230, 400});
+    QTest::qWait(700);
+    CHECK(rig.at(72, 300).x() == before);
+    QMetaObject::invokeMethod(rig.view(), "fitText", Q_ARG(QVariant, false));
+    CHECK(zoom() == doctest::Approx(whole));
+}
+
+TEST_CASE("reader: a comment's sign is beside its line; a tap on it chooses what it is about")
+{
+    Rig rig;
+    std::string pdf;
+    rig.addPaper("Paper", 0, &pdf);
+    auto mark = [&](const char* rects, const char* comment, const char* color) {
+        return jstr(rig.lib.createItem(rig.library, Json{{"itemType", "annotation"}, {"parentItem", pdf}, {"annotationType", "highlight"},
+            {"annotationText", "Hello"}, {"annotationComment", comment}, {"annotationColor", color}, {"annotationPageLabel", "1"},
+            {"annotationSortIndex", "00000|000000|00000"}, {"annotationPosition", std::string(R"({"pageIndex":0,"rects":[)") + rects + "]}"}}), "key");
+    };
+    auto hello = mark("[72,695,130,722]", "a word", "#ffd400");
+    auto our = mark("[265,695,345,722]", "a name", "#a28ae5");
+    mark("[72,655,140,682]", "", "#5fb236");
+    rig.openPdf(pdf);
+    // the line "Hello World from OurNotes" ends at about 360 points: both signs are past it
+    auto page = page1(rig.reader);
+    const qreal k = page.width() / 612.0;
+    int colored = 0;
+    for (int y = int(70 * k); y < int(110 * k); ++y)
+        for (int x = int(361 * k); x < int(374 * k); ++x)
+            colored += page.pixelColor(x, y).saturation() > 60;
+    CHECK(colored > 40 * k * k);
+    for (int y = int(110 * k); y < int(140 * k); ++y)  // (no comment: no sign)
+        for (int x = int(290 * k); x < int(374 * k); ++x)
+            REQUIRE(page.pixelColor(x, y).lightness() > 250);
+    rig.shot("signs");
+    rig.touch(rig.at(366, 82));
+    QTest::qWait(400);
+    CHECK((rig.reader->selectedKey() == qs(hello) || rig.reader->selectedKey() == qs(our)));
 }
 
 TEST_CASE("a tablet shows the collections beside the items")
@@ -1584,7 +1715,7 @@ TEST_CASE("a formula higher than its line is whole in a table too")
         QMetaObject::invokeMethod(text, "positionToRectangle", Q_RETURN_ARG(QRectF, end), Q_ARG(int, at + 1));
         QPointF p = text->mapToScene(start.topLeft()), q = text->mapToScene(end.topLeft());
         int first = -1, last = -1;
-        for (int y = std::ceil(p.y()) - 3; y < p.y() + start.height() + 1; ++y)  // (inside the cell)
+        for (int y = std::ceil(p.y()) - 6; y < p.y() + start.height() + 1; ++y)  // (inside the cell)
             for (int x = int(p.x()) + 1; x < q.x() - 1; ++x)
                 if (seen.pixelColor(x, y).lightness() < 200) {
                     first = first < 0 ? y : first;

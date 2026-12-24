@@ -3,6 +3,7 @@
 #include <QFile>
 #include <QImage>
 #include <QImageReader>
+#include <QPainter>
 #include <QQuickTextureFactory>
 #include <QRunnable>
 
@@ -30,17 +31,43 @@ Known& known()
 
 class Response : public QQuickImageResponse, public QRunnable {
 public:
-    Response(fs::path dir, QString id) : dir_(std::move(dir)), id_(std::move(id)) { setAutoDelete(false); }
+    // what: "<id>?<radius>x<height>", in thousandths of the width it is shown at
+    Response(fs::path dir, const QString& what) : dir_(std::move(dir)), id_(what.section('?', 0, 0))
+    {
+        auto shape = what.section('?', 1).split('x');
+        radius_ = shape.value(0).toDouble() / 1000;
+        height_ = shape.value(1).toDouble() / 1000;
+        setAutoDelete(false);
+    }
     QQuickTextureFactory* textureFactory() const override { return QQuickTextureFactory::textureFactoryForImage(image_); }
     void cancel() override { cancelled_ = true; }  // (scrolled past)
     void run() override
     {
         if (!cancelled_)
-            image_ = load();
+            image_ = cut(load());
         emit finished();
     }
 
 private:
+    // As it is shown: the top of the page, with round corners
+    QImage cut(const QImage& page) const
+    {
+        if (page.isNull() || height_ <= 0)
+            return page;
+        QSizeF size(page.width(), page.width() * height_);
+        if (size.height() > page.height())
+            size = {page.height() / height_, qreal(page.height())};
+        QImage out(size.toSize(), QImage::Format_ARGB32_Premultiplied);
+        out.fill(Qt::transparent);
+        QPainter p(&out);
+        p.setRenderHint(QPainter::Antialiasing);
+        QBrush paper(page);
+        paper.setTransform(QTransform::fromTranslate((size.width() - page.width()) / 2, 0));
+        p.setPen(Qt::NoPen);
+        p.setBrush(paper);
+        p.drawRoundedRect(QRectF(out.rect()), radius_ * out.width(), radius_ * out.width());
+        return out;
+    }
     QImage load()
     {
         auto kept = dir_ / gui::fspath(id_ + ".jpg");
@@ -80,6 +107,7 @@ private:
 
     fs::path dir_;
     QString id_;
+    double radius_ = 0, height_ = 0;
     QImage image_;
     std::atomic<bool> cancelled_{false};
 };

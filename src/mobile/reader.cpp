@@ -7,6 +7,7 @@
 #include <QGuiApplication>
 #include <QImageReader>
 #include <QPainter>
+#include <QPainterPath>
 #include <QPointer>
 #include <QStandardPaths>
 #include <QThreadPool>
@@ -696,14 +697,122 @@ void Reader::paint(QPainter& p, int page, qreal scale)
                 p.drawPolyline(line);
             }
         }
-        // a comment on it: a small mark at its corner (a note is its own)
-        if (!onNext && !a.comment.isEmpty() && a.type != "note" && a.type != "text") {
-            QRectF b(at(a.bounds).topRight() + QPointF(-4, -5) * scale, QSizeF(9, 8) * scale);
-            p.setPen(QPen(c.darker(150), std::max(1.0, scale / 2)));
-            p.setBrush(c);
-            p.drawRoundedRect(b, 2 * scale, 2 * scale);
+        if (QRectF b = onNext ? QRectF() : badge(a); !b.isNull()) {
+            b = at(b);
+            const qreal u = b.width() / 9;
+            QPainterPath bubble;
+            bubble.addRoundedRect(b.adjusted(0, 0, 0, -1.6 * u), 2 * u, 2 * u);
+            QPainterPath tail;
+            tail.addPolygon(QPolygonF{{b.left() + 1.8 * u, b.bottom() - 2.4 * u}, {b.left() + 1.8 * u, b.bottom()},
+                                      {b.left() + 4.4 * u, b.bottom() - 2.4 * u}});
+            const bool bright = qGray(c.rgb()) > 150;
+            p.fillPath(bubble.united(tail), bright ? c.darker(112) : c);
+            p.setPen(QPen(bright ? QColor(0, 0, 0, 170) : QColor(255, 255, 255, 230), 0.8 * u, Qt::SolidLine, Qt::RoundCap));
+            for (qreal y : {2.2, 4.2})
+                p.drawLine(QPointF(b.left() + 2 * u, b.top() + y * u), QPointF(b.left() + (y < 3 ? 7 : 5.4) * u, b.top() + y * u));
         }
     }
+}
+
+// Beside the text the comment is about, past the end of its line: over no words. Of a drawing or
+// a picture at its upper right. (A note is its own sign, a text on the page its own comment.)
+QRectF Reader::badge(const Ann& a) const
+{
+    if (a.comment.isEmpty() || a.type == "note" || a.type == "text" || a.page < 0 || a.page >= pageCount())
+        return {};
+    if (auto it = badges_.find(a.key); it != badges_.end())
+        return it->second;
+    const QSizeF size(9, 8);
+    QPointF at = a.bounds.topRight() + QPointF(-3, -6);
+    if (!a.rects.empty() && doc_) {
+        auto& line = a.rects.front();
+        qreal end = line.right();
+        try {
+            for (auto& l : doc_->text(a.page).lines) {
+                QRectF r = toQ(l.box);
+                qreal shared = std::min(r.bottom(), line.bottom()) - std::max(r.top(), line.top());
+                // (the rest of its line, also when that is cut in pieces; not the next column's)
+                if (!l.vertical && shared > line.height() / 2 && r.left() < end + 9 && r.right() > end)
+                    end = r.right();
+            }
+        } catch (const std::exception&) {
+        }
+        at = {end + 2.5, line.center().y() - size.height() / 2};
+    }
+    at.setX(std::min(at.x(), places_[a.page].width() - size.width() - 1));
+    at.setY(std::max(at.y(), 1.0));
+    QRectF b(at, size);
+    for (auto& other : anns_)  // (two about one line: under each other)
+        if (auto it = badges_.find(other.key); it != badges_.end() && other.page == a.page && it->second.intersects(b))
+            b.moveTop(it->second.bottom() + 1);
+    return badges_[a.key] = b;
+}
+
+QRectF Reader::columnAt(qreal x, qreal y) const
+{
+    if (!doc_ || places_.empty())
+        return {};
+    const int page = pageAt(y);
+    const QPointF pt = onPage(page, {x, y});
+    std::vector<QRectF> near;
+    try {
+        for (auto& l : doc_->text(page).lines) {
+            QRectF r = toQ(l.box);
+            if (!l.vertical && r.width() > 20 && r.left() - 6 <= pt.x() && r.right() + 6 >= pt.x() && std::abs(r.center().y() - pt.y()) < 240)
+                near.push_back(r);
+        }
+    } catch (const std::exception&) {
+    }
+    if (near.empty())
+        return {};
+    // Where most of them begin (the more of it, the longer it is); a title over two columns is one of few
+    std::map<int, qreal> begins;
+    for (auto& r : near)
+        begins[int(std::lround(r.left() / 4))] += r.width();
+    const auto most = std::max_element(begins.begin(), begins.end(), [](auto& a, auto& b) { return a.second < b.second; });
+    const qreal left = most->first * 4.0 - 2;
+    std::vector<qreal> ends;
+    for (auto& r : near)
+        if (std::abs(r.left() - left) < 24)
+            ends.push_back(r.right());
+    std::sort(ends.begin(), ends.end());
+    const qreal right = ends[(ends.size() - 1) * 9 / 10];
+    return onDocument(page, {left, pt.y(), right - left, 0});
+}
+
+QRectF Reader::textSpan() const
+{
+    if (!doc_ || places_.empty())
+        return {};
+    const int pages = pageCount(), looked = std::min(pages, 8);
+    std::vector<std::pair<qreal, qreal>> spans;
+    for (int n = 0; n < looked; ++n) {
+        const int page = looked < 2 ? 0 : int(qint64(n) * (pages - 1) / (looked - 1));
+        qreal left = 1e9, right = -1e9;
+        try {
+            for (auto& l : doc_->text(page).lines)
+                if (QRectF r = toQ(l.box); !l.vertical && r.width() > 60) {
+                    left = std::min(left, r.left() + places_[page].left());
+                    right = std::max(right, r.right() + places_[page].left());
+                }
+        } catch (const std::exception&) {
+        }
+        if (right - left > 100)
+            spans.emplace_back(left, right);
+    }
+    if (spans.empty())
+        return {};
+    // (odd and even pages have their text at other places: both; a page that is unlike all others: not that)
+    std::vector<qreal> lefts, rights;
+    for (auto& [l, r] : spans) {
+        lefts.push_back(l);
+        rights.push_back(r);
+    }
+    std::sort(lefts.begin(), lefts.end());
+    std::sort(rights.begin(), rights.end());
+    const size_t odd = spans.size() > 4 ? 1 : 0;
+    const qreal left = lefts[odd], right = rights[rights.size() - 1 - odd];
+    return {left, 0, right - left, 0};
 }
 
 QImage Reader::pictureOf(const Ann& a)
@@ -802,6 +911,7 @@ void Reader::reload()
         std::equal(now.begin(), now.end(), anns_.begin(), [](const Json& a, const Ann& b) { return a == b.data; }))
         return;
     anns_.clear();
+    badges_.clear();
     for (auto& a : now)
         anns_.push_back(view(a));
     if (!selected_.isEmpty() && !ann(selected_))
@@ -821,6 +931,10 @@ const Reader::Ann* Reader::ann(const QString& key) const
 
 const Reader::Ann* Reader::annotationAt(int page, QPointF pt, qreal reach) const
 {
+    for (auto& a : anns_)
+        if (a.page == page)
+            if (QRectF b = badge(a); !b.isNull() && b.adjusted(-reach / 2, -reach / 3, reach / 2, reach / 3).contains(pt))
+                return &a;
     const Ann* text = nullptr;
     for (auto it = anns_.rbegin(); it != anns_.rend(); ++it) {
         auto& a = *it;

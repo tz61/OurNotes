@@ -8,6 +8,7 @@ AppPage {
     objectName: "itemPage"
     required property string key
     property var item: ({ files: [], notes: [], tags: [], collections: [], fields: [] })
+    readonly property bool hasPdf: (item.pdf ?? "") !== ""
     readonly property string address: item.doi ? "https://doi.org/" + item.doi : /^https?:/.test(item.url ?? "") ? item.url : ""
     function load() {
         const it = App.item(key)
@@ -36,7 +37,7 @@ AppPage {
             id: column
             x: Math.max(Theme.pad + window.safeLeft, (page.width - width) / 2)
             y: 6
-            width: Math.min(page.width - 2 * Theme.pad - window.safeLeft - window.safeRight, 760)
+            width: Math.min(page.width - 2 * Theme.pad - window.safeLeft - window.safeRight, 680)
             spacing: 22
 
             Row {  // what it is
@@ -71,7 +72,7 @@ AppPage {
                         width: parent.width
                         text: page.item.type ?? ""
                         textFormat: Text.PlainText
-                        color: Theme.kindColor(page.item.kind)
+                        color: Theme.soft
                         font.pixelSize: 13
                         font.weight: Font.DemiBold
                     }
@@ -110,33 +111,38 @@ AppPage {
                 }
             }
 
-            Row {  // what to do with it
-                visible: read.visible || web.visible
+            Row {  // what to do with it (asked of the item: a Row that is not shown shows nothing in it)
+                visible: page.hasPdf || page.address !== ""
                 width: parent.width
                 spacing: 10
                 PillButton {
-                    id: read
                     objectName: "readButton"
-                    visible: (page.item.pdf ?? "") !== ""
-                    width: web.visible ? (parent.width - 10) / 2 : parent.width
+                    visible: page.hasPdf
+                    width: parent.width - (page.address !== "" ? 62 : 0)
+                    implicitHeight: 50
                     icon_: "book"
-                    text: qsTr("Read")
+                    text: page.item.reading ? qsTr("Continue on Page %1 of %2").arg(page.item.reading.page).arg(page.item.reading.pages) : qsTr("Read")
                     onClicked: window.openPdf(page.item.pdf)
                 }
                 PillButton {
-                    id: web
+                    objectName: "webButton"
                     visible: page.address !== ""
-                    width: read.visible ? (parent.width - 10) / 2 : parent.width
+                    width: page.hasPdf ? 52 : parent.width
+                    implicitWidth: 52
+                    implicitHeight: 50
                     kind: "quiet"
                     icon_: "external"
-                    text: qsTr("Web Page")
+                    label: qsTr("Web Page")
+                    text: page.hasPdf ? "" : label
                     onClicked: Qt.openUrlExternally(page.address)
                 }
             }
 
             Card {
+                id: notes
                 title: qsTr("Notes")
-                visible: page.item.notes.length > 0 || adds.visible
+                readonly property bool more: App.editable && page.item.kind !== "note" && page.item.kind !== "attachment"
+                visible: page.item.notes.length > 0 || more
                 Repeater {
                     model: page.item.notes
                     CardRow {
@@ -151,9 +157,8 @@ AppPage {
                     }
                 }
                 CardRow {
-                    id: adds
                     objectName: "addNote"
-                    visible: App.editable && page.item.kind !== "note" && page.item.kind !== "attachment"
+                    visible: notes.more
                     line: page.item.notes.length > 0
                     icon_: "plus"
                     iconColor: Theme.accent
@@ -174,7 +179,7 @@ AppPage {
                         icon_: Theme.kindIcon(kind)
                         iconColor: Theme.kindColor(kind)
                         text: modelData.title
-                        subtitle: modelData.pdf ? modelData.here ? "" : qsTr("On the server: comes when it is opened")
+                        subtitle: modelData.pdf ? modelData.here ? modelData.about : qsTr("On the server: comes when it is opened")
                             : modelData.url !== "" ? modelData.url : qsTr("Opens on a computer")
                         leads: enabled
                         enabled: modelData.pdf || /^https?:/.test(modelData.url)
@@ -222,6 +227,8 @@ AppPage {
             Chips {
                 title: qsTr("Tags")
                 visible: page.item.tags.length > 0 || page.files
+                edits: page.files && page.item.tags.length > 0 ? "addTag" : ""
+                onEdit: filing.show(false)
                 Repeater {
                     model: page.item.tags
                     Chip {
@@ -234,17 +241,19 @@ AppPage {
                     }
                 }
                 Chip {
-                    objectName: "addTag"
-                    visible: page.files
+                    objectName: visible ? "addTag" : ""
+                    visible: page.files && page.item.tags.length === 0
                     acts: true
-                    icon_: page.item.tags.length > 0 ? "pen" : "plus"
-                    text: page.item.tags.length > 0 ? qsTr("Edit") : qsTr("Add a Tag")
+                    icon_: "plus"
+                    text: qsTr("Add a Tag")
                     onClicked: filing.show(false)
                 }
             }
             Chips {
                 title: qsTr("Collections")
                 visible: page.item.collections.length > 0 || page.files
+                edits: page.files && page.item.collections.length > 0 ? "addCollection" : ""
+                onEdit: filing.show(true)
                 Repeater {
                     model: page.item.collections
                     Chip {
@@ -257,11 +266,11 @@ AppPage {
                     }
                 }
                 Chip {
-                    objectName: "addCollection"
-                    visible: page.files
+                    objectName: visible ? "addCollection" : ""
+                    visible: page.files && page.item.collections.length === 0
                     acts: true
-                    icon_: page.item.collections.length > 0 ? "pen" : "plus"
-                    text: page.item.collections.length > 0 ? qsTr("Edit") : qsTr("Add to a Collection")
+                    icon_: "plus"
+                    text: qsTr("Add to a Collection")
                     onClicked: filing.show(true)
                 }
             }
@@ -309,16 +318,45 @@ AppPage {
     FilingSheet { id: filing; key: page.key; item: page.item }
 
     component Chips: Column {
+        id: group
         property string title
+        property string edits: ""  // the name of what changes them; empty: nothing does
         default property alias chips: flow.data
+        signal edit()
         width: column.width
-        Text {
-            leftPadding: 4
-            bottomPadding: 8
-            text: parent.title
-            color: Theme.soft
-            font.pixelSize: 13
-            font.weight: Font.DemiBold
+        Item {
+            width: parent.width
+            height: words_.height
+            Text {
+                id: words_
+                bottomPadding: 8
+                text: group.title
+                color: Theme.soft
+                font.pixelSize: 13
+                font.weight: Font.DemiBold
+            }
+            T.AbstractButton {
+                objectName: group.edits
+                visible: group.edits !== ""
+                anchors.right: parent.right
+                anchors.rightMargin: -10
+                y: words_.contentHeight / 2 - height / 2
+                implicitWidth: edit_.width + 20
+                implicitHeight: 40
+                Accessible.name: qsTr("Edit %1").arg(group.title)
+                onClicked: group.edit()
+                contentItem: Item {
+                    Text {
+                        id: edit_
+                        anchors.centerIn: parent
+                        text: qsTr("Edit")
+                        color: Theme.accent
+                        opacity: parent.parent.down ? 0.5 : 1
+                        font.pixelSize: Theme.small
+                        font.weight: Font.DemiBold
+                    }
+                }
+            }
         }
         Flow {
             id: flow

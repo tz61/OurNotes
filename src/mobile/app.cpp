@@ -2,10 +2,12 @@
 
 #include <QApplication>
 #include <QClipboard>
+#include <QCollator>
 #include <QCoreApplication>
 #include <QPalette>
 #include <QGuiApplication>
 #include <QPointer>
+#include <QRegularExpression>
 #include <QScreen>
 #include <QStyleHints>
 #include <QSysInfo>
@@ -197,14 +199,15 @@ QVariantList App::collections() const
         auto parent = jstr(c, "parentCollection");
         under.emplace(keys.count(parent) ? parent : std::string(), &c);
     }
+    QCollator names;
+    names.setNumericMode(true);  // ("Lecture 9" before "Lecture 10")
+    names.setCaseSensitivity(Qt::CaseInsensitive);
     QVariantList out;
     std::function<void(const std::string&, int)> add = [&](const std::string& parent, int depth) {
         std::vector<const Json*> here;
         for (auto [i, end] = under.equal_range(parent); i != end; ++i)
             here.push_back(i->second);
-        std::sort(here.begin(), here.end(), [](auto* a, auto* b) {
-            return jqs(*a, "name").localeAwareCompare(jqs(*b, "name")) < 0;
-        });
+        std::sort(here.begin(), here.end(), [&](auto* a, auto* b) { return names.compare(jqs(*a, "name"), jqs(*b, "name")) < 0; });
         for (auto* c : here) {
             if (depth > 30)
                 return;  // (two inside each other)
@@ -278,6 +281,18 @@ void App::setSort(int sort)
 
 // --- items -----------------------------------------------------------------------------------------
 
+// "1905-06-30" as people write it; a date in words, or a year, as it is
+static QString dateInWords(const QString& date)
+{
+    static const QRegularExpression iso(R"(^(\d{4})-(\d\d?)(?:-(\d\d?))?$)");
+    auto m = iso.match(date.trimmed());
+    if (!m.hasMatch())
+        return date;
+    bool day = !m.captured(3).isEmpty();
+    QDate d(m.captured(1).toInt(), m.captured(2).toInt(), day ? m.captured(3).toInt() : 1);
+    return d.isValid() ? QLocale(QLocale::English).toString(d, day ? "d MMMM yyyy" : "MMMM yyyy") : date;
+}
+
 QVariantMap App::item(const QString& key) const
 {
     auto& lib = AppContext::get().library();
@@ -289,11 +304,22 @@ QVariantMap App::item(const QString& key) const
     for (auto& c : d->value("creators", Json::array()))
         creators << (jstr(c, "name").empty() ? (jqs(c, "firstName") + ' ' + jqs(c, "lastName")).trimmed() : jqs(c, "name"));
     QVariantList files, notes;
+    QMap<QString, std::pair<int, int>> readAt;  // where its PDFs are read (from 1), of how many pages
+    if (auto recent = AppContext::get().config().get("/mobile/recent", Json::array()); recent.is_array())
+        for (auto& r : recent)
+            if (r.is_object() && jint(r, "library") == libraryId_)
+                readAt[jqs(r, "key")] = {(int)jint(r, "page") + 1, (int)jint(r, "pages")};
     auto addFile = [&](const Json& a) {
         auto mode = jstr(a, "linkMode");
         if (mode == "embedded_image" || jbool(a, "deleted") || jint(a, "deleted"))
             return;
+        QStringList about;
+        if (auto it = readAt.constFind(jqs(a, "key")); it != readAt.constEnd() && it->second > 1)
+            about << tr("%1 pages").arg(it->second);
+        if (auto n = lib.children(libraryId_, jstr(a, "key"), "annotation").size())
+            about << (n == 1 ? tr("1 annotation") : tr("%1 annotations").arg(n));
         files << QVariantMap{{"key", jqs(a, "key")},
+                             {"about", about.join(" · ")},
                              {"title", jqs(a, "title").isEmpty() ? jqs(a, "filename") : jqs(a, "title")},
                              {"pdf", jstr(a, "contentType") == "application/pdf" && mode != "linked_url"},
                              {"url", mode == "linked_url" ? jqs(a, "url") : QString()},
@@ -336,11 +362,15 @@ QVariantMap App::item(const QString& key) const
             fields << QVariantMap{{"name", qs(schema::fieldLabel(f))}, {"value", value}};
     }
     QString pdf = pdfOf(key);
+    QVariant reading;
+    if (auto it = readAt.constFind(pdf); it != readAt.constEnd() && it->first > 1 && it->first <= it->second)
+        reading = QVariantMap{{"page", it->first}, {"pages", it->second}};
     return {{"key", key},
+            {"reading", reading},
             {"title", type == "note" ? qs(on::noteTitle(jstr(*d, "note"))) : jqs(*d, "title")},
             {"type", qs(schema::typeLabel(type))},
             {"creators", creators.join(", ")},
-            {"date", jqs(*d, "date")},
+            {"date", dateInWords(jqs(*d, "date"))},
             {"publication", qs(schema::getField(*d, "publicationTitle"))},
             {"abstract", jqs(*d, "abstractNote")},
             {"doi", jqs(*d, "DOI")},
@@ -690,6 +720,18 @@ void App::setDownloadAll(bool all)
     emit settingsChanged();
     if (all && signedIn())
         sync_.syncNow();
+}
+
+bool App::fitsText() const { return AppContext::get().config().get("/mobile/fitsText", false).get<bool>(); }
+
+void App::setFitsText(bool on)
+{
+    if (on == fitsText())
+        return;
+    auto& config = AppContext::get().config();
+    config.set("/mobile/fitsText", on);
+    config.save();
+    emit settingsChanged();
 }
 
 bool App::penOnly() const { return AppContext::get().config().get("/mobile/penOnly", false).get<bool>(); }

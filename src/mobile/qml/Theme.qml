@@ -6,19 +6,21 @@ import OurNotesMobile
 QtObject {
     readonly property bool dark: App.appearance === 0 ? Application.styleHints.colorScheme === Qt.Dark : App.appearance === 2
 
-    readonly property color ground: dark ? "#0f1013" : "#f3f4f7"    // behind everything
-    readonly property color surface: dark ? "#1a1c21" : "#ffffff"   // cards
-    readonly property color raised: dark ? "#25282f" : "#ffffff"    // over the page: bars, menus, sheets
-    readonly property color fill: dark ? "#292c34" : "#e6e8ed"      // fields, chips, what is pressed
+    readonly property color paper: dark ? "#121317" : "#ffffff"     // what is read: the list, a note
+    readonly property color ground: dark ? "#121317" : "#f2f3f6"    // behind cards
+    readonly property color surface: dark ? "#1e2026" : "#ffffff"   // cards
+    readonly property color sheet: dark ? "#1a1c21" : "#f2f3f6"     // comes over the page, with cards on it
+    readonly property color raised: dark ? "#282b33" : "#ffffff"    // over all that: menus, tools, cards on a sheet
+    readonly property color fill: dark ? "#292c34" : "#e9ebf0"      // fields, chips, what is pressed
     readonly property color ink: dark ? "#eceef3" : "#15171c"
     readonly property color soft: dark ? "#a2a8b5" : "#5f6673"      // second lines
-    readonly property color faint: dark ? "#717886" : "#969dab"     // icons that wait
+    readonly property color faint: dark ? "#7f8695" : "#868e9d"     // icons that wait
     readonly property color line: dark ? "#1cffffff" : "#17000000"
     readonly property color accent: dark ? "#84a9ff" : "#2b5fdd"
     readonly property color overAccent: dark ? "#0c1b3f" : "#ffffff"
     readonly property color tint: dark ? "#3384a9ff" : "#1c2b5fdd"   // behind what is chosen
     readonly property color danger: dark ? "#ff8080" : "#cf2f3b"
-    readonly property color desk: dark ? "#1f2127" : "#dfe1e6"       // around a PDF's pages
+    readonly property color desk: dark ? "#24262c" : "#dfe1e6"       // around a PDF's pages
     readonly property color shade: dark ? "#8c000000" : "#59101420"  // over what waits behind a sheet
 
     readonly property int pad: 16

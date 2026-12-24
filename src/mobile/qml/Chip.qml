@@ -12,6 +12,9 @@ T.AbstractButton {
     property bool closes: false  // tapped, it goes
     implicitWidth: words.implicitWidth + 24 + (hue === "" ? 0 : 16) + (icon_ === "" ? 0 : 20) + (closes ? 20 : 0)
     implicitHeight: 32
+    containmentMask: QtObject {  // (more of it to touch than is seen)
+        function contains(p: point) : bool { return p.x >= -4 && p.x <= chip.width + 4 && p.y >= -6 && p.y <= chip.height + 6 }
+    }
     Accessible.name: text
     background: Rectangle {
         radius: height / 2

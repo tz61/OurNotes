@@ -10,6 +10,7 @@ T.AbstractButton {
     property bool on: false
     property int iconSize: 24
     property color color: Theme.ink
+    property real shift: 0   // of the icon, to the right: its lines end where the page's do
     property real round: 20  // of what is behind it
     Accessible.name: label
     implicitWidth: Theme.touch
@@ -18,6 +19,7 @@ T.AbstractButton {
     contentItem: Item {
         Icon {
             anchors.centerIn: parent
+            anchors.horizontalCenterOffset: button.shift
             name: button.name
             size: button.iconSize
             color: button.on ? Theme.accent : button.color
@@ -28,6 +30,7 @@ T.AbstractButton {
     background: Item {
         Rectangle {
             anchors.centerIn: parent
+            anchors.horizontalCenterOffset: button.shift / 2
             width: Math.min(40, button.width)
             height: 40
             radius: button.round

@@ -7,7 +7,8 @@ Sheet {
     id: lists
     objectName: "lists"
     required property Reader pdf
-    property int page: 0  // read now
+    property int page: 0    // read now
+    property real place: 0  // and what is there, in the document
     signal goTo(real y)
     signal choose(string key, real y)
     property bool filled: false
@@ -18,6 +19,7 @@ Sheet {
             outline.model = pdf.outline()
             tabs.current = outline.count > 0 ? 0 : 1
         }
+        outline.find()
         Qt.callLater(small.toPage)
     }
     Connections {
@@ -41,9 +43,21 @@ Sheet {
         bottomMargin: window.safeBottom + 12
         visible: tabs.current === 0
         clip: true
+        property int now: -1  // the part that is read
+        function find() {
+            let at = -1
+            for (let i = 0; i < count; ++i)
+                if (model[i].y <= lists.place && (at < 0 || model[i].y >= model[at].y))
+                    at = i
+            now = at
+            if (at >= 0)
+                Qt.callLater(() => positionViewAtIndex(at, ListView.Center))
+        }
         delegate: T.AbstractButton {
             id: entry
             required property var modelData
+            required property int index
+            readonly property bool now: index === outline.now
             width: outline.width
             implicitHeight: Math.max(46, name.implicitHeight + 24)
             Accessible.name: modelData.title
@@ -53,8 +67,8 @@ Sheet {
                 width: parent.width - 16
                 height: parent.height
                 radius: 12
-                color: Theme.ink
-                opacity: entry.down ? 0.06 : 0
+                color: entry.now ? Theme.tint : Theme.ink
+                opacity: entry.now ? 1 : entry.down ? 0.06 : 0
             }
             contentItem: Item {
                 Text {
@@ -65,7 +79,7 @@ Sheet {
                     text: entry.modelData.title
                     textFormat: Text.PlainText
                     wrapMode: Text.Wrap
-                    color: entry.modelData.depth === 0 ? Theme.ink : Theme.soft
+                    color: entry.now ? Theme.accent : Theme.ink
                     font.pixelSize: entry.modelData.depth === 0 ? Theme.body : 15
                     font.weight: entry.modelData.depth === 0 ? Font.Medium : Font.Normal
                 }
@@ -75,7 +89,7 @@ Sheet {
                     anchors.verticalCenter: parent.verticalCenter
                     text: entry.modelData.page
                     textFormat: Text.PlainText
-                    color: Theme.soft
+                    color: entry.now ? Theme.accent : Theme.soft
                     font.pixelSize: Theme.small
                 }
             }
@@ -169,6 +183,16 @@ Sheet {
         clip: true
         spacing: 8
         model: lists.visible ? lists.pdf.annotations : []
+        // It opens at what is marked where one reads
+        onVisibleChanged: if (visible) Qt.callLater(find)
+        function find() {
+            let at = -1
+            for (let i = 0; i < model.length && at < 0; ++i)
+                if (model[i].y >= lists.place - 40)
+                    at = i
+            if (count > 0)
+                positionViewAtIndex(at < 0 ? count - 1 : at, ListView.Beginning)
+        }
         delegate: T.AbstractButton {
             id: mark
             required property var modelData
@@ -178,7 +202,7 @@ Sheet {
             onClicked: { lists.close(); lists.choose(modelData.key, modelData.y) }
             background: Rectangle {
                 radius: 14
-                color: Theme.surface
+                color: Theme.raised
                 Rectangle { anchors.fill: parent; radius: 14; color: Theme.ink; opacity: mark.down ? 0.06 : 0 }
                 Rectangle { x: 12; y: 13; width: 4; height: parent.height - 26; radius: 2; color: mark.modelData.color }
             }

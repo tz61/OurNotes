@@ -13,6 +13,7 @@ T.AbstractButton {
     required property bool hasPdf
     required property bool here
     required property string cover
+    required property string found
     signal more()
     implicitHeight: Math.max(76, content.implicitHeight + 20)
     Accessible.name: title
@@ -77,6 +78,17 @@ T.AbstractButton {
                     font.pixelSize: 13
                     elide: Text.ElideRight
                 }
+            }
+            Text {  // why it is among them
+                Layout.fillWidth: true
+                visible: text !== ""
+                text: row.found
+                textFormat: Text.StyledText
+                color: Theme.soft
+                font.pixelSize: 13
+                wrapMode: Text.Wrap
+                maximumLineCount: 2
+                elide: Text.ElideRight
             }
         }
         IconButton {  // its notes, other files, fields

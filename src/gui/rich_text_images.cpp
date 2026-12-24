@@ -194,7 +194,7 @@ FittedImageHandler::Geometry FittedImageHandler::geometry(QTextDocument* doc, in
         if (table && img.verticalAlignment() == QTextCharFormat::AlignMiddle &&
             table->cellAt(pos).firstPosition() == block.position() &&
             !block.text().left(pos - block.position()).contains(QChar::LineSeparator)) {
-            qreal room = table->format().cellPadding();
+            qreal room = table->format().cellPadding() - (quick_ ? 3 : 0);  // (the phone's has more)
             qreal ascent = std::max(m.descent + halfX, m.ascent - room);
             // with no text in its paragraph to hold the line up, as high as text would be
             static const QRegularExpression text(QString("[^\\s") + QChar::ObjectReplacementCharacter + "]");

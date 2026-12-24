@@ -33,7 +33,7 @@ T.Drawer {
             width: parent.width + (sheet.side ? 24 : 0)
             height: parent.height + (sheet.side ? 0 : 24)
             radius: 22
-            color: Theme.ground
+            color: Theme.sheet
         }
     }
     Connections {

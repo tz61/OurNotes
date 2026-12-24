@@ -45,6 +45,7 @@ class App : public QObject {
     Q_PROPERTY(bool syncFailed READ syncFailed NOTIFY syncChanged)
     Q_PROPERTY(QDateTime lastSync READ lastSync NOTIFY syncChanged)  // the last one that went well
     Q_PROPERTY(bool downloadAll READ downloadAll WRITE setDownloadAll NOTIFY settingsChanged)
+    Q_PROPERTY(bool fitsText READ fitsText WRITE setFitsText NOTIFY settingsChanged)
     Q_PROPERTY(bool penOnly READ penOnly WRITE setPenOnly NOTIFY settingsChanged)
     Q_PROPERTY(int appearance READ appearance WRITE setAppearance NOTIFY settingsChanged)  // 0 the system's, 1 light, 2 dark
     Q_PROPERTY(QVariantList recent READ recent NOTIFY recentChanged)  // the PDFs read last
@@ -121,6 +122,8 @@ public:
     QDateTime lastSync() const;
     bool downloadAll() const;
     void setDownloadAll(bool all);
+    bool fitsText() const;  // a PDF's words are as wide as the screen, not its page
+    void setFitsText(bool on);
     bool penOnly() const;  // a finger scrolls, only a pen draws
     void setPenOnly(bool on);
     QString version() const;

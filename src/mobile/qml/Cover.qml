@@ -6,13 +6,13 @@ Item {
     id: cover
     property string source  // App.cover
     property string kind: "file"
-    property real round: 5
+    property real round: large ? 5 : 4
     readonly property bool large: width > 70
     readonly property bool shown: page.status === Image.Ready
     Rectangle {
         anchors.fill: parent
         visible: !cover.shown
-        radius: cover.round + 2
+        radius: cover.round
         // (as large as a page: a white one, with the sign small on it)
         color: cover.large ? Theme.surface : Qt.alpha(Theme.kindColor(cover.kind), Theme.dark ? 0.17 : 0.1)
         border.width: cover.large ? 1 : 0
@@ -36,7 +36,8 @@ Item {
         id: page
         anchors.fill: parent
         asynchronous: true
-        source: cover.source
+        source: cover.source === "" || cover.width <= 0 || cover.height <= 0 ? "" : cover.source + "?" + Math.round(1000 * cover.round / Math.max(1, cover.width)) + "x"
+            + Math.round(1000 * cover.height / Math.max(1, cover.width))
         fillMode: Image.PreserveAspectCrop
         verticalAlignment: Image.AlignTop
         mipmap: true
@@ -46,7 +47,8 @@ Item {
     Rectangle {
         anchors.fill: parent
         visible: cover.shown
+        radius: cover.round
         color: "transparent"
-        border.color: Theme.dark ? "#30ffffff" : "#24000000"
+        border.color: Theme.dark ? "#30ffffff" : "#1f000000"
     }
 }

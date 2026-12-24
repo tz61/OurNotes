@@ -65,9 +65,30 @@ Sheet {
         id: tabs
         objectName: "filingTabs"
         x: Theme.pad
-        width: parent.width - 2 * Theme.pad
+        width: done.x - x - 4
         model: [qsTr("Tags"), qsTr("Collections")]
         onChosen: { wanted.clear(); rows.again() }
+    }
+    T.AbstractButton {
+        id: done
+        objectName: "filingDone"
+        anchors.right: parent.right
+        anchors.verticalCenter: tabs.verticalCenter
+        implicitWidth: said.width + 2 * Theme.pad
+        implicitHeight: 44
+        Accessible.name: said.text
+        onClicked: filing.close()
+        contentItem: Item {
+            Text {
+                id: said
+                anchors.centerIn: parent
+                text: qsTr("Done")
+                color: Theme.accent
+                opacity: done.down ? 0.5 : 1
+                font.pixelSize: Theme.body
+                font.weight: Font.DemiBold
+            }
+        }
     }
     SearchField {
         id: wanted
@@ -129,21 +150,19 @@ Sheet {
             background: Rectangle { color: Theme.ink; opacity: row.down ? 0.06 : 0 }
             contentItem: Item {
                 Rectangle {
-                    visible: filing.ofTags
-                    x: 27
+                    visible: filing.ofTags && !!row.modelData.color
+                    x: 26
                     anchors.verticalCenter: parent.verticalCenter
-                    width: 11
-                    height: 11
-                    radius: 6
+                    width: 13
+                    height: 13
+                    radius: 7
                     color: row.modelData.color ? row.modelData.color : "transparent"
-                    border.width: row.modelData.color ? 0 : 1.5
-                    border.color: Theme.faint
                 }
                 Icon {
-                    visible: !filing.ofTags
+                    visible: !filing.ofTags || !row.modelData.color
                     x: 22 + row.depth * 18
                     anchors.verticalCenter: parent.verticalCenter
-                    name: "folder"
+                    name: filing.ofTags ? "tag" : "folder"
                     size: 21
                     color: row.on ? Theme.accent : Theme.soft
                 }

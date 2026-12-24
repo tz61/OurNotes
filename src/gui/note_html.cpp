@@ -168,12 +168,15 @@ void styleNoteTable(QTextTable* table)
     QTextTableFormat want = f;
     want.setBorder(1);
     want.setBorderStyle(QTextFrameFormat::BorderStyle_Solid);
-    want.setBorderBrush(QColor(128, 128, 128));  // a grey that shows on light and dark
+    // a grey that shows on light and dark; on the phone there is more room, and a fainter line
+    auto line = table->document()->property(kTableLineProperty).value<QColor>();
+    auto head = table->document()->property(kTableHeadProperty).value<QColor>();
+    want.setBorderBrush(line.isValid() ? line : QColor(128, 128, 128));
     want.setBorderCollapse(true);
     want.setCellSpacing(0);
-    want.setCellPadding(4);
-    want.setTopMargin(4);
-    want.setBottomMargin(4);
+    want.setCellPadding(line.isValid() ? 7 : 4);
+    want.setTopMargin(line.isValid() ? 8 : 4);
+    want.setBottomMargin(line.isValid() ? 14 : 4);
     if (want != f)
         table->setFormat(want);
     // each cell's content at the top of its row, as Zotero shows it (and as it is saved: a
@@ -181,11 +184,16 @@ void styleNoteTable(QTextTable* table)
     for (int r = 0; r < table->rows(); ++r)
         for (int c = 0; c < table->columns(); ++c) {
             auto cell = table->cellAt(r, c);
-            auto cf = cell.format().toTableCellFormat();
-            if (cell.row() != r || cell.column() != c || !cf.hasProperty(QTextFormat::TextVerticalAlignment))
-                continue;  // (a span's, or as it should be)
+            auto was = cell.format().toTableCellFormat(), cf = was;
+            if (cell.row() != r || cell.column() != c)
+                continue;  // (a span's)
             cf.clearProperty(QTextFormat::TextVerticalAlignment);
-            cell.setFormat(cf);
+            if (head.isValid() && r < f.headerRowCount())
+                cf.setBackground(head);
+            else if (head.isValid())
+                cf.clearBackground();
+            if (cf != was)
+                cell.setFormat(cf);
         }
 }
 

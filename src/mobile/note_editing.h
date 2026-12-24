@@ -39,6 +39,8 @@ class NoteEditing : public QObject {
     Q_PROPERTY(QColor ink MEMBER ink_ WRITE setInk)
     Q_PROPERTY(QColor ground MEMBER ground_)
     Q_PROPERTY(QColor linkColor MEMBER link_)
+    Q_PROPERTY(QColor lineColor MEMBER line_)  // of a table, and what its first row stands on
+    Q_PROPERTY(QColor headColor MEMBER head_)
     Q_PROPERTY(bool editable READ editable NOTIFY keyChanged)  // (a group's library may be read only)
     Q_PROPERTY(bool active MEMBER active_ WRITE setActive NOTIFY activeChanged)  // being written in
     // Where the cursor is
@@ -126,12 +128,13 @@ private:
     void evenOut(int from, int to);
     void create();
     void fetchPictures();
+    void dressTables();
     void placePicture(const gui::PictureFile& picture);
 
     QPointer<QQuickItem> target_;
     qint64 library_ = 0;
     QString key_, parentKey_, collection_;
-    QColor ink_, ground_{Qt::white}, link_;
+    QColor ink_, ground_{Qt::white}, link_, line_, head_;
     bool active_ = false;
     int busy_ = 0;  // (changing it here)
     QString saved_, shown_;  // the note as stored, and as this document writes it

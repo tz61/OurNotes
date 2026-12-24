@@ -40,6 +40,7 @@ Item {
                 visible: bar.leads
                 objectName: "back"
                 name: "back"
+                shift: -5
                 label: qsTr("Back")
                 onClicked: bar.back()
             }

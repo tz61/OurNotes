@@ -32,6 +32,9 @@ QString mathMarkupToImages(const QString& html);
 QString tableHeadersForEditor(const QString& html);
 // How tables look in a note: lines around the cells, some room in them, their contents at
 // the top of their rows. For a table just made, or one with new rows or columns.
+// On the phone (these set on the document, colours): lines as faint as its others, more room,
+// and a header row with a ground of its own.
+constexpr char kTableLineProperty[] = "noteTableLine", kTableHeadProperty[] = "noteTableHead";
 void styleNoteTable(QTextTable* table);
 void styleNoteTables(QTextDocument* doc);
 // A caption's text: smaller and gray (kCaptionProperty).

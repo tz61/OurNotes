@@ -10,6 +10,7 @@ AppPage {
     property string key: ""         // empty: a new one, with its first words
     property string parentKey: ""   // of a new one: what it is about
     property string collection: ""  // or where it is put
+    ground: Theme.paper
     title: { App.revision; return note.key === "" ? qsTr("New Note") : App.noteTitle(note.key) }
 
     NoteEditing {
@@ -18,8 +19,10 @@ AppPage {
         library: App.libraryId
         parentKey: page.parentKey
         collection: page.collection
-        ground: Theme.surface
+        ground: Theme.paper
         linkColor: Theme.accent
+        lineColor: Theme.dark ? "#3b3f49" : "#d3d7de"
+        headColor: Theme.dark ? "#1e2026" : "#f3f4f7"
         ink: Theme.ink
         target: text
         onFailed: message => window.say(message)
@@ -47,7 +50,6 @@ AppPage {
         return note.key !== ""  // (a new one left empty: gone with its page)
     }
 
-    Rectangle { anchors.fill: parent; color: Theme.surface }
     Flickable {
         maximumFlickVelocity: 8000  // (iOS: 2500 without it)
         id: flick
@@ -79,7 +81,7 @@ AppPage {
             objectName: "noteText"
             x: Math.max(20 + window.safeLeft, (flick.width - width) / 2)
             y: 8
-            width: Math.min(flick.width - 40 - window.safeLeft - window.safeRight, 820)
+            width: Math.min(flick.width - 40 - window.safeLeft - window.safeRight, 700)
             readOnly: !note.active
             textFormat: TextEdit.RichText
             wrapMode: TextEdit.Wrap
@@ -113,20 +115,27 @@ AppPage {
     }
     TopBar {
         id: bar
-        ground: Theme.surface
+        ground: Theme.paper
         title: page.title
         titleShown: note.active ? 0 : Math.max(0, Math.min(1, (flick.gone - 40) / 24))
         raised: flick.gone > 4
         onBack: { if (note.active) page.finish(); window.leave() }
         IconButton { visible: note.active; enabled: note.canUndo; name: "undo"; label: qsTr("Undo"); focusPolicy: Qt.NoFocus; onClicked: note.undo() }
         IconButton { visible: note.active; enabled: note.canRedo; name: "redo"; label: qsTr("Redo"); focusPolicy: Qt.NoFocus; onClicked: note.redo() }
-        PillButton {
-            objectName: "noteDone"
-            anchors.verticalCenter: parent.verticalCenter
+        Item {  // (it ends where the page's lines do)
             visible: note.active
-            implicitHeight: 36
-            text: qsTr("Done")
-            onClicked: page.finish()
+            width: done.width + 16
+            height: Theme.touch
+            PillButton {
+                id: done
+                objectName: "noteDone"
+                x: 6
+                anchors.verticalCenter: parent.verticalCenter
+                implicitHeight: 34
+                implicitWidth: 74
+                text: qsTr("Done")
+                onClicked: page.finish()
+            }
         }
         IconButton { objectName: "noteEdit"; visible: !note.active && note.editable; name: "pen"; label: qsTr("Edit"); onClicked: page.edit(-1) }
         IconButton {
@@ -154,6 +163,11 @@ AppPage {
     }
 
     // --- the bar over the keyboard -------------------------------------------------------------
+    component Tool: IconButton { focusPolicy: Qt.NoFocus; anchors.verticalCenter: parent.verticalCenter; iconSize: 22; round: 12; width: row.each }
+    component Gap: Item {
+        width: 11; height: 50
+        Rectangle { anchors.centerIn: parent; width: 1; height: 22; color: Theme.line }
+    }
     Rectangle {
         id: tools
         objectName: "noteTools"
@@ -181,17 +195,16 @@ AppPage {
         }
         Flickable {
             id: row
-            x: Math.max(window.safeLeft + 6, (parent.width - contentWidth) / 2)
-            width: Math.min(contentWidth, parent.width - window.safeLeft - window.safeRight - 12)
+            readonly property real room: parent.width - window.safeLeft - window.safeRight - 12 - always.width
+            // (where they have no room, one is cut in half: there is more)
+            readonly property real each: room >= 10 * 42 + 11 ? 42 : (room - 11) / 8.5
+            x: window.safeLeft + 6 + Math.max(0, (room - contentWidth) / 2)
+            width: Math.min(contentWidth, room)
+            clip: contentWidth > width
             height: 50
             contentWidth: buttons.width
             flickableDirection: Flickable.HorizontalFlick
             boundsBehavior: Flickable.DragOverBounds
-            component Tool: IconButton { focusPolicy: Qt.NoFocus; anchors.verticalCenter: parent.verticalCenter; iconSize: 22; round: 12; width: 42 }
-            component Gap: Item {
-                width: 11; height: 50
-                Rectangle { anchors.centerIn: parent; width: 1; height: 22; color: Theme.line }
-            }
             Row {
                 id: buttons
                 height: 50
@@ -225,17 +238,23 @@ AppPage {
                 Tool { objectName: "noteBullets"; name: "contents"; label: qsTr("Bullets"); on: note.list === 1; onClicked: note.toggleList(1) }
                 Tool { name: "numbers"; label: qsTr("Numbers"); on: note.list === 2; onClicked: note.toggleList(2) }
                 Tool { name: "quote"; label: qsTr("Quote"); on: note.quote; onClicked: note.toggleQuote() }
-                Gap {}
-                Tool {
-                    objectName: "noteFormula"
-                    name: "formula"; label: qsTr("Formula")
-                    onClicked: formula.ask(text.selectedText, false, false, (latex, display) => note.putFormula(latex, display))
-                }
                 Tool { name: "picture"; label: qsTr("Picture"); onClicked: note.hasPhotoLibrary() ? pictureMenu.open() : pictures.open() }
                 Tool {
                     name: "link"; label: qsTr("Link"); on: note.link() !== ""
                     onClicked: line.ask(qsTr("Link"), note.link(), "https://", address => note.setLink(address))
                 }
+            }
+        }
+        Row {  // whatever the rest is scrolled to
+            id: always
+            x: row.x + row.width
+            height: 50
+            Gap {}
+            Tool {
+                width: 42
+                objectName: "noteFormula"
+                name: "formula"; label: qsTr("Formula")
+                onClicked: formula.ask(text.selectedText, false, false, (latex, display) => note.putFormula(latex, display))
             }
         }
     }

@@ -9,9 +9,11 @@ T.TextField {
     property string icon_: ""
     property bool secret: false  // hidden, with an eye to show it
     property bool shown: false
+    property bool inCard: false  // a row of a Card, as a CardRow is
+    property bool line: false    // over it
     width: parent ? parent.width : 0
-    implicitHeight: 52
-    leftPadding: icon_ === "" ? 16 : 48
+    implicitHeight: inCard ? 54 : 52
+    leftPadding: icon_ === "" ? 16 : inCard ? 56 : 48
     rightPadding: secret ? 48 : 16
     verticalAlignment: TextInput.AlignVCenter
     font.pixelSize: Theme.body
@@ -23,9 +25,10 @@ T.TextField {
     Accessible.name: placeholderText
     background: Rectangle {
         radius: 14
-        color: Theme.surface
-        border.width: field.activeFocus ? 2 : 1
+        color: field.inCard ? "transparent" : Theme.surface
+        border.width: field.inCard ? 0 : field.activeFocus ? 2 : 1
         border.color: field.activeFocus ? Theme.accent : Theme.line
+        Rectangle { visible: field.line; x: 56; width: parent.width - x; height: 1; color: Theme.line }
     }
     Text {
         x: field.leftPadding
@@ -38,7 +41,18 @@ T.TextField {
         font: field.font
         elide: Text.ElideRight
     }
+    Rectangle {
+        visible: field.inCard
+        x: 14
+        anchors.verticalCenter: parent.verticalCenter
+        width: 30
+        height: 30
+        radius: 9
+        color: Qt.alpha(Theme.accent, Theme.dark ? 0.2 : 0.12)
+        Icon { anchors.centerIn: parent; name: field.icon_; size: 19; color: Theme.accent }
+    }
     Icon {
+        visible: !field.inCard
         x: 14
         anchors.verticalCenter: parent.verticalCenter
         name: field.icon_

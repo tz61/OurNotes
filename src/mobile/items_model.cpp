@@ -1,11 +1,14 @@
 #include "mobile/items_model.h"
 
+#include <QRegularExpression>
+
 #include <algorithm>
 #include <map>
 #include <set>
 #include <tuple>
 
 #include "core/schema.h"
+#include "core/util.h"
 #include "gui/app_context.h"
 #include "gui/common.h"
 #include "mobile/covers.h"
@@ -33,6 +36,12 @@ QVariant ItemsModel::data(const QModelIndex& index, int role) const
         auto file = fileOf(r);
         return !file.empty() && fs::is_regular_file(file, ec);
     }
+    case FoundRole: {
+        if (std::get<3>(scope_).trimmed().isEmpty())
+            return QString();
+        auto it = found_.find(r.key);
+        return it != found_.end() ? it->second : found_[r.key] = found(r);
+    }
     case CoverRole: return r.pdf ? Covers::url(qs(r.file), fileOf(r)) : QString();
     default: return {};
     }
@@ -41,7 +50,76 @@ QVariant ItemsModel::data(const QModelIndex& index, int role) const
 QHash<int, QByteArray> ItemsModel::roleNames() const
 {
     return {{KeyRole, "key"}, {TitleRole, "title"}, {SubtitleRole, "subtitle"}, {KindRole, "kind"},
-            {HasPdfRole, "hasPdf"}, {HereRole, "here"}, {CoverRole, "cover"}};
+            {HasPdfRole, "hasPdf"}, {HereRole, "here"}, {CoverRole, "cover"}, {FoundRole, "found"}};
+}
+
+QString ItemsModel::found(const Row& r) const
+{
+    const auto library = std::get<0>(scope_);
+    QStringList words = std::get<3>(scope_).split(QRegularExpression("[\\s\"]+"), Qt::SkipEmptyParts);
+    words.removeIf([&](const QString& w) {
+        return r.title.contains(w, Qt::CaseInsensitive) || r.subtitle.contains(w, Qt::CaseInsensitive);
+    });
+    if (words.isEmpty())
+        return {};
+    auto& lib = gui::AppContext::get().library();
+    auto item = lib.item(library, gui::ss(r.key));
+    if (!item)
+        return {};
+    auto in = [&](const QString& where, QString text) -> QString {
+        text = text.simplified();
+        for (auto& w : words) {
+            qsizetype at = text.indexOf(w, 0, Qt::CaseInsensitive);
+            if (at < 0)
+                continue;
+            constexpr int kBefore = 28, kAfter = 90;
+            qsizetype from = std::max<qsizetype>(0, at - kBefore), to = std::min(text.size(), at + w.size() + kAfter);
+            if (from > 0)  // (whole words)
+                if (auto space = text.indexOf(' ', from); space >= 0 && space < at)
+                    from = space + 1;
+            return QString("%1: %2%3<b>%4</b>%5%6")
+                .arg(where, from > 0 ? QString("…") : QString(), text.mid(from, at - from).toHtmlEscaped(),
+                     text.mid(at, w.size()).toHtmlEscaped(), text.mid(at + w.size(), to - at - w.size()).toHtmlEscaped(),
+                     to < text.size() ? QString("…") : QString());
+        }
+        return {};
+    };
+    using gui::jqs;
+    auto note = [&](const Json& n) { return qs(htmlToText(jstr(n, "note"))); };
+    auto marked = [&](const std::string& file) -> QString {
+        for (auto& a : lib.annotations(library, file)) {
+            if (auto s = in(QObject::tr("In a comment"), jqs(a, "annotationComment")); !s.isEmpty())
+                return s;
+            if (auto s = in(QObject::tr("Marked"), jqs(a, "annotationText")); !s.isEmpty())
+                return s;
+        }
+        return {};
+    };
+    if (auto s = in(QObject::tr("In the abstract"), jqs(*item, "abstractNote")); !s.isEmpty())
+        return s;
+    if (auto s = in(QObject::tr("In the note"), note(*item)); !s.isEmpty())
+        return s;
+    for (auto& c : lib.children(library, gui::ss(r.key), "note"))
+        if (auto s = in(QObject::tr("In a note"), note(c)); !s.isEmpty())
+            return s;
+    for (auto& c : lib.children(library, gui::ss(r.key), "attachment"))
+        if (auto s = marked(jstr(c, "key")); !s.isEmpty())
+            return s;
+    if (auto s = marked(gui::ss(r.key)); !s.isEmpty())
+        return s;
+    for (auto& t : item->value("tags", Json::array()))
+        if (auto s = in(QObject::tr("Tag"), jqs(t, "tag")); !s.isEmpty())
+            return s;
+    QStringList people;
+    for (auto& c : item->value("creators", Json::array()))
+        people << (jstr(c, "name").empty() ? (jqs(c, "firstName") + ' ' + jqs(c, "lastName")).trimmed() : jqs(c, "name"));
+    if (auto s = in(QObject::tr("By"), people.join(", ")); !s.isEmpty())
+        return s;
+    for (auto& [name, value] : item->items())
+        if (value.is_string() && name != "key" && name != "itemType" && name != "abstractNote" && name != "note")
+            if (auto s = in(qs(schema::fieldLabel(name)), qs(value.get<std::string>())); !s.isEmpty())
+                return s;
+    return {};
 }
 
 fs::path ItemsModel::fileOf(const Row& r) const
@@ -146,6 +224,7 @@ void ItemsModel::load(int64_t libraryId, const std::string& collection, const QS
     if (same && rows == rows_)
         return;
     scope_ = scope;
+    found_.clear();
     // (what changed in it, a sync say, leaves the list where it is scrolled to)
     size_t before = 0, after = 0;
     const size_t least = std::min(rows.size(), rows_.size());

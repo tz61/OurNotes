@@ -7,12 +7,12 @@ T.AbstractButton {
     id: button
     property string kind: "main"
     property string icon_: ""
+    property string label: text
     property bool waits: false  // turns while what it began goes on
-    readonly property color ink: kind === "main" ? Theme.overAccent : kind === "danger" ? Theme.danger : Theme.accent
+    readonly property color ink: !enabled && !waits ? Theme.faint : kind === "main" ? Theme.overAccent : kind === "danger" ? Theme.danger : Theme.accent
     implicitWidth: Math.max(88, row.implicitWidth + 36)
     implicitHeight: 48
-    opacity: enabled ? 1 : 0.42
-    Accessible.name: text
+    Accessible.name: label
     contentItem: Item {
         Row {
             id: row
@@ -33,6 +33,7 @@ T.AbstractButton {
             }
             Text {
                 anchors.verticalCenter: parent.verticalCenter
+                visible: text !== ""
                 text: button.text
                 textFormat: Text.PlainText
                 color: button.ink
@@ -43,7 +44,7 @@ T.AbstractButton {
     }
     background: Rectangle {
         radius: 14
-        color: button.kind === "main" ? Theme.accent : button.kind === "danger" ? Qt.alpha(Theme.danger, 0.12) : Theme.tint
+        color: !button.enabled && !button.waits ? Theme.fill : button.kind === "main" ? Theme.accent : button.kind === "danger" ? Qt.alpha(Theme.danger, 0.12) : Theme.tint
         Rectangle {
             anchors.fill: parent
             radius: parent.radius

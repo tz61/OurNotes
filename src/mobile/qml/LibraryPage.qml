@@ -7,6 +7,7 @@ AppPage {
     id: page
     objectName: "libraryPage"
     reach: 0
+    ground: Theme.paper
 
     readonly property string scope: App.collection === "" ? qsTr("All Items") : App.collectionName
     readonly property var orders: [qsTr("Newest First"), qsTr("By Title"), qsTr("By Author"), qsTr("By Year")]
@@ -48,7 +49,7 @@ AppPage {
         exit: Transition { NumberAnimation { duration: 220; easing.type: Easing.OutCubic } }
         background: Item {
             clip: true
-            Rectangle { x: -24; width: parent.width + 24; height: parent.height; radius: 24; color: Theme.surface }
+            Rectangle { x: -24; width: parent.width + 24; height: parent.height; radius: 24; color: Theme.sheet }
         }
         contentItem: LibraryPanel { onChosen: drawer.close() }
     }
@@ -62,7 +63,7 @@ AppPage {
             width: active ? 300 : 0
             height: parent.height
             sourceComponent: Rectangle {
-                color: Theme.surface
+                color: Theme.sheet
                 LibraryPanel { anchors.fill: parent }
                 Rectangle { anchors.right: parent.right; width: 1; height: parent.height; color: Theme.line }
             }
@@ -127,10 +128,40 @@ AppPage {
                         id: search
                         objectName: "search"
                         x: Theme.pad
-                        width: parent.width - 2 * Theme.pad
+                        property real less: cancel.shown ? cancel.width - Theme.pad : 0
+                        Behavior on less { NumberAnimation { duration: 180; easing.type: Easing.OutCubic } }
+                        width: parent.width - 2 * Theme.pad - less
                         hint: App.collection === "" ? qsTr("Titles, authors, notes…") : qsTr("Search %1").arg(App.collectionName)
                         onTypedChanged: App.query = typed
                         Component.onCompleted: page.searches = search
+                        T.AbstractButton {
+                            id: cancel
+                            objectName: "searchCancel"
+                            readonly property bool shown: search.activeFocus || search.typed !== ""
+                            anchors.left: parent.right
+                            height: parent.height
+                            width: said.width + 2 * Theme.pad
+                            visible: opacity > 0
+                            opacity: shown ? 1 : 0
+                            Behavior on opacity { NumberAnimation { duration: Theme.quick } }
+                            Accessible.name: said.text
+                            onClicked: {
+                                Qt.inputMethod.reset()
+                                search.clear()
+                                search.focus = false
+                                Qt.inputMethod.hide()
+                            }
+                            contentItem: Item {
+                                Text {
+                                    id: said
+                                    anchors.centerIn: parent
+                                    text: qsTr("Cancel")
+                                    color: Theme.accent
+                                    opacity: cancel.down ? 0.5 : 1
+                                    font.pixelSize: Theme.body
+                                }
+                            }
+                        }
                     }
                     Flow {  // only what has these tags
                         x: Theme.pad
@@ -152,7 +183,7 @@ AppPage {
                             }
                         }
                     }
-                    Item { width: 1; height: 8 }
+                    Item { width: 1; height: 4 }
 
                     // what was read last
                     Column {
@@ -244,7 +275,7 @@ AppPage {
 
                     Item {
                         width: parent.width
-                        height: 46
+                        height: 42
                         visible: list.count > 0
                         Text {
                             x: Theme.pad
@@ -258,7 +289,7 @@ AppPage {
                             id: order
                             objectName: "sortButton"
                             anchors.right: parent.right
-                            anchors.rightMargin: Theme.pad - 6
+                            anchors.rightMargin: Theme.pad - 12
                             anchors.verticalCenter: parent.verticalCenter
                             implicitWidth: words.width + 40
                             implicitHeight: 40
@@ -350,7 +381,7 @@ AppPage {
                     lineHeight: 1.2
                     text: App.query !== "" ? qsTr("No title, author, note or comment has these words.") : App.syncing ? App.syncStatus
                         : App.signedIn ? qsTr("What you add on a computer appears here after a sync.")
-                        : qsTr("Sign in to your ournotesd server to bring your papers, notes and highlights to this device.")
+                        : qsTr("Sign in to the server your computers sync with, and your papers, notes and highlights come here. Or start with a PDF of this device.")
                     textFormat: Text.PlainText
                     color: Theme.soft
                     font.pixelSize: 15
@@ -363,6 +394,15 @@ AppPage {
                     width: 200
                     text: qsTr("Sign In")
                     onClicked: window.openSettings()
+                }
+                PillButton {
+                    objectName: "firstPdf"
+                    anchors.horizontalCenter: parent.horizontalCenter
+                    visible: !App.syncing && App.query === "" && App.editable
+                    width: 200
+                    kind: "quiet"
+                    text: qsTr("Add a PDF")
+                    onClicked: window.addPdf()
                 }
             }
 
@@ -390,6 +430,7 @@ AppPage {
             TopBar {
                 id: bar
                 leads: false
+                ground: Theme.paper
                 title: page.scope
                 subtitle: page.state_
                 titleShown: Math.max(0, Math.min(1, (list.gone - 22) / 20))

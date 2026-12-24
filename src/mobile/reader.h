@@ -118,6 +118,10 @@ public:
     Q_INVOKABLE int pageAt(qreal y) const;
     Q_INVOKABLE qreal pageTop(int page) const;
     Q_INVOKABLE QRectF pagePlace(int page) const { return page >= 0 && page < pageCount() ? places_[page] : QRectF(); }
+    // The words around a place, from side to side: a column, or the page's text. Null: none there.
+    Q_INVOKABLE QRectF columnAt(qreal x, qreal y) const;
+    // And those of the whole document (some of its pages looked at)
+    Q_INVOKABLE QRectF textSpan() const;
     Q_INVOKABLE QString pageLabel(int page) const;
     Q_INVOKABLE int pageOf(const QString& label) const;  // or number; -1: none
     QImage pageImage(int page);     // with its annotations; null: not rendered yet
@@ -239,6 +243,7 @@ private:
     void reload();  // the annotations, from the library
     Ann view(const Json& data) const;
     const Ann* ann(const QString& key) const;
+    QRectF badge(const Ann& a) const;  // the sign of its comment, page points; null: it has none
     const Ann* annotationAt(int page, QPointF pt, qreal reach) const;
     QPointF onPage(int page, QPointF at) const;  // kept on it
     QRectF onDocument(int page, const QRectF& r) const;
@@ -272,6 +277,7 @@ private:
     bool settled_ = false;
 
     std::vector<Ann> anns_;
+    mutable std::map<QString, QRectF> badges_;  // by key, as they are drawn
     std::map<QString, QImage> pictures_;
     std::set<QString> picturesAsked_;
     Tool tool_ = Select;

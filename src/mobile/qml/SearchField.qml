@@ -9,7 +9,7 @@ T.TextField {
     property string hint
     // with the word a phone's keyboard still holds (underlined): `text` has it only once a
     // space or the like ends it
-    readonly property string typed: text.slice(0, cursorPosition) + preeditText + text.slice(cursorPosition)
+    readonly property string typed: displayText
     property color ground: Theme.fill
 
     implicitHeight: 42

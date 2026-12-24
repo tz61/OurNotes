@@ -53,47 +53,46 @@ AppPage {
                 visible: !App.signedIn
                 width: parent.width
                 spacing: 12
-                Text {
-                    width: parent.width
-                    text: qsTr("Sign in to the ournotesd server your computers sync with. This device keeps a sign-in token, not your password.")
-                    color: Theme.soft
-                    font.pixelSize: 15
-                    lineHeight: 1.2
-                    wrapMode: Text.Wrap
-                }
-                Item { width: 1; height: 2 }
-                Field {
-                    id: server
-                    objectName: "server"
-                    icon_: "server"
-                    placeholderText: qsTr("Server, such as example.org:8642")
-                    inputMethodHints: Qt.ImhUrlCharactersOnly | Qt.ImhNoAutoUppercase | Qt.ImhNoPredictiveText
-                    EnterKey.type: Qt.EnterKeyNext
-                    onAccepted: user.forceActiveFocus()
-                }
-                Field {
-                    id: user
-                    objectName: "user"
-                    icon_: "user"
-                    placeholderText: qsTr("Username")
-                    inputMethodHints: Qt.ImhNoAutoUppercase | Qt.ImhNoPredictiveText
-                    EnterKey.type: Qt.EnterKeyNext
-                    onAccepted: password.forceActiveFocus()
-                }
-                Field {
-                    id: password
-                    objectName: "password"
-                    icon_: "lock"
-                    secret: true
-                    placeholderText: qsTr("Password")
-                    EnterKey.type: Qt.EnterKeyGo
-                    inputMethodHints: Qt.ImhSensitiveData | Qt.ImhNoAutoUppercase | Qt.ImhNoPredictiveText
-                    onAccepted: signIn.clicked()
-                }
                 Card {
-                    remark: verify.checked ? "" : qsTr("Off, for a server with a certificate of its own making: someone on the way to it could pose as the server.")
+                    title: qsTr("Sync")
+                    remark: verify.checked ? qsTr("The ournotesd server that your computers sync with. This device keeps a sign-in token, not your password.")
+                        : qsTr("The certificate is not checked, for a server with one of its own making: someone on the way to it could pose as the server.")
+                    Field {
+                        id: server
+                        objectName: "server"
+                        icon_: "server"
+                        inCard: true
+                        placeholderText: qsTr("Server, such as example.org:8642")
+                        inputMethodHints: Qt.ImhUrlCharactersOnly | Qt.ImhNoAutoUppercase | Qt.ImhNoPredictiveText
+                        EnterKey.type: Qt.EnterKeyNext
+                        onAccepted: user.forceActiveFocus()
+                    }
+                    Field {
+                        id: user
+                        objectName: "user"
+                        icon_: "user"
+                        inCard: true
+                        line: true
+                        placeholderText: qsTr("Username")
+                        inputMethodHints: Qt.ImhNoAutoUppercase | Qt.ImhNoPredictiveText
+                        EnterKey.type: Qt.EnterKeyNext
+                        onAccepted: password.forceActiveFocus()
+                    }
+                    Field {
+                        id: password
+                        objectName: "password"
+                        icon_: "lock"
+                        inCard: true
+                        line: true
+                        secret: true
+                        placeholderText: qsTr("Password")
+                        EnterKey.type: Qt.EnterKeyGo
+                        inputMethodHints: Qt.ImhSensitiveData | Qt.ImhNoAutoUppercase | Qt.ImhNoPredictiveText
+                        onAccepted: signIn.clicked()
+                    }
                     CardRow {
                         icon_: "shield"
+                        line: true
                         text: qsTr("Verify the certificate")
                         onClicked: verify.toggle()
                         Toggle { id: verify; objectName: "verify"; checked: true }
@@ -156,7 +155,6 @@ AppPage {
                 width: parent.width
                 spacing: 8
                 Text {
-                    leftPadding: 4
                     text: qsTr("Appearance")
                     color: Theme.soft
                     font.pixelSize: 13
