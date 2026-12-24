@@ -1668,6 +1668,11 @@ TEST_CASE("preferences: the sync targets: none yet, and what can be done with th
     CHECK(use->isEnabled());
     use->click();
     CHECK(env.config.activeTarget()->id == "b");
+    // the one used removed: the other is used from then on, also with a third one added
+    env.config.removeTarget("b");
+    CHECK(env.config.get("/sync/active") == "a");
+    env.config.removeTarget("a");
+    CHECK(env.config.get("/sync/active").is_null());
 }
 
 TEST_CASE("retrieve metadata window: progress, results and parent items")

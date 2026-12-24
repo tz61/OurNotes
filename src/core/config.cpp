@@ -241,8 +241,9 @@ void Config::removeTarget(const std::string& id)
         if (jstr(t, "id") != id)
             kept.push_back(t);
     arr = kept;
+    // the one used instead (activeTarget()) is said to be it: else one added later took its place
     if (data_["sync"]["active"] == id)
-        data_["sync"]["active"] = nullptr;
+        data_["sync"]["active"] = kept.empty() ? Json(nullptr) : Json(jstr(kept.front(), "id"));
 }
 
 void Config::setActiveTarget(const std::string& id)
