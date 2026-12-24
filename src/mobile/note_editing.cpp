@@ -1,5 +1,9 @@
 #include "mobile/note_editing.h"
 
+#include <algorithm>
+#include <tuple>
+#include <utility>
+
 #include <QAbstractTextDocumentLayout>
 #include <QBuffer>
 #include <QClipboard>
@@ -42,6 +46,7 @@ using gui::ss;
 
 namespace {
 constexpr int kSaveAfter = 700;         // ms without a change
+constexpr int kTryAgain = 4000;         // ... after one that failed
 constexpr size_t kUndone = 50;
 constexpr int kLargestPicture = 2000;   // pixels: a photo is put in no larger
 constexpr qreal kBelow = 7, kAboveHeading = 16;
@@ -133,11 +138,22 @@ void NoteEditing::setInk(const QColor& ink)
     // colours are set as well
     QMetaObject::invokeMethod(this, [this] {
         if (auto* doc = document()) {
+            if (active_) {
+                QGuiApplication::inputMethod()->commit();
+                settle();
+            }
             ++busy_;
             gui::adaptNoteColors(doc, ground_, link_);
             dressTables();
             doc->markContentsDirty(0, doc->characterCount());
             --busy_;
+            if (!doc->isUndoAvailable()) {  // (the colours are no step to undo, and take the others with them)
+                held_.reset();
+                inner_.clear();
+                undone_.clear();
+                undoneTo_ = typedSteps_ = -1;
+                emit undoable();
+            }
         }
     }, Qt::QueuedConnection);
 }
@@ -146,10 +162,12 @@ void NoteEditing::setActive(bool active)
 {
     if (active_ == active)
         return;
-    active_ = active;
-    if (!active) {
+    if (!active) {  // (what is still written is written as the rest is)
         QGuiApplication::inputMethod()->commit();
         settle();
+    }
+    active_ = active;
+    if (!active) {
         save();
         typing_.reset();
     }
@@ -216,6 +234,8 @@ QTextCharFormat NoteEditing::format() const
     if (c.hasSelection())  // (the first letter's)
         c.setPosition(std::min(c.selectionStart() + 1, c.selectionEnd()));
     auto f = c.charFormat();
+    if (held_ && !held_->formats.empty() && !c.hasSelection() && document()->availableUndoSteps() == held_->after)
+        f = held_->formats.back();  // (the word is in the keyboard)
     if (typing_)
         f.merge(*typing_);
     return f;
@@ -247,10 +267,22 @@ void NoteEditing::load(bool force)
     }
     if (!force && (html == saved_ || html == shown_))
         return;
-    if (!force && saving_.isActive())
+    if (!force && active_) {
+        // a word in the keyboard belongs into the text first: it would come into the new one again
+        if (held_ || !target_->property("preeditText").toString().isEmpty()) {
+            QGuiApplication::inputMethod()->commit();
+            settle();
+        }
+        behind_ = held_ || !target_->property("preeditText").toString().isEmpty();
+        if (behind_)
+            return;
+    }
+    if (!force && saving_.isActive() && doc->isModified())
         return;  // (being written here: that is saved over it, as on the desktop)
+    behind_ = false;
     ++busy_;
     int at = target_->property("cursorPosition").toInt();
+    const QString before = doc->toRawText();
     doc->setDefaultStyleSheet(styleSheet());
     doc->setIndentWidth(kIndent);
     doc->setHtml(gui::noteHtmlForEditor(html, library_, doc));
@@ -274,6 +306,15 @@ void NoteEditing::load(bool force)
     shown_ = gui::documentToNoteHtml(doc);
     count();
     typing_.reset();
+    if (!force) {  // changed elsewhere: at the same words, not as many letters from the top
+        const QString now = doc->toRawText();
+        const auto least = std::min(before.size(), now.size());
+        const auto same = std::mismatch(before.begin(), before.begin() + least, now.begin()).first - before.begin();
+        if (at > same) {
+            const auto left = std::mismatch(before.rbegin(), before.rbegin() + (least - same), now.rbegin()).first - before.rbegin();
+            at = before.size() - at <= left ? int(now.size() - (before.size() - at)) : int(same);
+        }
+    }
     target_->setProperty("cursorPosition", std::min(at, doc->characterCount() - 1));
     emit moved();
 }
@@ -319,20 +360,29 @@ void NoteEditing::create()
 void NoteEditing::save()
 {
     saving_.stop();
+    saving_.setInterval(kSaveAfter);
     auto* doc = document();
     if (!doc || !library_ || !doc->isModified() || !editable())
         return;
     auto html = this->html();
     if (html == saved_ || html == shown_)
         return;
-    if (key_.isEmpty()) {
-        if (doc->isEmpty())
-            return;  // (nothing written: no note)
-        create();
+    if (key_.isEmpty() && doc->isEmpty())
+        return;  // (nothing written: no note)
+    const auto was = std::pair(saved_, shown_);
+    try {
+        if (key_.isEmpty())
+            create();
+        saved_ = shown_ = html;  // (it is heard of at once)
+        AppContext::get().library().updateItem(library_, ss(key_), [&](Json& d) { d["note"] = ss(html); });
+        doc->setModified(false);
+        unsaved_ = false;
+    } catch (const std::exception& e) {  // (no room left, say)
+        std::tie(saved_, shown_) = was;
+        saving_.start(kTryAgain);
+        if (!std::exchange(unsaved_, true))
+            emit failed(tr("The note cannot be saved: %1. It is tried again as long as it is open.").arg(qs(e.what())));
     }
-    saved_ = shown_ = html;
-    doc->setModified(false);
-    AppContext::get().library().updateItem(library_, ss(key_), [&](Json& d) { d["note"] = ss(html); });
 }
 
 // As it is to be saved. A word the keyboard has taken to work on it is still the note's.
@@ -383,10 +433,11 @@ void NoteEditing::settle()
     if (!settling_)
         return;
     settling_ = false;
+    if (behind_ && !held_ && target_->property("preeditText").toString().isEmpty())
+        QMetaObject::invokeMethod(this, [this] { load(); }, Qt::QueuedConnection);
     auto* doc = document();
     if (!doc || !active_)
         return;
-    auto c = cursor();
     int length = doc->characterCount() - characters_;  // (typed: what the change says is the whole line)
     bool line = doc->blockCount() == blocks_ + 1;
     count();
@@ -394,31 +445,8 @@ void NoteEditing::settle()
         emit moved();
         return;
     }
-    if (length > 0 && !c.hasSelection() && !c.atBlockStart()) {
-        auto typed = c;
-        typed.setPosition(std::max(c.position() - length, c.block().position()));  // (not the line's end before it)
-        bool linked = !typed.atBlockStart() && typed.charFormat().isAnchor();
-        auto before = typed.charFormat().anchorHref();
-        typed.setPosition(c.position(), QTextCursor::KeepAnchor);
-        auto after = c;
-        bool inside = after.movePosition(QTextCursor::NextCharacter) && !c.atBlockEnd() && after.charFormat().isAnchor() &&
-                      after.charFormat().anchorHref() == before;
-        bool unlink = linked && !inside && c.charFormat().anchorHref() == before;  // (written after a link: no part of it)
-        if (typing_ || unlink) {
-            const bool on = doc->availableUndoSteps() == typedSteps_;
-            ++busy_;
-            typed.joinPreviousEditBlock();
-            if (unlink)
-                typed.setCharFormat(gui::withoutLink(c.charFormat()));
-            if (typing_)
-                typed.mergeCharFormat(*typing_);
-            typed.endEditBlock();
-            --busy_;
-            if (on)
-                typedSteps_ = doc->availableUndoSteps();
-            typing_.reset();  // (what follows is as what is before it)
-        }
-    }
+    dressTyped(length);
+    auto c = cursor();
     if (length > 0 && !c.hasSelection()) {
         if (line && c.atBlockStart())
             afterEnter(c);
@@ -426,6 +454,85 @@ void NoteEditing::settle()
             typedMarker(c) || typedFormula(c);
     }
     emit moved();
+}
+
+// The last letters typed: bold or the like as chosen with nothing selected; and after a link no
+// part of it.
+void NoteEditing::dressTyped(int length)
+{
+    auto* doc = document();
+    auto c = cursor();
+    if (length <= 0 || c.hasSelection() || c.atBlockStart())
+        return;
+    auto typed = c;
+    typed.setPosition(std::max(c.position() - length, c.block().position()));  // (not the line's end before it)
+    bool linked = !typed.atBlockStart() && typed.charFormat().isAnchor();
+    auto before = typed.charFormat().anchorHref();
+    typed.setPosition(c.position(), QTextCursor::KeepAnchor);
+    auto after = c;
+    bool inside = after.movePosition(QTextCursor::NextCharacter) && !c.atBlockEnd() && after.charFormat().isAnchor() &&
+                  after.charFormat().anchorHref() == before;
+    bool unlink = linked && !inside && c.charFormat().anchorHref() == before;  // (written after a link: no part of it)
+    if (!typing_ && !unlink)
+        return;
+    const bool on = doc->availableUndoSteps() == typedSteps_;
+    ++busy_;
+    typed.joinPreviousEditBlock();
+    if (unlink)
+        typed.setCharFormat(gui::withoutLink(c.charFormat()));
+    if (typing_)
+        typed.mergeCharFormat(*typing_);
+    typed.endEditBlock();
+    --busy_;
+    if (on)
+        typedSteps_ = doc->availableUndoSteps();
+    typing_.reset();  // (what follows is as what is before it)
+}
+
+std::vector<QTextCharFormat> NoteEditing::formatsOf(int from, int to) const
+{
+    std::vector<QTextCharFormat> out;
+    QTextCursor c(document());
+    for (int i = from; i < to; ++i) {
+        c.setPosition(i + 1);  // (the letter before the cursor's)
+        out.push_back(c.charFormat());
+    }
+    return out;
+}
+
+// What the letters of `text` are to look like that take the place of `was` at `at`: those that
+// stay as they were, and new ones as the letter before them, or as what was chosen.
+std::vector<QTextCharFormat> NoteEditing::formatsFor(const QString& text, const QString& was,
+                                                     const std::vector<QTextCharFormat>& formats, int at) const
+{
+    if (formats.empty() || qsizetype(formats.size()) != was.size())
+        return {};
+    const auto least = std::min(text.size(), was.size());
+    qsizetype head = 0, tail = 0;
+    while (head < least && text[head] == was[head])
+        ++head;
+    while (tail < least - head && text[text.size() - 1 - tail] == was[was.size() - 1 - tail])
+        ++tail;
+    auto fresh = gui::textFormatOf(formats[size_t(head ? head - 1 : 0)]);
+    if (fresh.isAnchor() && head > 0) {  // (within a link; not after one)
+        auto next = head < was.size() ? formats[size_t(head)] : QTextCharFormat();
+        if (head == was.size() && at < document()->characterCount() - 1) {
+            QTextCursor c(document());
+            c.setPosition(at);
+            if (!c.atBlockEnd()) {
+                c.setPosition(at + 1);
+                next = c.charFormat();
+            }
+        }
+        if (next.anchorHref() != fresh.anchorHref())
+            fresh = gui::withoutLink(fresh);
+    }
+    if (typing_)
+        fresh.merge(*typing_);
+    std::vector<QTextCharFormat> out;
+    for (qsizetype i = 0; i < text.size(); ++i)
+        out.push_back(i < head ? formats[size_t(i)] : i >= text.size() - tail ? formats[size_t(was.size() - (text.size() - i))] : fresh);
+    return out;
 }
 
 // Enter: after a heading or a caption a paragraph; in a list item left empty, the list's end.
@@ -554,6 +661,27 @@ bool NoteEditing::eventFilter(QObject* o, QEvent* e)
     return QObject::eventFilter(o, e);
 }
 
+// The keyboard's own looks (it underlines the word) over the letters' own
+static QList<QInputMethodEvent::Attribute> dressed(const QList<QInputMethodEvent::Attribute>& attributes,
+                                                   const std::vector<QTextCharFormat>& formats)
+{
+    QList<QInputMethodEvent::Attribute> out;
+    auto all = formats;
+    for (auto& a : attributes) {
+        if (a.type != QInputMethodEvent::TextFormat) {
+            out << a;
+            continue;
+        }
+        for (int i = std::max(0, a.start); i < std::min(int(all.size()), a.start + a.length); ++i)
+            all[size_t(i)].merge(qvariant_cast<QTextFormat>(a.value).toCharFormat());
+    }
+    for (int i = 0, end = 0, size = int(all.size()); i < size; i = end) {
+        while (++end < size && all[size_t(end)] == all[size_t(i)]) {}
+        out << QInputMethodEvent::Attribute(QInputMethodEvent::TextFormat, i, end - i, all[size_t(i)]);
+    }
+    return out;
+}
+
 // What a keyboard on the screen writes. Every letter is a step to undo of its own there; here
 // a word is. And a word taken out and put back as it was is no change at all: it would lose
 // its formats, and undoing would put it there twice.
@@ -578,22 +706,28 @@ void NoteEditing::input(QInputMethodEvent* e)
         --busy_;
         inner_.erase(was.steps);
         typedSteps_ = was.on ? was.steps : -1;
-        typedTo_ = end;
+        typedTo_ = typingAt_ = end;
         target_->setProperty("cursorPosition", end);
         QInputMethodEvent rest(e->preeditString(), e->attributes());
         send(rest);
         count();
         sending_ = false;
+        if (behind_)
+            QMetaObject::invokeMethod(this, [this] { load(); }, Qt::QueuedConnection);
         emit undoable();
         return;
     }
     const int from = cursor + e->replacementStart(), length = e->replacementLength();
     QString replaced;
+    std::vector<QTextCharFormat> formats;  // of what is taken or replaced
     if (length > 0 && from >= 0 && from + length < doc->characterCount()) {
+        if (settling_)  // (the last letters may not have theirs yet)
+            dressTyped(doc->characterCount() - characters_);
         QTextCursor c(doc);
         c.setPosition(from);
         c.setPosition(from + length, QTextCursor::KeepAnchor);
         replaced = c.selectedText();
+        formats = formatsOf(from, from + length);
     }
     const bool take = text.isEmpty() && !replaced.isEmpty() && e->preeditString() == replaced;
     const bool away = text.isEmpty() && length > 0 && !take;
@@ -607,8 +741,53 @@ void NoteEditing::input(QInputMethodEvent* e)
         on = false;  // (the next word)
     const bool modified = doc->isModified();
     const bool wasHeld = held_.has_value();
+    // The word comes back as it was: the text control would write it as what is before it
+    const int at = length ? from : cursor;
+    std::vector<QTextCharFormat> dress;
+    if (!text.isEmpty() && !selected) {
+        dress = held_ && at == held_->at ? formatsFor(text, held_->text, held_->formats, at)
+                                         : formatsFor(text, replaced, formats, at + length);
+        if (dress.empty() && typing_ && !length) {
+            auto as = gui::textFormatOf(this->cursor().charFormat());
+            as.merge(*typing_);
+            dress.assign(size_t(text.size()), as);
+        }
+    }
+    const auto shown = held_ && !take && text.isEmpty() ? formatsFor(e->preeditString(), held_->text, held_->formats, at)
+                       : take                           ? formats
+                                                        : std::vector<QTextCharFormat>();
     taking_ = take;
-    send(*e);
+    if (!dress.empty()) {
+        QInputMethodEvent none;
+        send(none);
+        ++busy_;
+        QTextCursor c(doc);
+        c.beginEditBlock();
+        c.setPosition(at);
+        c.setPosition(at + length, QTextCursor::KeepAnchor);
+        c.removeSelectedText();
+        for (int i = 0, end = 0, size = int(dress.size()); i < size; i = end) {
+            while (++end < size && dress[size_t(end)] == dress[size_t(i)]) {}
+            c.insertText(text.mid(i, end - i), dress[size_t(i)]);
+        }
+        c.endEditBlock();
+        --busy_;
+        typing_.reset();
+        setCursor(c);
+        changed();
+        if (!e->preeditString().isEmpty()) {
+            QInputMethodEvent rest(e->preeditString(), e->attributes());
+            send(rest);
+        }
+    } else if (!shown.empty()) {
+        QInputMethodEvent looks(e->preeditString(), dressed(e->attributes(), shown));
+        looks.setCommitString(text, e->replacementStart(), length);
+        send(looks);
+    } else {
+        send(*e);
+    }
+    if (typing_ && take)
+        typingAt_ = at;
     sending_ = taking_ = false;
     const int after = doc->availableUndoSteps();
     if (after == before)
@@ -617,7 +796,7 @@ void NoteEditing::input(QInputMethodEvent* e)
         inner_.insert(before);
     held_.reset();
     if (take)
-        held_ = Held{before, after, from, replaced, modified, on || wasHeld};
+        held_ = Held{before, after, from, replaced, modified, on || wasHeld, formats};
     typedSteps_ = after;
     typedTo_ = target_->property("cursorPosition").toInt();
     typedAway_ = away;
@@ -678,9 +857,17 @@ void NoteEditing::redo()
         return;
     QGuiApplication::inputMethod()->commit();
     if (doc->isRedoAvailable()) {
+        const QString before = doc->toRawText();
         do
             QMetaObject::invokeMethod(target_, "redo");
         while (doc->isRedoAvailable() && inner_.count(doc->availableUndoSteps()));
+        // after what came back (Qt: at the top, if its looks were set as well)
+        if (const QString now = doc->toRawText(); now != before) {
+            const auto least = std::min(before.size(), now.size());
+            const auto same = std::mismatch(before.begin(), before.begin() + least, now.begin()).first - before.begin();
+            const auto left = std::mismatch(now.rbegin(), now.rbegin() + (least - same), before.rbegin()).first - now.rbegin();
+            target_->setProperty("cursorPosition", int(now.size() - left));
+        }
         undoneTo_ = doc->isRedoAvailable() ? doc->availableUndoSteps() : -1;
         if (!undone_.empty())
             undone_.pop_back();
@@ -695,8 +882,15 @@ void NoteEditing::redo()
             auto first = last.document->begin();
             auto bf = first.blockFormat();
             QTextCursor top(doc->begin());
-            bf.setObjectIndex(top.blockFormat().objectIndex());  // (its list is another in this document)
+            // (its list is another in this document; an empty line of one is put in none, or left
+            // in that of the text before)
+            const auto* list = first.textList();
+            auto next = doc->begin().next();
+            const bool more = list && first.next().isValid() && first.next().textList() == list && next.isValid() && next.textList();
+            bf.setObjectIndex(!list ? -1 : more ? next.blockFormat().objectIndex() : top.blockFormat().objectIndex());
             top.setBlockFormat(bf);
+            if (list && !more && (!top.currentList() || top.currentList()->format() != list->format()))
+                top.createList(list->format());
             top.setBlockCharFormat(first.charFormat());
             c.setPosition(std::min(last.cursor, doc->characterCount() - 1));
         });
@@ -975,8 +1169,6 @@ void NoteEditing::placePicture(const gui::PictureFile& picture)
         out.open(QIODevice::WriteOnly | QIODevice::Truncate);
         image.save(&out, jpeg ? "JPEG" : "PNG", jpeg ? 88 : -1);
     }
-    if (key_.isEmpty())
-        create();
     auto& lib = AppContext::get().library();
     auto key = newKey();
     auto name = jpeg ? std::string("image.jpg") : std::string("image.png");
@@ -989,10 +1181,17 @@ void NoteEditing::placePicture(const gui::PictureFile& picture)
         return;
     }
     file.close();
-    lib.createItem(library_,
-                   Json{{"key", key}, {"itemType", "attachment"}, {"linkMode", "embedded_image"}, {"parentItem", ss(key_)},
-                        {"contentType", jpeg ? "image/jpeg" : "image/png"}, {"filename", name}, {"md5", md5File(dir / name)},
-                        {"mtime", QFileInfo(file).lastModified().toMSecsSinceEpoch()}});
+    try {
+        if (key_.isEmpty())
+            create();
+        lib.createItem(library_,
+                       Json{{"key", key}, {"itemType", "attachment"}, {"linkMode", "embedded_image"}, {"parentItem", ss(key_)},
+                            {"contentType", jpeg ? "image/jpeg" : "image/png"}, {"filename", name}, {"md5", md5File(dir / name)},
+                            {"mtime", QFileInfo(file).lastModified().toMSecsSinceEpoch()}});
+    } catch (const std::exception& e) {
+        emit failed(tr("The picture cannot be saved: %1").arg(qs(e.what())));
+        return;
+    }
     QTextImageFormat f;
     f.setName("attachment:" + qs(key));
     document()->addResource(QTextDocument::ImageResource, QUrl(f.name()), QImage::fromData(bytes));

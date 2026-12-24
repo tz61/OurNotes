@@ -251,8 +251,8 @@ AppPage {
             Gap {}
             Tool {
                 objectName: "noteLink"
-                name: "link"; label: qsTr("Link"); on: note.link() !== ""
-                onClicked: line.ask(qsTr("Link"), note.link(), "https://", address => note.setLink(address))
+                name: "link"; label: qsTr("Link"); on: note.link !== ""
+                onClicked: line.ask(qsTr("Link"), note.link, "https://", address => note.setLink(address))
             }
             Tool { name: "picture"; label: qsTr("Picture"); onClicked: note.hasPhotoLibrary() ? pictureMenu.open() : pictures.open() }
             Tool {

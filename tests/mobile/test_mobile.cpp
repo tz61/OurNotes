@@ -1191,6 +1191,153 @@ TEST_CASE("a note's undo with a phone's keyboard: word by word, and nothing twic
     CHECK(plain() == "all at once more ");
 }
 
+TEST_CASE("a phone's keyboard: a word it goes on with stays bold, a link, code")
+{
+    Rig rig;
+    auto note = [&](const char* html) {
+        auto key = jstr(rig.lib.createItem(rig.library, {{"itemType", "note"}, {"note", html}}), "key");
+        QMetaObject::invokeMethod(rig.window, "openItem", Q_ARG(QVariant, qs(key)));
+        REQUIRE(QTest::qWaitFor([&] { return rig.window->findChild<QQuickItem*>("noteText") != nullptr; }));
+        QTest::qWait(450);
+        QMetaObject::invokeMethod(rig.find("notePage"), "edit", Q_ARG(QVariant, -1));
+        return key;
+    };
+    auto left = [&](const std::string& key) {
+        QMetaObject::invokeMethod(rig.window, "back");
+        QMetaObject::invokeMethod(rig.window, "back");
+        REQUIRE(QTest::qWaitFor([&] { return !rig.find("notePage"); }));
+        return noteOf(rig, key);
+    };
+    auto at = [&](int position) { rig.find("noteText")->setProperty("cursorPosition", position); };
+    auto editing = [&] { return rig.window->findChild<NoteEditing*>(); };
+
+    // chosen, then typed letter by letter
+    auto key = note("<p>all at </p>");
+    at(7);
+    editing()->toggle("bold");
+    compose(rig, "", "strong");
+    CHECK(editing()->bold());
+    take(rig, "strong");
+    CHECK(editing()->bold());  // (it is in the keyboard)
+    give(rig, "strong ");
+    editing()->toggle("bold");
+    compose(rig, "", "not");
+    CHECK(left(key).find("<p>all at <strong>strong </strong>not</p>") != std::string::npos);
+
+    // a word gone on with, and put right in its middle
+    key = note("<p>it is <strong>importent</strong> to</p>");
+    at(15);
+    take(rig, "importent");
+    give(rig, "importently");
+    CHECK(noteOf(rig, key).find("importent<") != std::string::npos);
+    take(rig, "importently");
+    give(rig, "importantly");
+    CHECK(left(key).find("it is <strong>importantly</strong> to") != std::string::npos);
+
+    key = note("<p>see <a href=\"https://example.org/a\">paper</a> now, <code>foo</code> and <span style=\"color: #ff0000\">red</span></p>");
+    at(9);
+    compose(rig, "paper", "s");
+    at(19);
+    compose(rig, "foo", "s");
+    at(28);
+    compose(rig, "red", "d");
+    // and one taken and changed in the middle of the link
+    at(10);
+    take(rig, "papers");
+    give(rig, "pagers");
+    auto html = left(key);
+    INFO(html);
+    CHECK(html.find("<a href=\"https://example.org/a\">pager</a>s now") != std::string::npos);
+    CHECK(html.find("<code>foos</code>") != std::string::npos);
+    CHECK(html.find("#ff0000\">redd</span>") != std::string::npos);
+
+    // bold for letters added to a plain word, and only those
+    key = note("<p>word</p>");
+    at(4);
+    editing()->toggle("bold");
+    take(rig, "word");
+    give(rig, "words");
+    take(rig, "words");
+    give(rig, "wordsy");
+    CHECK(left(key).find("<p>word<strong>sy</strong></p>") != std::string::npos);
+
+    // left while a word is written: it is in the note as chosen, and a formula one
+    key = note("<p>x </p>");
+    at(2);
+    editing()->toggle("bold");
+    compose(rig, "", "wor");
+    CHECK(left(key).find("<strong>wor</strong>") != std::string::npos);
+
+    // undone and done again, a word at a time
+    key = note("<p>one </p>");
+    at(4);
+    editing()->toggle("italic");
+    compose(rig, "", "two");
+    give(rig, " ");
+    compose(rig, "", "three");
+    editing()->undo();
+    editing()->undo();
+    editing()->save();
+    CHECK(noteOf(rig, key).find("two") == std::string::npos);
+    editing()->redo();
+    editing()->redo();
+    CHECK(left(key).find("one <em>two three</em>") != std::string::npos);
+}
+
+TEST_CASE("a note changed elsewhere while it is written in: the cursor stays at its words, nothing twice")
+{
+    Rig rig;
+    auto key = jstr(rig.lib.createItem(rig.library, {{"itemType", "note"}, {"note", "<p>first</p><p>more</p>"}}), "key");
+    QMetaObject::invokeMethod(rig.window, "openItem", Q_ARG(QVariant, qs(key)));
+    REQUIRE(QTest::qWaitFor([&] { return rig.window->findChild<QQuickItem*>("noteText") && !rig.window->property("busy").toBool(); }));
+    auto* text = rig.find("noteText");
+    auto* editing = rig.window->findChild<NoteEditing*>();
+    QMetaObject::invokeMethod(rig.find("notePage"), "edit", Q_ARG(QVariant, 5));
+    auto elsewhere = [&](const char* html) {
+        rig.lib.updateItem(rig.library, key, [&](Json& d) { d["note"] = html; });
+        QTest::qWait(20);
+    };
+    elsewhere("<p>zero</p><p>first</p><p>more</p>");
+    CHECK(text->property("cursorPosition").toInt() == 10);
+    give(rig, " words");
+    editing->save();
+    CHECK(noteOf(rig, key).find("<p>zero</p><p>first words</p><p>more</p>") != std::string::npos);
+    // while the keyboard has the word
+    take(rig, "words");
+    elsewhere("<p>zero</p><p>half</p><p>first words</p><p>more</p>");
+    give(rig, "words");
+    QTest::qWait(20);
+    CHECK(text->property("cursorPosition").toInt() == 21);
+    give(rig, " here");
+    editing->save();
+    CHECK(noteOf(rig, key).find("<p>zero</p><p>half</p><p>first words here</p><p>more</p>") != std::string::npos);
+    // what is said there and not here is taken too, at the end of the text
+    text->setProperty("cursorPosition", 0);
+    elsewhere("<p>zero</p><p>half</p><p>first words here</p><p>more</p><p>end</p>");
+    CHECK(text->property("cursorPosition").toInt() == 0);
+}
+
+TEST_CASE("a note that cannot be saved: said, and tried again")
+{
+    Rig rig;
+    auto key = jstr(rig.lib.createItem(rig.library, {{"itemType", "note"}, {"note", "<p>first</p>"}}), "key");
+    QMetaObject::invokeMethod(rig.window, "openItem", Q_ARG(QVariant, qs(key)));
+    REQUIRE(QTest::qWaitFor([&] { return rig.window->findChild<QQuickItem*>("noteText") && !rig.window->property("busy").toBool(); }));
+    auto* editing = rig.window->findChild<NoteEditing*>();
+    QMetaObject::invokeMethod(rig.find("notePage"), "edit", Q_ARG(QVariant, 5));
+    QSignalSpy failed(editing, &NoteEditing::failed);
+    rig.lib.db().exec("PRAGMA query_only = 1");
+    give(rig, " words");
+    editing->save();
+    editing->save();
+    CHECK(failed.size() == 1);
+    CHECK(noteOf(rig, key).find("words") == std::string::npos);
+    rig.lib.db().exec("PRAGMA query_only = 0");
+    editing->save();
+    CHECK(noteOf(rig, key).find("first words") != std::string::npos);
+    CHECK(failed.size() == 1);
+}
+
 TEST_CASE("a note written on the phone: headings, lists, formulas, as the desktop saves them")
 {
     Rig rig;

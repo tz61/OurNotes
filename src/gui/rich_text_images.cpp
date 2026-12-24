@@ -231,7 +231,9 @@ FittedImageHandler::Geometry FittedImageHandler::geometry(QTextDocument* doc, in
     }
     if (quick_ && !latex.isEmpty()) {
         auto block = doc->findBlock(pos);
-        if (block.length() == 2 && (block.blockFormat().alignment() & Qt::AlignHCenter) && avail - 1 > g.size.width()) {
+        // (not in a table: its columns are as wide as what is in them)
+        if (block.length() == 2 && (block.blockFormat().alignment() & Qt::AlignHCenter) && avail - 1 > g.size.width() &&
+            !qobject_cast<QTextTable*>(doc->frameAt(pos))) {
             g.left = (avail - 1 - g.size.width()) / 2;
             g.size.setWidth(avail - 1);
         }

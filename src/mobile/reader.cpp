@@ -243,6 +243,8 @@ void Reader::open(qint64 libraryId, const QString& key)
             o->doc = pdf::Document::open(file);
             if (o->doc->needsPassword())
                 throw Error("This PDF needs a password; open it on a computer.");
+            if (o->doc->pageCount() < 1)
+                throw Error("This PDF has no pages: the file is damaged.");
             for (int i = 0; i < o->doc->pageCount(); ++i) {
                 auto s = o->doc->pageSize(i);
                 o->sizes.emplace_back(s.width, s.height);
@@ -337,7 +339,7 @@ void Reader::importEmbedded()
 
 QVariantMap Reader::lastPlace() const
 {
-    if (!doc_)
+    if (!doc_ || places_.empty())
         return {};
     auto& lib = AppContext::get().library();
     auto state = lib.readerState(ss(key_));
@@ -546,7 +548,7 @@ QImage Reader::pageImage(int page)
 
 void Reader::showSmall(int first, int last, int width)
 {
-    if (!doc_ || width <= 0)
+    if (!doc_ || places_.empty() || width <= 0)
         return;
     first = std::clamp(first, 0, pageCount() - 1);
     last = std::clamp(last, first, pageCount() - 1);
@@ -564,7 +566,10 @@ void Reader::showSmall(int first, int last, int width)
         it = it->first < first - 60 || it->first > last + 60 ? small_.erase(it) : std::next(it);
     std::deque<PageRenderer::Request> wanted;
     auto want = [&](int page) {
-        if (page >= 0 && page < pageCount() && !small_.count(page))
+        if (page < 0 || page >= pageCount())
+            return;
+        auto it = small_.find(page);  // (one of another width: before the device was turned)
+        if (it == small_.end() || std::abs(it->second.width() - width) > 2)
             wanted.push_back({page, width / places_[page].width(), {}, dark_});
     };
     for (int i = first; i <= last; ++i)

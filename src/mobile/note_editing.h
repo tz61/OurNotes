@@ -50,6 +50,7 @@ class NoteEditing : public QObject {
     Q_PROPERTY(int heading READ heading NOTIFY moved)  // 0: a paragraph
     Q_PROPERTY(int list READ list NOTIFY moved)        // 0: none, 1: bullets, 2: numbers
     Q_PROPERTY(bool quote READ quote NOTIFY moved)
+    Q_PROPERTY(QString link READ link NOTIFY moved)  // that the cursor is in; empty: none
     Q_PROPERTY(bool canUndo READ canUndo NOTIFY undoable)
     Q_PROPERTY(bool canRedo READ canRedo NOTIFY undoable)
 public:
@@ -84,7 +85,7 @@ public:
     Q_INVOKABLE QVariantMap formulaAt(qreal x, qreal y) const;
     // In place of the one at `at` (empty: it goes), or with at -1 where the cursor is
     Q_INVOKABLE void putFormula(const QString& latex, bool display, int at = -1);
-    Q_INVOKABLE QString link() const;  // that the cursor is in
+    QString link() const;
     Q_INVOKABLE void setLink(const QString& address);
     Q_INVOKABLE void addPicture(const QUrl& file);
     Q_INVOKABLE bool hasPhotoLibrary() const;  // one of the system's own to choose from (iOS)
@@ -116,6 +117,10 @@ private:
     void changed();
     void count();
     void settle();  // after what was typed
+    void dressTyped(int length);  // in what was chosen for it
+    std::vector<QTextCharFormat> formatsOf(int from, int to) const;
+    std::vector<QTextCharFormat> formatsFor(const QString& text, const QString& was, const std::vector<QTextCharFormat>& formats,
+                                            int at) const;
     void input(QInputMethodEvent* e);
     void stepAdded();
     QString html() const;  // with the word the keyboard holds
@@ -149,6 +154,7 @@ private:
         QString text;
         bool modified;  // (before)
         bool on;        // it was typed just before
+        std::vector<QTextCharFormat> formats;  // of each letter
     };
     std::optional<Held> held_;
     bool sending_ = false, taking_ = false;
@@ -163,6 +169,8 @@ private:
     int typedSteps_ = -1, typedTo_ = -1;  // after what was typed last
     bool typedAway_ = false;    // (that was a deletion)
     QTimer saving_;
+    bool unsaved_ = false;  // (saving failed: said once)
+    bool behind_ = false;   // changed elsewhere while the keyboard held a word: loaded once it is back
 };
 
 } // namespace on::mobile

@@ -227,10 +227,14 @@ void ItemsModel::load(int64_t libraryId, const std::string& collection, const QS
     }
     auto scope = std::tuple(libraryId, collection, tags, query, sort);
     const bool same = scope == scope_ && !rows_.empty();
+    if (!found_.empty()) {  // (what they show of it may be another text now)
+        found_.clear();
+        if (same)
+            emit dataChanged(index(0), index(int(rows_.size()) - 1), {FoundRole, FoundAtRole});
+    }
     if (same && rows == rows_)
         return;
     scope_ = scope;
-    found_.clear();
     // (what changed in it, a sync say, leaves the list where it is scrolled to)
     size_t before = 0, after = 0;
     const size_t least = std::min(rows.size(), rows_.size());

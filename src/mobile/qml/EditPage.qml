@@ -65,7 +65,7 @@ AppPage {
                         required property int index
                         readonly property bool shown: modelData.main || page.all
                         readonly property Item area: box.item
-                        property string kept: modelData.value
+                        property string kept: area ? area.asSet : ""  // (what is typed is told apart from it)
                         function keep() {
                             if (!area || area.text === kept)
                                 return
@@ -102,7 +102,8 @@ AppPage {
                         Component {
                             id: tall
                             T.TextArea {
-                                Component.onCompleted: { App.letScroll(this); text = entry.modelData.value }
+                                property string asSet
+                                Component.onCompleted: { App.letScroll(this); text = entry.modelData.value; asSet = text }
                                 objectName: "field-" + entry.modelData.name
                                 Accessible.name: entry.modelData.label
                                 implicitHeight: contentHeight + topPadding + bottomPadding
@@ -123,7 +124,8 @@ AppPage {
                         Component {
                             id: low
                             T.TextField {
-                                Component.onCompleted: { App.letScroll(this); text = entry.modelData.value; cursorPosition = 0 }
+                                property string asSet
+                                Component.onCompleted: { App.letScroll(this); text = entry.modelData.value; asSet = text; cursorPosition = 0 }
                                 objectName: "field-" + entry.modelData.name
                                 Accessible.name: entry.modelData.label
                                 implicitHeight: 36
