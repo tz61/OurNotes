@@ -1018,6 +1018,24 @@ TEST_CASE("reader: finding, links, dark pages")
     CHECK(!rig.reader->foundPlace().isValid());
     rig.reader->clearFind();
     CHECK(rig.reader->findStatus().isEmpty());
+    // with its buttons, also a word that a phone's keyboard still holds (English typed with pinyin)
+    QMetaObject::invokeMethod(rig.view(), "find");
+    REQUIRE(QTest::qWaitFor([&] { return rig.find("findText")->hasActiveFocus(); }));
+    QInputMethodEvent holds("page 3", {});
+    QCoreApplication::sendEvent(rig.find("findText"), &holds);
+    CHECK(rig.find("findText")->property("text").toString().isEmpty());
+    rig.reader->find("page 3", false, 0);
+    REQUIRE(says("1/11"));  // 3 and 30 to 39
+    rig.touch("findNext");
+    CHECK(says("2/11"));
+    rig.touch("findPrevious");
+    CHECK(says("1/11"));
+    rig.reader->clearFind();
+    rig.touch("findNext");
+    CHECK(QTest::qWaitFor([&] { return rig.reader->findStatus().endsWith("/11"); }));
+    QInputMethodEvent none;
+    QCoreApplication::sendEvent(rig.find("findText"), &none);
+    rig.touch("findDone");
     rig.reader->setDark(true);
     int page = rig.reader->pageAt(rig.view()->property("topY").toReal() + 200);
     REQUIRE(QTest::qWaitFor([&] { return !rig.reader->pageImage(page).isNull(); }));

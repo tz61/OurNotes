@@ -300,6 +300,11 @@ AppPage {
         return true
     }
     function find() { finding = true; findText.forceActiveFocus() }
+    function seek(backwards) {  // the words in the field, also those the keyboard still holds (pinyin)
+        const seen = findText.typed
+        Qt.inputMethod.commit()
+        pdf.find(findText.text !== "" ? findText.text : seen, backwards)
+    }
     function scrollBy(dy) {
         glide.stop()
         const from = raise.running ? raise.to : flick.contentY  // (a key held: on from where it goes)
@@ -754,7 +759,7 @@ AppPage {
             hint: qsTr("Find in this PDF")
             rightPadding: 42 + (foundWords.text === "" ? 0 : foundWords.width + 10)
             onTypedChanged: if (typed === "") pdf.clearFind()
-            onAccepted: pdf.find(text, false)
+            onAccepted: view.seek(false)
         }
         Text {
             id: foundWords
@@ -771,8 +776,8 @@ AppPage {
         Row {
             anchors.right: parent.right
             anchors.verticalCenter: parent.verticalCenter
-            IconButton { name: "up"; label: qsTr("Previous"); onClicked: pdf.find(findText.text, true) }
-            IconButton { name: "down"; label: qsTr("Next"); onClicked: pdf.find(findText.text, false) }
+            IconButton { objectName: "findPrevious"; name: "up"; label: qsTr("Previous"); onClicked: view.seek(true) }
+            IconButton { objectName: "findNext"; name: "down"; label: qsTr("Next"); onClicked: view.seek(false) }
             IconButton { objectName: "findDone"; name: "check"; label: qsTr("Done"); color: Theme.accent; onClicked: view.finding = false }
         }
     }
