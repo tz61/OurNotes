@@ -311,7 +311,11 @@ QVariantMap App::item(const QString& key) const
     QStringList tags;
     for (auto& t : d->value("tags", Json::array()))
         tags << jqs(t, "tag");
- 
+    QVariantList in;
+    for (auto& c : d->value("collections", Json::array()))
+        if (auto collection = c.is_string() ? lib.collection(libraryId_, c.get<std::string>()) : std::nullopt)
+            in << QVariantMap{{"key", jqs(*collection, "key")}, {"name", jqs(*collection, "name")}};
+
     // what the item says of itself, beside what is at the head of its page
     QVariantList fields;
     static const std::set<std::string> elsewhere = {"title", "abstractNote", "DOI", "url", "date", "publicationTitle",
@@ -334,6 +338,8 @@ QVariantMap App::item(const QString& key) const
             {"doi", jqs(*d, "DOI")},
             {"url", jqs(*d, "url")},
             {"tags", tags},
+            {"collections", in},
+            {"child", !jstr(*d, "parentItem").empty()},
             {"kind", qs(type)},
             {"fields", fields},
             {"pdf", pdf},
@@ -484,6 +490,31 @@ void App::trash(const QString& key, bool trashed)
 {
     if (editable())
         AppContext::get().library().trashItems(libraryId_, {ss(key)}, trashed);
+}
+
+void App::setTag(const QString& key, const QString& tag, bool on)
+{
+    auto name = ss(tag.trimmed());
+    if (!editable() || name.empty())
+        return;
+    auto& lib = AppContext::get().library();
+    on ? lib.addTag(libraryId_, {ss(key)}, name) : lib.removeTag(libraryId_, {ss(key)}, name);
+}
+
+void App::setFiled(const QString& key, const QString& collection, bool on)
+{
+    if (!editable() || collection.isEmpty())
+        return;
+    auto& lib = AppContext::get().library();
+    on ? lib.addToCollection(libraryId_, ss(collection), {ss(key)})
+       : lib.removeFromCollection(libraryId_, ss(collection), {ss(key)});
+}
+
+QString App::newCollection(const QString& name)
+{
+    if (!editable() || name.trimmed().isEmpty())
+        return {};
+    return jqs(AppContext::get().library().createCollection(libraryId_, ss(name.trimmed())), "key");
 }
 
 bool App::copyReference(const QString& key)

@@ -1,11 +1,16 @@
 package org.ournotes;
 
 import android.app.Activity;
+import android.content.ClipData;
+import android.content.ComponentName;
+import android.content.Context;
 import android.content.Intent;
 import android.database.Cursor;
 import android.net.Uri;
 import android.os.Bundle;
 import android.provider.OpenableColumns;
+
+import androidx.core.content.FileProvider;
 
 import java.io.File;
 import java.io.FileOutputStream;
@@ -14,7 +19,10 @@ import java.io.OutputStream;
 import java.util.ArrayList;
 import java.util.List;
 
-/** PDFs that other apps share, or open, with OurNotes: into its inbox (see Adder), then the app. */
+/**
+ * PDFs that other apps share, or open, with OurNotes: into its inbox (see Adder), then the app.
+ * And the other way: a PDF of OurNotes given to another app.
+ */
 public class ShareActivity extends Activity {
     @Override
     protected void onCreate(Bundle state) {
@@ -43,6 +51,23 @@ public class ShareActivity extends Activity {
                 finish();
             });
         }).start();
+    }
+
+    public static boolean send(Context context, String path) {
+        try {
+            Uri uri = FileProvider.getUriForFile(context, context.getPackageName() + ".qtprovider", new File(path));
+            Intent send = new Intent(Intent.ACTION_SEND).setType("application/pdf").putExtra(Intent.EXTRA_STREAM, uri);
+            send.setClipData(ClipData.newRawUri("", uri));  // (for the picture of it in the sheet)
+            send.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION);
+            Intent sheet = Intent.createChooser(send, null);
+            sheet.putExtra(Intent.EXTRA_EXCLUDE_COMPONENTS,  // (not to itself)
+                    new ComponentName[] {new ComponentName(context, ShareActivity.class)});
+            sheet.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION);
+            context.startActivity(sheet);
+            return true;
+        } catch (RuntimeException e) {
+            return false;
+        }
     }
 
     private void take(Uri uri) {

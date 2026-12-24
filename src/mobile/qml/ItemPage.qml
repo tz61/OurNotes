@@ -7,7 +7,7 @@ AppPage {
     id: page
     objectName: "itemPage"
     required property string key
-    property var item: ({ files: [], notes: [], tags: [], fields: [] })
+    property var item: ({ files: [], notes: [], tags: [], collections: [], fields: [] })
     readonly property string address: item.doi ? "https://doi.org/" + item.doi : /^https?:/.test(item.url ?? "") ? item.url : ""
     function load() {
         const it = App.item(key)
@@ -219,31 +219,50 @@ AppPage {
                     }
                 }
             }
-            Column {
-                visible: page.item.tags.length > 0
-                width: parent.width
-                Text {
-                    leftPadding: 4
-                    bottomPadding: 8
-                    text: qsTr("Tags")
-                    color: Theme.soft
-                    font.pixelSize: 13
-                    font.weight: Font.DemiBold
-                }
-                Flow {
-                    width: parent.width
-                    spacing: 8
-                    Repeater {
-                        model: page.item.tags
-                        Chip {
-                            required property string modelData
-                            objectName: "tag"
-                            width: Math.min(implicitWidth, column.width)
-                            text: modelData
-                            hue: (App.tags.find(t => t.name === modelData) || { color: "" }).color
-                            onClicked: window.showTag(modelData)
-                        }
+            Chips {
+                title: qsTr("Tags")
+                visible: page.item.tags.length > 0 || page.files
+                Repeater {
+                    model: page.item.tags
+                    Chip {
+                        required property string modelData
+                        objectName: "tag"
+                        width: Math.min(implicitWidth, column.width)
+                        text: modelData
+                        hue: (App.tags.find(t => t.name === modelData) || { color: "" }).color
+                        onClicked: window.showTag(modelData)
                     }
+                }
+                Chip {
+                    objectName: "addTag"
+                    visible: page.files
+                    acts: true
+                    icon_: page.item.tags.length > 0 ? "pen" : "plus"
+                    text: page.item.tags.length > 0 ? qsTr("Edit") : qsTr("Add a Tag")
+                    onClicked: filing.show(false)
+                }
+            }
+            Chips {
+                title: qsTr("Collections")
+                visible: page.item.collections.length > 0 || page.files
+                Repeater {
+                    model: page.item.collections
+                    Chip {
+                        required property var modelData
+                        objectName: "collection"
+                        width: Math.min(implicitWidth, column.width)
+                        icon_: "folder"
+                        text: modelData.name
+                        onClicked: window.showCollection(modelData.key)
+                    }
+                }
+                Chip {
+                    objectName: "addCollection"
+                    visible: page.files
+                    acts: true
+                    icon_: page.item.collections.length > 0 ? "pen" : "plus"
+                    text: page.item.collections.length > 0 ? qsTr("Edit") : qsTr("Add to a Collection")
+                    onClicked: filing.show(true)
                 }
             }
             Card {
@@ -285,6 +304,28 @@ AppPage {
         T.ScrollIndicator.vertical: Slim {}
     }
     property bool allAuthors: false
+    // its tags and collections can be changed here
+    readonly property bool files: App.editable && page.item.key !== undefined && !page.item.child
+    FilingSheet { id: filing; key: page.key; item: page.item }
+
+    component Chips: Column {
+        property string title
+        default property alias chips: flow.data
+        width: column.width
+        Text {
+            leftPadding: 4
+            bottomPadding: 8
+            text: parent.title
+            color: Theme.soft
+            font.pixelSize: 13
+            font.weight: Font.DemiBold
+        }
+        Flow {
+            id: flow
+            width: parent.width
+            spacing: 8
+        }
+    }
 
     TopBar {
         id: bar

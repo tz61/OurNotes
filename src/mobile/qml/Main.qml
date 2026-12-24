@@ -50,6 +50,11 @@ ApplicationWindow {
         App.tagged = [tag]
         stack.pop(null)
     }
+    function showCollection(key) {
+        App.tagged = []
+        App.collection = key
+        stack.pop(null)
+    }
     function openPdf(key) { stack.push("ReaderPage.qml", { key: key }) }
     function openNote(key) { stack.push("NotePage.qml", { key: key }) }
     function newNote(about) {  // of an item, or in the collection shown

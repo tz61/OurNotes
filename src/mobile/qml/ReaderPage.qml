@@ -597,6 +597,7 @@ AppPage {
                 MenuRow { menu: menu; icon_: "pages"; text: qsTr("Go to Page…"); onClicked: { pageNumber.text = ""; pageAsk.open(); pageNumber.forceActiveFocus() } }
                 MenuRow { menu: menu; icon_: "search"; text: qsTr("Find…"); onClicked: { view.finding = true; findText.forceActiveFocus() } }
                 MenuRow { menu: menu; visible: !view.fits; icon_: "contents"; text: qsTr("Fit the Width"); onClicked: view.zoomTo(view.width / 2, view.height / 2, view.fitZoom) }
+                MenuRow { menu: menu; objectName: "sharePdf"; visible: pdf.ready; icon_: "share"; text: qsTr("Share…"); onClicked: pdf.share() }
                 MenuRow { menu: menu; visible: pdf.item !== ""; icon_: "info"; text: qsTr("Details"); onClicked: window.openDetails(pdf.item) }
             }
         }

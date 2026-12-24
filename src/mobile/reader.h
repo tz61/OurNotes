@@ -106,6 +106,8 @@ public:
     void setTool(Tool tool);
     QString color() const;  // of the tool in use: each keeps its own
     void setColor(const QString& color);
+    // The PDF, with what was marked in it, for another app: written, then the system's sheet
+    Q_INVOKABLE void share();
     Q_INVOKABLE QString colorOf(Tool tool) const;
     QStringList colors() const;
 
@@ -179,6 +181,7 @@ public:
     pdf::Document* document() const { return doc_.get(); }
 
 signals:
+    void shared(const QString& file);
     void opened();
     void darkChanged();
     void toolChanged();
@@ -287,6 +290,7 @@ private:
     QTimer reloadTimer_;
     QTimer placeTimer_;  // the page read, told the other computers once it stays
     int placePage_ = -1;
+    bool sharing_ = false;
     bool changing_ = false;
 
     QTimer findTimer_;

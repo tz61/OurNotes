@@ -5,6 +5,8 @@
 #import <UniformTypeIdentifiers/UniformTypeIdentifiers.h>
 #import <objc/runtime.h>
 
+#include "mobile/ios/top_controller.h"
+
 namespace {
 
 constexpr CGFloat kMostPixels = 3000;
@@ -26,20 +28,6 @@ NSData* uprightJpeg(UIImage* image)
         [context fillRect:CGRectMake(0, 0, size.width, size.height)];
         [image drawInRect:CGRectMake(0, 0, size.width, size.height)];
     }];
-}
-
-UIViewController* topController()
-{
-    UIWindow* window = nil;
-    for (UIScene* scene in UIApplication.sharedApplication.connectedScenes)
-        if ([scene isKindOfClass:UIWindowScene.class])
-            for (UIWindow* w in ((UIWindowScene*)scene).windows)
-                if (w.rootViewController && (!window || w.isKeyWindow))
-                    window = w;
-    UIViewController* top = window.rootViewController;
-    while (top.presentedViewController)
-        top = top.presentedViewController;
-    return top;
 }
 
 } // namespace

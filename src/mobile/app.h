@@ -93,6 +93,10 @@ public:
     Q_INVOKABLE bool copyReference(const QString& key);
     Q_INVOKABLE void copy(const QString& text);
     Q_INVOKABLE void trash(const QString& key, bool trashed = true);  // an item or a note, or back from there
+    // An item's tag, or a collection it is in: set or taken away
+    Q_INVOKABLE void setTag(const QString& key, const QString& tag, bool on);
+    Q_INVOKABLE void setFiled(const QString& key, const QString& collection, bool on);
+    Q_INVOKABLE QString newCollection(const QString& name);  // its key; empty: not made
     Q_INVOKABLE void fetchFile(const QString& key);  // then fileReady or fileFailed
     Q_INVOKABLE QString noteTitle(const QString& key) const;
 

@@ -1,11 +1,14 @@
 #include "mobile/reader.h"
 
 #include <QClipboard>
+#include <QCoreApplication>
+#include <QDir>
 #include <QFile>
 #include <QGuiApplication>
 #include <QImageReader>
 #include <QPainter>
 #include <QPointer>
+#include <QStandardPaths>
 #include <QThreadPool>
 
 #include <algorithm>
@@ -18,6 +21,7 @@
 #include "gui/math_text.h"
 #include "gui/sync_controller.h"
 #include "gui/theme.h"
+#include "mobile/share.h"
 #ifdef Q_OS_IOS
 #include "mobile/photo_picker.h"
 #endif
@@ -1553,6 +1557,43 @@ QVariantList Reader::outline() const
     } catch (const std::exception&) {
     }
     return out;
+}
+
+void Reader::share()
+{
+    if (!doc_ || sharing_)
+        return;
+    auto& lib = AppContext::get().library();
+    auto from = doc_->path();
+    // one at a time is kept: the other app has read the last one by then
+    auto folder = QStandardPaths::writableLocation(QStandardPaths::AppDataLocation) + "/shared";
+    QDir(folder).removeRecursively();
+    QDir().mkpath(folder);
+    auto file = folder + '/' + gui::qpath(from.filename());
+    sharing_ = true;
+    QThreadPool::globalInstance()->start([self = QPointer<Reader>(this), from, file,
+                                          marked = lib.annotationsToDraw(libraryId_, ss(key_))] {
+        QString error;
+        try {
+            if (marked.empty())
+                fs::copy_file(from, gui::fspath(file), fs::copy_options::overwrite_existing);
+            else
+                pdf::Document::open(from)->exportWithAnnotations(gui::fspath(file), marked);
+        } catch (const std::exception& e) {
+            error = qs(e.what());
+        }
+        QMetaObject::invokeMethod(QCoreApplication::instance(), [self, file, error] {
+            if (!self)
+                return;
+            self->sharing_ = false;
+            if (!error.isEmpty()) {
+                emit self->failed(tr("This PDF cannot be shared: %1").arg(error));
+                return;
+            }
+            emit self->shared(file);
+            shareFile(file);
+        }, Qt::QueuedConnection);
+    });
 }
 
 void Reader::find(const QString& text, bool backwards)

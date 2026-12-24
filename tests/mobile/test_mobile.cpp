@@ -132,6 +132,25 @@ struct Rig {
         }
         return found ? found : all.isEmpty() ? nullptr : all.last();
     }
+    // Every one of a name that is shown
+    QList<QQuickItem*> all(const char* name) const
+    {
+        QList<QQuickItem*> todo{window->contentItem()}, found;
+        while (!todo.isEmpty()) {
+            auto* item = todo.takeFirst();
+            if (item->objectName() == name && item->isVisible())
+                found << item;
+            todo += item->childItems();
+        }
+        return found;
+    }
+    void tap(QQuickItem* item)
+    {
+        REQUIRE(item);
+        QTest::qWait(60);  // (laid out)
+        touch(middle(item));
+        QTest::qWait(30);
+    }
     // The library's row of an item
     QQuickItem* row(const std::string& key) const
     {
@@ -1028,6 +1047,112 @@ TEST_CASE("the library: only what has a tag; a tag on an item's page")
     CHECK(rig.app->tagged() == QStringList{"optics"});
     REQUIRE(QTest::qWaitFor([&] { return rig.find("itemPage") == nullptr; }));
     CHECK(rows(2));
+}
+
+TEST_CASE("an item's tags and collections, changed on its page")
+{
+    Rig rig;
+    std::string pdf;
+    auto key = rig.addPaper("Paper", 1, &pdf);
+    rig.addPaper("Other");
+    auto optics = jstr(rig.lib.createCollection(rig.library, "Optics"), "key");
+    auto lens = jstr(rig.lib.createCollection(rig.library, "Lenses", optics), "key");
+    rig.lib.addTag(rig.library, {key}, "read");
+    rig.lib.setTagColor(rig.library, "later", "#ff6666");
+    rig.lib.addTag(rig.library, {rig.addPaper("Third")}, "later");
+    REQUIRE(QTest::qWaitFor([&] { return rig.app->tags().size() == 2; }));
+    QMetaObject::invokeMethod(rig.window, "openDetails", Q_ARG(QVariant, qs(key)));
+    REQUIRE(QTest::qWaitFor([&] { return rig.find("addTag") && rig.find("addTag")->isVisible(); }));
+    QTest::qWait(400);
+    rig.shot("item-filing");
+    auto tags = [&] {
+        QStringList out;
+        for (auto& t : rig.lib.item(rig.library, key)->value("tags", Json::array()))
+            out << qs(jstr(t, "tag"));
+        out.sort();
+        return out.join(',');
+    };
+    auto row = [&](const QString& name) -> QQuickItem* {
+        for (auto* i : rig.all("filingRow"))
+            if (i->property("text") == name && i->isVisible())
+                return i;
+        return nullptr;
+    };
+    // tags: the item's own first; a tap sets one, another takes it away
+    QMetaObject::invokeMethod(rig.find("addTag"), "clicked");
+    REQUIRE(QTest::qWaitFor([&] { return row("read") && row("later"); }));
+    QTest::qWait(450);
+    CHECK(row("read")->property("on").toBool());
+    CHECK(row("read")->y() < row("later")->y());
+    rig.tap(row("later"));
+    CHECK(QTest::qWaitFor([&] { return tags() == "later,read" && row("later") && row("later")->property("on").toBool(); }));
+    rig.shot("filing-tags");
+    rig.tap(row("read"));
+    CHECK(QTest::qWaitFor([&] { return tags() == "later"; }));
+    // found by its letters, whatever their case; made when there is none
+    rig.find("filingWanted")->setProperty("text", "LAT");
+    CHECK(QTest::qWaitFor([&] { return !row("read") && row("later"); }));
+    CHECK(rig.find("filingMake")->isVisible());
+    rig.find("filingWanted")->setProperty("text", "Later");
+    CHECK(QTest::qWaitFor([&] { return !rig.find("filingMake")->isVisible(); }));
+    rig.find("filingWanted")->setProperty("text", " to cite ");
+    REQUIRE(QTest::qWaitFor([&] { return rig.find("filingMake")->isVisible(); }));
+    rig.shot("filing-new");
+    rig.tap(rig.find("filingMake"));
+    CHECK(QTest::qWaitFor([&] { return tags() == "later,to cite"; }));
+    CHECK(QTest::qWaitFor([&] { return row("to cite") && row("to cite")->property("on").toBool(); }));
+    CHECK(rig.find("filingWanted")->property("text") == "");
+    // collections, one in the other
+    auto in = [&](const std::string& c) { return rig.lib.collectionItemKeys(rig.library, c).count(key) > 0; };
+    rig.find("filingTabs")->setProperty("current", 1);
+    REQUIRE(QTest::qWaitFor([&] { return row("Lenses") != nullptr; }));
+    rig.tap(row("Lenses"));
+    CHECK(QTest::qWaitFor([&] { return in(lens); }));
+    CHECK_FALSE(in(optics));
+    rig.shot("filing-collections");
+    rig.find("filingWanted")->setProperty("text", "Waves");
+    REQUIRE(QTest::qWaitFor([&] { return rig.find("filingMake")->isVisible(); }));
+    rig.tap(rig.find("filingMake"));
+    REQUIRE(QTest::qWaitFor([&] { return rig.app->collections().size() == 3; }));
+    CHECK(QTest::qWaitFor([&] { return row("Waves") && row("Waves")->property("on").toBool(); }));
+    rig.tap(row("Lenses"));
+    CHECK(QTest::qWaitFor([&] { return !in(lens); }));
+    QMetaObject::invokeMethod(rig.window, "back");
+    REQUIRE(QTest::qWaitFor([&] { return !rig.window->property("popup").value<QObject*>()->property("visible").toBool(); }));
+    REQUIRE(QTest::qWaitFor([&] { return rig.all("collection").size() == 1; }));
+    QTest::qWait(300);
+    rig.shot("item-filed");
+    // the collection shown by its name on the page
+    QMetaObject::invokeMethod(rig.find("collection"), "clicked");
+    CHECK(QTest::qWaitFor([&] { return rig.app->collectionName() == "Waves"; }));
+}
+
+TEST_CASE("reader: the PDF for another app, with what was marked in it")
+{
+    Rig rig;
+    std::string pdf;
+    rig.addPaper("Paper", 0, &pdf);
+    rig.openPdf(pdf);
+    QStringList files;
+    QObject::connect(rig.reader, &Reader::shared, rig.app, [&](const QString& file) { files << file; });
+    auto share = [&] {
+        files.clear();
+        QMetaObject::invokeMethod(rig.find("sharePdf"), "clicked");
+        REQUIRE(QTest::qWaitFor([&] { return !files.isEmpty(); }));
+        return gui::fspath(files[0]);
+    };
+    auto name = rig.lib.attachmentFile(rig.library, *rig.lib.item(rig.library, pdf));
+    auto plain = share();
+    CHECK(plain.filename() == name.filename());
+    CHECK(fs::file_size(plain) == fs::file_size(name));
+    rig.reader->selectWord(90, 85);
+    rig.reader->markSelection(false, "#ffd400");
+    auto marked = pdf::Document::open(share())->embeddedAnnotations();
+    REQUIRE(marked.size() == 1);
+    CHECK(jstr(marked[0], "annotationType") == "highlight");
+    // the library's own file is as it was
+    CHECK(pdf::Document::open(name)->embeddedAnnotations().empty());
+    fs::remove_all(plain.parent_path());
 }
 
 TEST_CASE("reader: its pages, small, to go to; formulas in the list of comments")
