@@ -808,8 +808,8 @@ TEST_CASE("e2e: three computers at random end with the same, nothing lost unseen
                 auto colls = lib.collections(d.id);
                 if (!colls.empty() && dice(2)) {
                     auto key = jstr(colls[(size_t)dice((int)colls.size())], "key");
-                    for (auto& i : lib.collectionItemKeys(d.id, key))
-                        touched(n, i);
+                    for (auto& i : lib.collectionItemKeys(d.id, key, true))
+                        touched(n, i);  // (taken out of it, or of one in it: changed)
                     lib.deleteCollection(d.id, key);
                 }
             } else if (what == 15) {
