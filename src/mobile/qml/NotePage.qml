@@ -75,6 +75,7 @@ AppPage {
         }
         TextEdit {
             id: text
+            Component.onCompleted: App.letScroll(this)
             objectName: "noteText"
             x: Math.max(20 + window.safeLeft, (flick.width - width) / 2)
             y: 8
@@ -163,6 +164,20 @@ AppPage {
         color: Theme.raised
         Rectangle { width: parent.width; height: 1; color: Theme.line }
         MouseArea { anchors.fill: parent }
+        // (iOS: comes up with the keyboard, over the page laid out already)
+        transform: Translate { id: below }
+        NumberAnimation { id: rise; target: below; property: "y"; to: 0; duration: 260; easing.type: Easing.OutCubic }
+        Connections {
+            target: Keyboard
+            property real was: 0
+            function onHeightChanged() {
+                if (Keyboard.height > was && note.active) {
+                    below.y = Keyboard.height - was
+                    rise.restart()
+                }
+                was = Keyboard.height
+            }
+        }
         Flickable {
             id: row
             x: Math.max(window.safeLeft + 6, (parent.width - contentWidth) / 2)

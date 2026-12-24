@@ -97,6 +97,7 @@ AskDialog {
                 boundsBehavior: Flickable.StopAtBounds
                 TextEdit {
                     id: area
+                    Component.onCompleted: App.letScroll(this)
                     objectName: "formulaText"
                     width: flick.width
                     height: Math.max(flick.height, contentHeight + 20)

@@ -2,6 +2,7 @@
 
 #include <QDateTime>
 #include <QObject>
+#include <QQuickItem>
 #include <QTimer>
 #include <QVariantList>
 #include <QVariantMap>
@@ -92,6 +93,9 @@ public:
     // The item as a reference (in the style of the computer's Copy Bibliography), to the clipboard
     Q_INVOKABLE bool copyReference(const QString& key);
     Q_INVOKABLE void copy(const QString& text);
+    // A text to be scrolled with what it is in. (Qt: a new one keeps the pointer to itself until
+    // it was pressed once, so that the first flick over it moved nothing.)
+    Q_INVOKABLE void letScroll(QQuickItem* text);
     Q_INVOKABLE void trash(const QString& key, bool trashed = true);  // an item or a note, or back from there
     // An item's tag, or a collection it is in: set or taken away
     Q_INVOKABLE void setTag(const QString& key, const QString& tag, bool on);

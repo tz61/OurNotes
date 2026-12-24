@@ -20,6 +20,20 @@ AppPage {
         onTopMarginChanged: { if (contentY <= 2 - above) contentY = -topMargin; above = topMargin }
         contentHeight: column.height + 40 + window.safeBottom
         readonly property real gone: contentY + topMargin
+        // The field being written in stays over the keyboard
+        function follow() {
+            const field = window.activeFocusItem
+            if (!page.visible || !field || window.keyboard <= 0)
+                return
+            const y = field.mapToItem(contentItem, 0, 0).y, end = height - window.safeBottom - 16
+            if (y >= 0 && y <= column.height && y + field.height > contentY + end)
+                contentY = y + field.height - end
+        }
+        Connections {
+            target: window
+            function onKeyboardChanged() { flick.follow() }
+            function onActiveFocusItemChanged() { flick.follow() }
+        }
         Column {
             id: column
             x: Math.max(Theme.pad + window.safeLeft, (page.width - width) / 2)

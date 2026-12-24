@@ -6,6 +6,7 @@
 
 #include <QApplication>
 #include <QClipboard>
+#include <QInputMethod>
 #include <QInputMethodEvent>
 #include <QMimeData>
 #include <QPainter>
@@ -35,6 +36,7 @@
 #include "core/reading_log.h"
 #include "mobile/adder.h"
 #include "mobile/app.h"
+#include "mobile/keyboard.h"
 #include "mobile/note_editing.h"
 #include "mobile/page_items.h"
 #include "mobile/setup.h"
@@ -1195,6 +1197,77 @@ TEST_CASE("a list in a sheet: a quick flick moves it, pulled down at its top it 
     shown();
     rig.drag({200, int(rig.window->height() - sheet->property("height").toReal()) + 10}, {200, 780}, 6, 10);
     CHECK(QTest::qWaitFor([&] { return !sheet->property("visible").toBool(); }));
+}
+
+TEST_CASE("what is just opened moves with the first flick: a note, the settings by a field")
+{
+    Rig rig(false);
+    std::string text;
+    for (int i = 0; i < 80; ++i)
+        text += "<p>Line " + std::to_string(i) + "</p>";
+    auto note = jstr(rig.lib.createItem(rig.library, Json{{"itemType", "note"}, {"note", text}}), "key");
+    rig.begin();
+    QMetaObject::invokeMethod(rig.window, "openNote", Q_ARG(QVariant, qs(note)));
+    REQUIRE(QTest::qWaitFor([&] { return rig.find("noteText") && rig.find("noteText")->isVisible(); }));
+    QTest::qWait(500);
+    auto* words = rig.find("noteText");
+    const qreal before = words->mapToScene({0, 0}).y();
+    rig.drag({200, 700}, {200, 400}, 5);
+    CHECK(words->mapToScene({0, 0}).y() < before - 100);
+}
+
+TEST_CASE("iOS: with the keyboard told of, what is written stays over it, at once")
+{
+    Rig rig(false);
+    std::string text;
+    for (int i = 0; i < 60; ++i)
+        text += "<p>Line " + std::to_string(i) + "</p>";
+    auto note = jstr(rig.lib.createItem(rig.library, Json{{"itemType", "note"}, {"note", text}}), "key");
+    Keyboard::get().setHeight(0);  // (as from the start there)
+    rig.begin({393, 700});
+    QMetaObject::invokeMethod(rig.window, "openNote", Q_ARG(QVariant, qs(note)));
+    REQUIRE(QTest::qWaitFor([&] { return rig.find("noteText") && rig.find("noteText")->isVisible(); }));
+    QTest::qWait(500);
+    rig.touch("noteEdit");
+    REQUIRE(QTest::qWaitFor([&] { return rig.find("noteText")->hasActiveFocus(); }));
+    rig.find("noteText")->setProperty("cursorPosition", rig.find("noteText")->property("length"));
+    QTest::qWait(100);
+    REQUIRE(QGuiApplication::focusWindow() == rig.window);
+    REQUIRE(QGuiApplication::inputMethod()->cursorRectangle().bottom() > 700 - 336);
+    Keyboard::get().setHeight(336);
+    // (Qt looks here, right after, and moves the whole window if the cursor is not in what is left)
+    CHECK(QGuiApplication::inputMethod()->cursorRectangle().bottom() + 20 < 700 - 336);
+    CHECK(QGuiApplication::inputMethod()->cursorRectangle().top() > 100);
+    CHECK(rig.find("noteDone")->mapToScene({0, 0}).y() < 60);
+    QTest::qWait(400);
+    CHECK(rig.find("noteTools")->mapToScene({0, 50}).y() == doctest::Approx(700 - 336).epsilon(0.01));
+    rig.shot("ios-keyboard");
+    Keyboard::get().setHeight(0);
+    rig.touch("noteDone");
+    QMetaObject::invokeMethod(rig.window, "back");
+    QTest::qWait(500);
+
+    // the last field of the sign-in, in a low window
+    rig.window->resize(393, 560);
+    QMetaObject::invokeMethod(rig.window, "openSettings");
+    REQUIRE(QTest::qWaitFor([&] { return rig.find("password") && rig.find("password")->isVisible(); }));
+    QTest::qWait(500);
+    rig.find("password")->forceActiveFocus();
+    Keyboard::get().setHeight(300);
+    auto* field = rig.find("password");
+    CHECK(field->mapToScene({0, field->height()}).y() <= 560 - 300);
+    CHECK(field->mapToScene({0, 0}).y() > 60);
+    Keyboard::get().setHeight(0);
+}
+
+TEST_CASE("Android: the font of Chinese characters is that of the device's languages")
+{
+    CHECK(hanFont({"en-US", "en"}) == "Noto Sans CJK SC");
+    CHECK(hanFont({"en-US", "ja-JP", "zh-Hans-CN"}) == "Noto Sans CJK JP");
+    CHECK(hanFont({"zh-CN", "zh"}) == "Noto Sans CJK SC");
+    CHECK(hanFont({"zh-Hant-TW", "zh-TW"}) == "Noto Sans CJK TC");
+    CHECK(hanFont({"zh-HK"}) == "Noto Sans CJK TC");
+    CHECK(hanFont({"de-DE", "ko-KR"}) == "Noto Sans CJK KR");
 }
 
 TEST_CASE("the library: back, out of a search, then of a tag, then of a collection")

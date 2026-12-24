@@ -541,6 +541,7 @@ bool App::copyReference(const QString& key)
     return true;
 }
 
+void App::letScroll(QQuickItem* text) { text->setKeepMouseGrab(false); }
 void App::copy(const QString& text) { QGuiApplication::clipboard()->setText(text); }
 
 QDateTime App::lastSync() const

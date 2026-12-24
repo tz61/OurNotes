@@ -10,6 +10,7 @@
 #include "gui/app_context.h"
 #include "gui/common.h"
 #include "mobile/app.h"
+#include "mobile/keyboard.h"
 #include "mobile/setup.h"
 #include "ournotes/version.h"
 
@@ -19,11 +20,13 @@ using namespace on;
 
 int main(int argc, char** argv)
 {
+    mobile::Keyboard::get().watch();  // (before Qt's own watch of it)
     QApplication app(argc, argv);  // (not QGuiApplication: code shared with the desktop's asks it for its palette)
     QCoreApplication::setApplicationName("OurNotes");
     QCoreApplication::setOrganizationDomain("ournotes.org");
     QCoreApplication::setApplicationVersion(OURNOTES_VERSION);
     QQuickStyle::setStyle("Material");
+    mobile::chooseFonts();
     mobile::App::setBuildTime(QString::fromLatin1(kOurNotesBuildTime));
 
     try {

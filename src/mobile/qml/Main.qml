@@ -28,10 +28,15 @@ ApplicationWindow {
     readonly property real safeBottom: Math.max(SafeArea.margins.bottom, keyboard)
     // The keyboard over the window's end (Android tells of it in the screen's pixels)
     property real keyboard: {
+        if (Keyboard.told)
+            return Keyboard.height
         const r = Qt.inputMethod.keyboardRectangle
         return Qt.inputMethod.visible && r.height > 0 ? Math.max(0, height - r.y / (Qt.platform.os === "android" ? Screen.devicePixelRatio : 1)) : 0
     }
-    Behavior on keyboard { NumberAnimation { duration: 160; easing.type: Easing.OutCubic } }
+    Behavior on keyboard {
+        enabled: !Keyboard.told  // (iOS: the page is laid out at once, see keyboard.h)
+        NumberAnimation { duration: 160; easing.type: Easing.OutCubic }
+    }
     readonly property real safeLeft: SafeArea.margins.left
     readonly property real safeRight: SafeArea.margins.right
 

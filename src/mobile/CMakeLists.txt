@@ -28,6 +28,7 @@ qt_add_qml_module(ournotes_mobile
         formula_text.cpp formula_text.h
         glyphs.cpp glyphs.h
         items_model.cpp items_model.h
+        keyboard.cpp keyboard.h
         note_editing.cpp note_editing.h
         page_items.cpp page_items.h
         page_renderer.cpp page_renderer.h
@@ -73,8 +74,8 @@ qt_add_qml_module(ournotes_mobile
         qml/TranslationCard.qml
         qml/TopBar.qml)
 if(IOS)
-    target_sources(ournotes_mobile PRIVATE ios/photo_picker.mm ios/share.mm ios/top_controller.h photo_picker.h)
-    set_source_files_properties(ios/photo_picker.mm ios/share.mm PROPERTIES COMPILE_OPTIONS "-fobjc-arc" SKIP_PRECOMPILE_HEADERS ON)
+    target_sources(ournotes_mobile PRIVATE ios/keyboard.mm ios/photo_picker.mm ios/share.mm ios/top_controller.h photo_picker.h)
+    set_source_files_properties(ios/keyboard.mm ios/photo_picker.mm ios/share.mm PROPERTIES COMPILE_OPTIONS "-fobjc-arc" SKIP_PRECOMPILE_HEADERS ON)
     target_link_libraries(ournotes_mobile PUBLIC "-framework PhotosUI" "-framework UniformTypeIdentifiers" "-framework UIKit")
 endif()
 target_include_directories(ournotes_mobile PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}")

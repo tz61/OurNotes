@@ -1,6 +1,6 @@
 #pragma once
 
-#include <QString>
+#include <QStringList>
 
 #include "core/util.h"
 
@@ -12,6 +12,11 @@ namespace on::mobile {
 // and the certificate authorities (OpenSSL finds none on a phone). Written out under `dir`,
 // once per version, and made known in the environment.
 void unpackResources(const fs::path& dir);
+
+// Which of Android's fonts writes Chinese characters: the one of the first of the device's
+// languages that has them, else simplified Chinese (as the system's own apps do; Qt takes any).
+QString hanFont(const QStringList& languages);
+void chooseFonts();
 
 // image://icon/<name>/<rrggbb or aarrggbb>: the app's icons (glyphs.h), in a colour;
 // image://cover/...: PDFs' first pages (App.cover), kept in `covers`.

@@ -2,6 +2,8 @@
 
 #include <QDirIterator>
 #include <QFile>
+#include <QFontDatabase>
+#include <QLocale>
 #include <QQmlEngine>
 #include <QQuickImageProvider>
 
@@ -62,6 +64,31 @@ void addImages(QQmlEngine* engine, const fs::path& covers)
 {
     engine->addImageProvider("icon", new IconProvider);
     engine->addImageProvider("cover", new Covers(covers));
+}
+
+QString hanFont(const QStringList& languages)
+{
+    for (auto& l : languages) {
+        if (l.startsWith("ja"))
+            return "Noto Sans CJK JP";
+        if (l.startsWith("ko"))
+            return "Noto Sans CJK KR";
+        if (l.startsWith("zh") || l.startsWith("yue"))
+            return l.contains("Hant") || l.endsWith("TW") || l.endsWith("HK") || l.endsWith("MO") ? "Noto Sans CJK TC" : "Noto Sans CJK SC";
+    }
+    return "Noto Sans CJK SC";
+}
+
+void chooseFonts()
+{
+#ifdef Q_OS_ANDROID
+    auto font = hanFont(QLocale::system().uiLanguages());
+    if (!QFontDatabase::hasFamily(font))
+        return;
+    // (a Chinese comma or stop after a Latin word or a number is of that script)
+    for (auto script : {QChar::Script_Han, QChar::Script_Latin, QChar::Script_Common})
+        QFontDatabase::addApplicationFallbackFontFamily(script, font);
+#endif
 }
 
 } // namespace on::mobile

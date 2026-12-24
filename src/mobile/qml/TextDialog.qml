@@ -47,6 +47,7 @@ AskDialog {
             }
             TextEdit {
                 id: area
+                Component.onCompleted: App.letScroll(this)
                 objectName: "dialogText"
                 width: flick.width
                 height: Math.max(flick.height, contentHeight + 22)

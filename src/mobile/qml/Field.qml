@@ -5,6 +5,7 @@ import OurNotesMobile
 // A line of one's own, with an icon that says what for.
 T.TextField {
     id: field
+    Component.onCompleted: App.letScroll(this)
     property string icon_: ""
     property bool secret: false  // hidden, with an eye to show it
     property bool shown: false

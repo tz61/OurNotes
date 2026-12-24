@@ -5,6 +5,7 @@ import OurNotesMobile
 // A field to search in: a magnifier, a hint while it is empty, and a cross that empties it.
 T.TextField {
     id: field
+    Component.onCompleted: App.letScroll(this)
     property string hint
     // with the word a phone's keyboard still holds (underlined): `text` has it only once a
     // space or the like ends it
