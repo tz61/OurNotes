@@ -294,6 +294,21 @@ AppPage {
             }
 
             Card {
+                title: qsTr("Translation")
+                remark: translating.otherName === "" ? qsTr("Of words chosen in a PDF, by %1.").arg(translating.by)
+                    : qsTr("Of words chosen in a PDF, by %1. What is in %2 already is translated into %3.").arg(translating.by).arg(translating.targetName).arg(translating.otherName)
+                Translator { id: translating }
+                CardRow {
+                    objectName: "translateTo"
+                    icon_: "translate"
+                    text: qsTr("Translate into")
+                    value: translating.targetName
+                    leads: true
+                    onClicked: languages.open()
+                }
+            }
+
+            Card {
                 title: qsTr("About")
                 CardRow {
                     icon_: "info"
@@ -322,6 +337,7 @@ AppPage {
         onBack: window.leave()
     }
 
+    LanguageSheet { id: languages; objectName: "languages"; translator: translating }
     AskDialog {
         id: leave
         objectName: "askLeave"

@@ -174,7 +174,8 @@ Translation translate(const std::string& text, const std::string& target)
     if (!res)
         throwNetworkError(res.error(), "translate.googleapis.com");
     if (res->status == 429 || res->status == 503)
-        throw MetadataError(std::string(kService) + " is refusing for now (too many requests). Please try again later.");
+        throw MetadataError(std::string(kService) + " does not answer OurNotes just now: it takes the request for an automated one. "
+                                                    "Its own page translates the text.");
     if (res->status != 200)
         throw MetadataError(std::string(kService) + " returned an error (HTTP " + std::to_string(res->status) + ").");
     auto t = parseGoogleTranslation(res->body);

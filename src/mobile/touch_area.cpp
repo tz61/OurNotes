@@ -5,6 +5,7 @@
 #include <QQmlEngine>
 #include <QStyleHints>
 
+#include <algorithm>
 #include <cmath>
 
 namespace on::mobile {
@@ -13,6 +14,7 @@ namespace {
 qreal length(QPointF p) { return std::hypot(p.x(), p.y()); }
 constexpr int kSecondFinger = 400;  // ms: a zoom's second finger comes this soon; later it is a palm
 constexpr int kDoubleTap = 300;
+constexpr int kSecondHeld = 200;  // the second of two taps, held
 }
 
 TouchArea::TouchArea(QQuickItem* parent) : QQuickItem(parent)
@@ -21,7 +23,7 @@ TouchArea::TouchArea(QQuickItem* parent) : QQuickItem(parent)
     setAcceptedMouseButtons(Qt::LeftButton);
     clock_.start();
     hold_.setSingleShot(true);
-    hold_.setInterval(QGuiApplication::styleHints()->mousePressAndHoldInterval() * 5 / 8);
+    holdAfter_ = QGuiApplication::styleHints()->mousePressAndHoldInterval() * 5 / 8;
     connect(&hold_, &QTimer::timeout, this, [this] {
         if (state_ == Pending) {
             set(Done);
@@ -50,8 +52,10 @@ void TouchArea::press(QPointF at, bool pen)
     samples_.push_back({pressed_, at});
     bool draws = begin_.isCallable() && begin_.call({at.x(), at.y(), pen}).toBool();
     set(draws ? Drawing : Pending);
-    if (state_ == Pending)
-        hold_.start();
+    if (state_ == Pending) {
+        bool second = pressed_ - tapAt_ < kDoubleTap && length(at - lastTap_) < 40;
+        hold_.start(second ? std::min(kSecondHeld, holdAfter_) : holdAfter_);
+    }
 }
 
 void TouchArea::move(QPointF at)
@@ -71,6 +75,11 @@ void TouchArea::move(QPointF at)
             samples_.pop_front();
         emit panned(at.x() - last_.x(), at.y() - last_.y());
     }
+    // (once it is meant: a finger is never quite still)
+    if (state_ == Done && (last_ != first_ || length(at - first_) >= QGuiApplication::styleHints()->startDragDistance()))
+        emit heldMoved(at.x(), at.y());
+    else if (state_ == Done)
+        return;
     if (state_ != Pending)
         last_ = at;
 }

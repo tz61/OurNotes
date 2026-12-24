@@ -1399,7 +1399,21 @@ void Reader::selectWord(qreal x, qreal y)
     if (a < 0)
         return;
     select({});
-    selection_ = {page, a, b};
+    selection_ = word_ = {page, a, b};
+    emit selectionChanged();
+}
+
+void Reader::extendSelection(qreal x, qreal y)
+{
+    if (!hasSelection() || word_.from < 0 || word_.page != selection_.page)
+        return;
+    int c = doc_->text(word_.page).hitTest(toP(onPage(word_.page, {x, y})), true);
+    if (c < 0)
+        return;
+    Selection s{word_.page, std::min(c, word_.from), std::max(c, word_.to)};
+    if (s.from == selection_.from && s.to == selection_.to)
+        return;
+    selection_ = s;
     emit selectionChanged();
 }
 

@@ -181,7 +181,7 @@ void TranslationPopup::request()
                     return;  // (closed, or something else asked since)
                 self->busy_ = false;
                 if (t.error.isEmpty())
-                    self->showResult(t.answer, t.intoEnglish);
+                    self->showResult(t.answer, t.intoOther);
                 else
                     self->showError(t.error);
             },

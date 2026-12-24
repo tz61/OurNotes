@@ -440,7 +440,9 @@ AppPage {
                 if (pdf.tool === Reader.Select)
                     view.zoomInto(x, y)
             }
-            onHeld: (x, y) => { if (pdf.tool === Reader.Select) pdf.selectWord(view.docX(x), view.docY(y)) }
+            // A word, and on from there without lifting the finger; afterwards its ends have handles
+            onHeld: (x, y) => { if (pdf.tool === Reader.Select) { pdf.clearSelection(); pdf.selectWord(view.docX(x), view.docY(y)) } }
+            onHeldMoved: (x, y) => { if (pdf.tool === Reader.Select) pdf.extendSelection(view.docX(x), view.docY(y)) }
             onPanned: (dx, dy) => {
                 glide.stop()
                 if (rail === 0) {

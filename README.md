@@ -352,7 +352,8 @@ certificate*). A PDF is downloaded when it is first opened and stays on the devi
 - Notes, written there too: headings, lists, quotes, pictures, links and formulas, which are
   drawn as they are typed (`$…$`), saved as the desktop saves them (with its tables).
 - PDFs: scroll, pinch to zoom, find (with which place it is of how many), contents, all pages at a glance, links, dark pages, the
-  paper as bright as you like it, a selected sentence translated. Two taps make the column under them as wide as the screen, and
+  paper as bright as you like it, a selected sentence translated (on iOS 18 and later by the device itself, else by Google
+  Translate; into which language is in *Settings*). A held word is selected, and more as the finger goes on. Two taps make the column under them as wide as the screen, and
   *Fit to Text* leaves out the margins of every page. The buttons go away as one reads, and a tap on the page shows them.
   Each opens at the page it was left at, on the computer as well,
   and the time read counts together with the computer's. *Share…* sends a PDF with its

@@ -33,7 +33,8 @@ signals:
     void drawCancelled();
     void tapped(qreal x, qreal y);
     void doubleTapped(qreal x, qreal y);  // after the first one's and in place of the second one's tapped
-    void held(qreal x, qreal y);
+    void held(qreal x, qreal y);  // sooner by the second of two taps
+    void heldMoved(qreal x, qreal y);  // and goes on without having been lifted
     void panned(qreal dx, qreal dy);
     void flung(qreal vx, qreal vy);  // pixels a second
     void pinched(qreal x, qreal y, qreal factor);
@@ -61,6 +62,7 @@ private:
     QPointF first_, last_, lastTap_;
     QElapsedTimer clock_;
     qint64 pressed_ = 0, tapAt_ = -10000;
+    int holdAfter_ = 500;  // ms
     QTimer hold_;
     int finger_ = -1;
     QPointF middle_;

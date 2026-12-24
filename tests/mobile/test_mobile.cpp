@@ -29,6 +29,7 @@
 #include <QTextLayout>
 #include <QtPlugin>
 
+#include <atomic>
 #include <map>
 #include <mutex>
 #include <random>
@@ -582,6 +583,85 @@ TEST_CASE("reader: a finger highlights; the highlight is selected, recoloured, c
     CHECK(rig.annotations(pdf).empty());
 }
 
+TEST_CASE("reader: from a held word on without lifting the finger, either way")
+{
+    Rig rig;
+    std::string pdf;
+    rig.addPaper("Paper", 0, &pdf);  // "Hello World from OurNotes", "second line of text"
+    rig.openPdf(pdf);
+    auto text = [&] { return ss(rig.reader->selectedText().simplified()); };
+    auto press = [&](QPoint at) { QTest::touchEvent(rig.window, rig.finger).press(++touchId, at, rig.window); };
+    auto move = [&](QPoint at) {
+        QTest::touchEvent(rig.window, rig.finger).move(touchId, at, rig.window);
+        QTest::qWait(10);
+    };
+    auto lift = [&](QPoint at) { QTest::touchEvent(rig.window, rig.finger).release(touchId, at, rig.window); };
+    const qreal zoom = rig.view()->property("zoom").toReal(), top = rig.view()->property("topY").toReal();
+    const QPoint hello = rig.at(90, 85), world = rig.at(165, 85), ournotes = rig.at(300, 85), below = rig.at(110, 125);
+
+    press(world);
+    REQUIRE(QTest::qWaitFor([&] { return rig.reader->hasSelection(); }));
+    CHECK(text() == "World");
+    move(world + QPoint(3, 2));  // (a finger is never quite still)
+    CHECK(text() == "World");
+    move((world + ournotes) / 2);
+    move(ournotes);
+    CHECK(startsWith(text(), "World from O"));
+    CHECK(rig.find("bubble")->opacity() < 0.05);  // (not under the finger)
+    move(below);  // the next line
+    CHECK(text().find("OurNotes sec") != std::string::npos);
+    move(world);
+    CHECK(text() == "World");
+    move(hello);  // and to the left: the word stays whole
+    CHECK(endsWith(text(), "lo World"));
+    lift(hello);
+    CHECK(endsWith(text(), "lo World"));
+    REQUIRE(QTest::qWaitFor([&] { return rig.find("bubble")->opacity() == 1; }));
+    rig.shot("held-on");
+    // nothing else has moved, and the handles go on from there
+    CHECK(rig.view()->property("zoom").toReal() == zoom);
+    CHECK(rig.view()->property("topY").toReal() == top);
+    QPoint end = rig.middle(rig.find("lastHandle"));
+    rig.drag(end, end + (ournotes - world));
+    CHECK(text().find("World from") != std::string::npos);
+    rig.touch(rig.at(300, 600));
+    REQUIRE(QTest::qWaitFor([&] { return !rig.reader->hasSelection(); }));
+
+    // the second of two taps, held: sooner, and on from there; no zoom
+    QTest::qWait(400);
+    QElapsedTimer clock;
+    rig.touch(world);
+    QTest::qWait(60);
+    press(world);
+    clock.start();
+    REQUIRE(QTest::qWaitFor([&] { return rig.reader->hasSelection(); }));
+    CHECK(clock.elapsed() < 420);
+    move((world + ournotes) / 2);
+    move(ournotes);
+    lift(ournotes);
+    CHECK(startsWith(text(), "World from O"));
+    QTest::qWait(300);
+    CHECK(rig.view()->property("zoom").toReal() == zoom);
+    // two taps still zoom
+    rig.touch(rig.at(300, 600));
+    QTest::qWait(400);
+    rig.touch(rig.at(300, 300));
+    QTest::qWait(60);
+    rig.touch(rig.at(300, 300));
+    CHECK(QTest::qWaitFor([&] { return std::abs(rig.view()->property("zoom").toReal() - zoom) > zoom * 0.1; }));
+    CHECK_FALSE(rig.reader->hasSelection());
+    // where there are no words: nothing to go on from
+    QTest::qWait(500);
+    const QPoint bare = rig.window->contentItem()->mapToGlobal(QPointF(200, 700)).toPoint() - rig.window->position();
+    press(bare);
+    QTest::qWait(700);
+    if (!rig.reader->hasSelection()) {
+        move(bare - QPoint(40, 200));
+        CHECK_FALSE(rig.reader->hasSelection());
+    }
+    lift(bare - QPoint(40, 200));
+}
+
 TEST_CASE("reader: a held word is selected, its ends moved, and marked")
 {
     Rig rig;
@@ -637,6 +717,9 @@ TEST_CASE("reader: chosen words are translated, at the bottom of the page")
         // the next words as well; what went wrong is said
         rig.reader->selectWord(165, 85);
         REQUIRE(QTest::qWaitFor([&] { return shown() == "no network"; }));
+        CHECK(rig.find("translateThere")->isVisible());  // (Google's own page)
+        QTest::qWait(300);
+        rig.shot("translation-refused");
         // into another language, kept
         rig.reader->selectWord(90, 85);
         REQUIRE(QTest::qWaitFor([&] { return shown() == QString::fromUtf8("你好"); }));
@@ -2634,6 +2717,100 @@ TEST_CASE("reader: a key after a button; Find in the menu; back closes the colou
     CHECK_FALSE(rig.find("colors")->property("shown").toBool());
     QTest::qWait(500);
     CHECK(rig.find("readerPage"));
+}
+
+TEST_CASE("translated into English, and English into the device's other language; the choice in the settings")
+{
+    std::vector<std::string> asked;
+    std::atomic<bool> fails{false};
+    auto before = std::exchange(Translator::service(), [&](const std::string& text, const std::string& target) {
+        if (fails && target != "en")
+            throw Error("not into that");
+        QMetaObject::invokeMethod(qApp, [&asked, target] { asked.push_back(target); }, Qt::QueuedConnection);
+        formats::Translation t;
+        t.text = target + " of " + text;
+        t.source = "en";
+        t.target = target;
+        return t;
+    });
+    auto device = Translator::deviceLanguages();
+    using Asked = std::vector<std::string>;
+    auto name = [](const char* code) { return qs(formats::languageName(code)); };
+    {
+        Rig rig;
+        std::string pdf;
+        rig.addPaper("Paper", 0, &pdf);
+        auto said = [&] {
+            QStringList all;
+            for (auto* i : rig.find("translationCard")->findChildren<QQuickItem*>())
+                if (i->isVisible() && i->property("text").isValid())
+                    all << i->property("text").toString();
+            return all.join('|');
+        };
+        auto translates = [&](const char* expected) {
+            asked.clear();
+            rig.openPdf(pdf);
+            rig.reader->selectWord(90, 85);
+            rig.touch("translateSelection");
+            CHECK(QTest::qWaitFor([&] { return rig.find("translation")->property("text") == QString(expected) + " of Hello"; }));
+            QTest::qWait(300);
+        };
+        auto leave = [&] {
+            for (int i = 0; i < 5 && rig.find("readerPage"); ++i) {
+                rig.call("back");
+                QTest::qWait(450);
+            }
+        };
+        // English first, then Chinese: an English word comes in Chinese
+        Translator::deviceLanguages() = {"en-US", "zh-Hans-US"};
+        translates("zh-CN");
+        CHECK(asked == Asked{"en", "zh-CN"});
+        CHECK(said().contains("into " + name("zh-CN")));
+        rig.shot("translated-other");
+        leave();
+        // the second of the two went wrong: that alone is said, and there is nothing to copy
+        fails = true;
+        rig.openPdf(pdf);
+        rig.reader->selectWord(90, 85);
+        rig.touch("translateSelection");
+        CHECK(QTest::qWaitFor([&] { return rig.find("translation")->property("text") == "not into that"; }));
+        CHECK_FALSE(said().contains("already"));
+        CHECK_FALSE(rig.find("translationCopy")->isEnabled());
+        fails = false;
+        leave();
+        // nothing but English: it is said
+        Translator::deviceLanguages() = {"en-US", "en-GB"};
+        translates("en");
+        CHECK(asked == Asked{"en"});
+        CHECK(said().contains("choose another language"));
+        rig.shot("translated-same");
+        leave();
+        // another one, in the settings; kept, and shown there
+        rig.call("openSettings");
+        QTest::qWait(500);
+        CHECK(rig.find("translateTo")->property("value") == name("en"));
+        auto* page = rig.find("settingsPage");
+        for (auto* f : page->findChildren<QQuickItem*>())
+            if (f->inherits("QQuickFlickable") && f->height() > 400)
+                f->setProperty("contentY", rig.find("translateTo")->mapToItem(f, {0, 0}).y() + f->property("contentY").toReal() - 300);
+        QTest::qWait(200);
+        rig.shot("settings-translation");
+        rig.touch("translateTo");
+        rig.waitOpened();
+        QTest::qWait(400);
+        rig.shot("settings-languages");
+        rig.touch("language-ja");
+        REQUIRE(QTest::qWaitFor([&] { return rig.popup() == nullptr; }));
+        CHECK(rig.find("translateTo")->property("value") == name("ja"));
+        CHECK(rig.config.get("/translate/target", "").get<std::string>() == "ja");
+        rig.call("back");
+        QTest::qWait(500);
+        translates("ja");
+        CHECK(asked == Asked{"ja"});
+        CHECK_FALSE(said().contains("already"));
+    }
+    Translator::service() = before;
+    Translator::deviceLanguages() = device;
 }
 
 TEST_CASE("narrow phones: a translation's languages beside its buttons, the state of the sync beside the bar's")

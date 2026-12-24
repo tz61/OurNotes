@@ -1,6 +1,7 @@
 #include "mobile/translator.h"
 
 #include <QCoreApplication>
+#include <QLocale>
 #include <QPointer>
 #include <QThreadPool>
 
@@ -14,9 +15,36 @@ using gui::ss;
 gui::Translate& Translator::service()
 {
     static gui::Translate s = [](const std::string& text, const std::string& target) {
+#ifdef Q_OS_IOS
+        return systemTranslate(text, target);
+#else
         return formats::translate(text, target);
+#endif
     };
     return s;
+}
+
+QStringList& Translator::deviceLanguages()
+{
+    static QStringList list = QLocale::system().uiLanguages();
+    return list;
+}
+
+QString Translator::target() const
+{
+    auto chosen = gui::chosenTranslationTarget();
+    return chosen.isEmpty() ? QString("en") : chosen;
+}
+
+QString Translator::other() const
+{
+    auto into = ss(target());
+    if (!formats::sameLanguage(into, "en"))
+        return "en";
+    for (auto& l : deviceLanguages())
+        if (auto code = formats::translationLanguageFor(ss(l)); !formats::sameLanguage(code, into))
+            return qs(code);
+    return {};
 }
 
 void Translator::translate(const QString& text)
@@ -48,8 +76,8 @@ void Translator::ask()
     if (!busy_)
         return;
     QThreadPool::globalInstance()->start([self = QPointer<Translator>(this), turn, text = ss(text_), target = ss(target()),
-                                          service = service()] {
-        auto result = gui::translateText(text, target, service);
+                                          other = ss(other()), service = service()] {
+        auto result = gui::translateText(text, target, service, other);
         QMetaObject::invokeMethod(QCoreApplication::instance(), [self, turn, result] {
             if (!self || self->turn_ != turn)
                 return;  // (something else was asked since)
@@ -75,8 +103,10 @@ QString Translator::from() const
 QString Translator::remark() const
 {
     QStringList out;
-    if (result_.intoEnglish)
-        out << tr("It is in %1 already: into English.").arg(from());
+    if (result_.intoOther)
+        out << tr("It is in %1 already: into %2.").arg(from(), intoName());
+    else if (!result_.answer.text.empty() && formats::sameLanguage(result_.answer.source, ss(target())))
+        out << tr("It is in %1 already: choose another language above.").arg(from());
     if (cut_)
         out << tr("Only the first %1 characters are translated.").arg(gui::kMaxTranslated);
     return out.join(' ');
@@ -96,12 +126,28 @@ QVariantList Translator::meanings() const
 
 QString Translator::targetName() const { return qs(formats::languageName(ss(target()))); }
 
+QString Translator::otherName() const { return other().isEmpty() ? QString() : qs(formats::languageName(ss(other()))); }
+
+QString Translator::intoName() const
+{
+    return result_.intoOther ? qs(formats::languageName(result_.answer.target)) : targetName();
+}
+
 QVariantList Translator::languages() const
 {
     QVariantList out;
     for (auto& l : formats::translationLanguages())
         out << QVariantMap{{"code", QString::fromUtf8(l.code)}, {"name", QString::fromUtf8(l.name)}};
     return out;
+}
+
+QString Translator::by() const
+{
+#ifdef Q_OS_IOS
+    return tr("this device");
+#else
+    return "Google Translate";
+#endif
 }
 
 QString Translator::page() const { return qs(formats::googleTranslatePage(ss(text_), ss(target()))); }
