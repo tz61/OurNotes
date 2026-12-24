@@ -112,6 +112,7 @@ T.AbstractButton {
             Layout.alignment: Qt.AlignVCenter
             spacing: 4
             Text {
+                id: heading
                 Layout.fillWidth: true
                 text: row.title
                 textFormat: Text.PlainText
@@ -181,7 +182,8 @@ T.AbstractButton {
         IconButton {  // its notes, other files, fields
             visible: row.more_
             Layout.alignment: Qt.AlignTop
-            Layout.topMargin: 7
+            Layout.topMargin: heading.lineCount === 1 && row.found !== "" ? -3 : 7  // beside the title, clear of the date under it
+            objectName: "rowInfo"
             name: "info"
             label: qsTr("Details")
             iconSize: 21

@@ -4414,6 +4414,9 @@ static void lookAtRoom(QSize size)
         {"annotationText", longTitle}, {"annotationComment", "About " + longWord}, {"annotationColor", "#ffd400"}, {"annotationPageLabel", "1"},
         {"annotationSortIndex", "00000|000000|00000"}, {"annotationPosition", R"({"pageIndex":0,"rects":[[72,600,200,640]]})"}});
     auto twin = rig.addPaper(longTitle, 1);
+    // (a title of one line, and under it where the words are: the button beside it has little room)
+    auto brief = rig.addPaper("On Moving Bodies", 1);
+    rig.lib.updateItem(rig.library, brief, [&](Json& d) { d["abstractNote"] = "The word underscores is in here, " + longTitle; });
     auto mine = *rig.lib.item(rig.library, paper), theirs = mine;
     theirs["title"] = longTitle + " " + longTitle;
     rig.lib.recordConflict(rig.library, "item", paper, mine, theirs, "local");
@@ -4465,7 +4468,26 @@ static void lookAtRoom(QSize size)
     rig.app->setCollection("");
     rig.app->setQuery("underscores");
     look("search");
+    // the button in a row and the date under it keep apart, whatever the row has
+    auto apart = [&] {
+        std::vector<QRectF> dates;
+        for (auto* d : rig.all("added"))
+            dates.push_back(rig.place(d));
+        int n = 0;
+        for (auto* b : rig.all("rowInfo"))
+            for (auto& d : dates) {
+                const QPointF c = rig.place(b).center();
+                if (d.top() < c.y() - 20 || d.top() > c.y() + 60)
+                    continue;
+                CHECK(d.top() - (c.y() + 10.5) >= 1);
+                ++n;
+            }
+        return n;
+    };
+    CHECK(apart() >= 1);
     rig.app->setQuery("");
+    QTest::qWait(250);
+    CHECK(apart() >= 1);
     {
         RowTouch finger{rig};
         // (as a finger that stays on it does; in a low window it may be further down)

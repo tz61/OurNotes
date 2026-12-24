@@ -38,11 +38,22 @@ out="$PWD/$build/src/mobile/android-build"
 mkdir -p dist
 apk="dist/OurNotes-$version-android-$arch.apk"
 settings="$PWD/$build/src/mobile/android-ournotes_app-deployment-settings.json"
+# Gradle gets its parts from the network, which refuses at times (429, too many requests from
+# GitHub's machines): again, after a while. What has come already is kept.
+package() {
+    local wait
+    for wait in 45 120 ""; do
+        "$qt/gcc_64/bin/androiddeployqt" --input "$settings" --output "$out" --android-platform android-36 --release "$@" && return 0
+        [ -n "$wait" ] || return 1
+        echo "the package could not be made: again in $wait seconds"
+        sleep "$wait"
+    done
+}
 if [ -n "${QT_ANDROID_KEYSTORE_PATH:-}" ]; then
-    "$qt/gcc_64/bin/androiddeployqt" --input "$settings" --output "$out" --android-platform android-36 --release --sign
+    package --sign
     built="$(ls "$out"/build/outputs/apk/release/*-signed.apk)"
 else
-    "$qt/gcc_64/bin/androiddeployqt" --input "$settings" --output "$out" --android-platform android-36 --release
+    package
     tools="$(ls -d "$sdk"/build-tools/* | sort -V | tail -n1)"
     key="$HOME/.android/debug.keystore"
     [ -f "$key" ] || { mkdir -p "$HOME/.android" && keytool -genkeypair -keystore "$key" -storepass android -keypass android \
