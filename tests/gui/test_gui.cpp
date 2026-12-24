@@ -9155,7 +9155,8 @@ TEST_CASE("item pane: the fields of every item type fit a narrow pane")
     InfoEditor info;
     // (the widest item type and creator type made the form wider than the pane beside a
     // PDF, and its right edge was cut off)
-    int most = 180 + info.fontMetrics().horizontalAdvance("Application Number:");
+    // (macOS: its boxes have wider edges)
+    int most = 200 + info.fontMetrics().horizontalAdvance("Application Number:");
     for (auto& type : schema::itemTypes()) {
         CAPTURE(type);
         env.library.updateItem(env.lib, item, [&](Json& d) {
