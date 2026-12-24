@@ -790,7 +790,7 @@ bool SyncEngine::syncFiles(LibraryInfo& lib, SyncReport& report, bool again)
                     return false;  // (cannot be read: that is what is said)
                 }
             };
-            if (se && se->status == SyncError::kFile && !again && another()) {
+            if (se && se->status != 0 && !again && another()) {
                 refused = true;
                 continue;
             }
