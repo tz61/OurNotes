@@ -5,6 +5,7 @@
 #include <map>
 #include <set>
 
+#include "core/hash.h"
 #include "core/schema.h"
 #include "core/util.h"
 
@@ -25,7 +26,17 @@ Json withoutVolatile(Json d)
     return d;
 }
 
+// Of an object as it is sent
+std::string hashOf(Json d)
+{
+    if (d.is_object())
+        d.erase("version");
+    return md5Hex(d.dump(-1, ' ', false, Json::error_handler_t::replace));
+}
+
 std::string modifiedOf(const Json& d) { return d.is_object() ? jstr(d, "dateModified") : std::string(); }
+
+std::string leftAside(int64_t lib) { return "unknown kinds " + std::to_string(lib); }
 
 std::string shortened(std::string s)
 {
@@ -204,12 +215,22 @@ void SyncEngine::syncLibrary(int64_t libraryId, SyncReport& report)
         lib = library_.library(libraryId);
     }
     log("Syncing \"" + lib->name + "\"");
+    // What an older version left aside, of a kind it did not know: all is looked through again
+    auto kinds = split(library_.note(leftAside(lib->id)), ',');
+    if (std::any_of(kinds.begin(), kinds.end(), [](auto& k) { return schema::isValidType(k); })) {
+        library_.setNote(leftAside(lib->id), "");
+        library_.setSyncState(lib->id, targetId_, 0);
+        lib->syncVersion = 0;
+    }
     struct Compacted {  // its changes recorded again taken out, when done or given up
         SyncEngine* engine;
         SyncReport& report;
         ~Compacted() { engine->compact(report); }
     } compacted{this, report};
+    const auto had = report.pulled + report.deletedLocally + report.conflicts;
     pull(*lib, report);
+    if (options_.pulled && report.pulled + report.deletedLocally + report.conflicts != had)
+        options_.pulled();
     bool refused = options_.syncFiles && !cancelled() && syncFiles(*lib, report);
     auto exchange = [&] {
         for (int round = 0; round < kMaxRounds && !cancelled(); ++round) {
@@ -297,6 +318,21 @@ void SyncEngine::pull(LibraryInfo& lib, SyncReport& report)
         lib.syncVersion = std::max(since, newVersion);
         library_.setSyncState(lib.id, targetId_, lib.syncVersion);
     }
+    library_.clearSent(lib.id);  // (what is not among them never got there)
+}
+
+// The file goes by its item's name: with a new one the file here is renamed too, else the one
+// of the new name was fetched, and this one, with what may have been changed in it here, was
+// left behind unseen.
+void SyncEngine::renameFile(int64_t lib, const Json& before, const Json& now)
+{
+    if (jstr(before, "itemType") != "attachment" || jstr(before, "filename") == jstr(now, "filename") ||
+        !schema::isStoredLinkMode(jstr(before, "linkMode")) || !schema::isStoredLinkMode(jstr(now, "linkMode")))
+        return;
+    auto from = library_.attachmentFile(lib, before), to = library_.attachmentFile(lib, now);
+    std::error_code ec;
+    if (!from.empty() && !to.empty() && fs::is_regular_file(from, ec) && !fs::exists(to, ec))
+        fs::rename(from, to, ec);  // (not renamed: fetched, as when it is not here)
 }
 
 void SyncEngine::record(SyncReport& report, int64_t lib, const std::string& type, const std::string& key,
@@ -381,6 +417,18 @@ void SyncEngine::applyRemote(int64_t lib, const RemoteObject& o, SyncReport& rep
 {
     if (!isObjectType(o.type) || !isValidKey(o.key))
         return;
+    if (o.type == "item" && !o.deleted && !schema::isValidType(jstr(o.data, "itemType"))) {
+        auto kind = jstr(o.data, "itemType");
+        report.errors.push_back("An entry of a kind this version does not know (" + kind +
+                                ") was left aside; update OurNotes to have it here");
+        auto kinds = split(library_.note(leftAside(lib)), ',');
+        if (std::find(kinds.begin(), kinds.end(), kind) == kinds.end())
+            library_.setNote(leftAside(lib), library_.note(leftAside(lib)) + kind + ",");
+        return;
+    }
+    // Our own, sent before the connection was lost: not a change made elsewhere
+    const auto sent = o.deleted ? std::string() : library_.sent(lib, o.type, o.key);
+    const bool ours = !sent.empty() && sent == hashOf(o.data);
     auto local = library_.getObject(lib, o.type, o.key);
 
     if (o.deleted) {
@@ -390,16 +438,26 @@ void SyncEngine::applyRemote(int64_t lib, const RemoteObject& o, SyncReport& rep
         }
         if (!local->synced && local->version >= o.version)
             return;  // the edit was kept already (below), by a sync broken off before it was sent
+        // An attachment whose file is not on this computer: with it gone from the target too,
+        // there is nothing to keep.
+        const bool noFile = o.type == "item" && jstr(local->data, "itemType") == "attachment" &&
+                            schema::isStoredLinkMode(jstr(local->data, "linkMode")) &&
+                            !library_.attachmentFileExists(lib, local->data);
+        // With a note or a mark here that the target has not had yet: they are kept, and so is
+        // what they are of (without it they were nowhere to be seen).
+        if (local->synced && o.type == "item" && !noFile && library_.unsyncedBelow(lib, o.key)) {
+            library_.recordConflict(lib, o.type, o.key, local->data, nullptr, "local");
+            library_.markUnsynced(lib, o.type, o.key, o.version);
+            ++report.conflicts;
+            return;
+        }
         if (local->synced) {
             library_.deleteRemoteObject(lib, o.type, o.key);
             ++report.deletedLocally;
             record(report, lib, o.type, o.key, local->data, "deleted", true);
             return;
         }
-        // An attachment whose file is not on this computer: with it gone from the target too,
-        // there is nothing to keep.
-        if (o.type == "item" && jstr(local->data, "itemType") == "attachment" &&
-            schema::isStoredLinkMode(jstr(local->data, "linkMode")) && !library_.attachmentFileExists(lib, local->data)) {
+        if (noFile) {
             library_.recordConflict(lib, o.type, o.key, local->data, nullptr, "remote");
             library_.deleteRemoteObject(lib, o.type, o.key);
             ++report.conflicts;
@@ -415,9 +473,14 @@ void SyncEngine::applyRemote(int64_t lib, const RemoteObject& o, SyncReport& rep
     }
 
     if (!local) {
-        if (auto tomb = library_.tombstone(lib, o.type, o.key)) {
-            if (o.version <= tomb->version)
-                return;  // our deletion is newer; it will be pushed
+        auto tomb = library_.tombstone(lib, o.type, o.key);
+        if (tomb && o.version <= tomb->version)
+            return;  // our deletion is newer; it will be pushed
+        if (ours) {
+            library_.setTombstone(lib, o.type, o.key, o.version);  // deleted here since it was sent
+            return;
+        }
+        if (tomb || !sent.empty()) {
             // Deleted here but changed remotely: restore the remote version rather than lose it.
             library_.recordConflict(lib, o.type, o.key, nullptr, o.data, "remote");
             ++report.conflicts;
@@ -431,6 +494,7 @@ void SyncEngine::applyRemote(int64_t lib, const RemoteObject& o, SyncReport& rep
     if (local->synced) {
         if (local->version >= o.version)
             return;  // already have it (typically our own push coming back)
+        renameFile(lib, local->data, o.data);
         library_.putRemoteObject(lib, o.type, o.key, o.data, o.version);
         ++report.pulled;
         record(report, lib, o.type, o.key, o.data, "changed", true);
@@ -447,8 +511,13 @@ void SyncEngine::applyRemote(int64_t lib, const RemoteObject& o, SyncReport& rep
     }
     if (local->version >= o.version)
         return;  // remote unchanged since our last sync: our edit simply wins
+    if (ours) {  // changed here since it was sent
+        library_.setObjectVersion(lib, o.type, o.key, o.version);
+        return;
+    }
     if (modifiedOf(o.data) > modifiedOf(local->data)) {
         library_.recordConflict(lib, o.type, o.key, local->data, o.data, "remote");
+        renameFile(lib, local->data, o.data);
         library_.putRemoteObject(lib, o.type, o.key, o.data, o.version);
         record(report, lib, o.type, o.key, o.data, "changed", true);
     } else {
@@ -484,8 +553,26 @@ bool SyncEngine::push(LibraryInfo& lib, SyncReport& report)
     for (size_t start = 0; start < pending.size() && !cancelled(); start += kPushBatch) {
         size_t end = std::min(pending.size(), start + kPushBatch);
         std::vector<PushObject> batch;
-        for (size_t i = start; i < end; ++i)
-            batch.push_back(pending[i].obj);
+        std::vector<size_t> at;  // (in pending)
+        {
+            sql::Transaction tx(library_.db());
+            for (size_t i = start; i < end; ++i) {
+                auto& o = pending[i].obj;
+                // Deleted since they were gathered, or a deletion undone: not sent as they were
+                if (o.deleted ? !library_.tombstone(lib.id, o.type, o.key) : !library_.hasObject(lib.id, o.type, o.key)) {
+                    needPull = true;  // (and another round, for what they are now)
+                    continue;
+                }
+                if (!o.deleted)
+                    library_.setSent(lib.id, o.type, o.key, hashOf(o.data));
+                batch.push_back(o);
+                at.push_back(i);
+            }
+            tx.commit();
+        }
+        done += int(end - start);
+        if (batch.empty())
+            continue;
         auto result = transport_.push(lib.uid, batch);
         bool batchConflict = false;
         bool wroteCurrentVersion = false;
@@ -494,14 +581,22 @@ bool SyncEngine::push(LibraryInfo& lib, SyncReport& report)
             sql::Transaction tx(library_.db());
             for (size_t i = 0; i < result.results.size() && i < batch.size(); ++i) {
                 auto& e = result.results[i];
-                auto& p = pending[start + i];
+                auto& p = pending[at[i]];
+                if (!p.obj.deleted)
+                    library_.clearSent(lib.id, p.obj.type, p.obj.key);
                 if (e.status == "ok") {
                     wroteCurrentVersion = wroteCurrentVersion || e.version == result.version;
                     auto by = library_.changedBy(lib.id, p.obj.type, p.obj.key);
-                    if (p.obj.deleted)
+                    if (p.obj.deleted) {
                         library_.clearTombstone(lib.id, p.obj.type, p.obj.key);
-                    else
-                        library_.markPushed(lib.id, p.obj.type, p.obj.key, e.version, p.rev);
+                        if (library_.hasObject(lib.id, p.obj.type, p.obj.key)) {  // back here meanwhile
+                            library_.setObjectVersion(lib.id, p.obj.type, p.obj.key, e.version);
+                            needPull = true;
+                        }
+                    } else if (!library_.markPushed(lib.id, p.obj.type, p.obj.key, e.version, p.rev)) {
+                        library_.setTombstone(lib.id, p.obj.type, p.obj.key, e.version);  // deleted here meanwhile
+                        needPull = true;
+                    }
                     ++report.pushed;
                     record(report, lib.id, p.obj.type, p.obj.key, p.obj.data,
                            p.obj.deleted ? "deleted" : p.obj.baseVersion == 0 ? "added" : "changed", false, by);
@@ -524,7 +619,6 @@ bool SyncEngine::push(LibraryInfo& lib, SyncReport& report)
             needPull = true;
         }
         needPull = needPull || batchConflict;
-        done += (int)batch.size();
         progress("Uploading changes", done, (int)pending.size());
     }
     // After a conflict resolved in our favour the object is still dirty: the next round pushes it.
@@ -551,13 +645,18 @@ bool SyncEngine::syncFiles(LibraryInfo& lib, SyncReport& report, bool again)
         }
     }
 
-    int done = 0;
+    int done = 0, failed = 0;
     for (size_t n = 0; n < attachments.size(); ++n) {
         auto& att = attachments[n];
         if (cancelled())
             return refused;
         progress("Syncing files", ++done, (int)attachments.size());
         auto key = jstr(att, "key");
+        // (as it is now: the others' files may have taken an hour)
+        if (auto now = library_.item(lib.id, key); now && !jstr(*now, "filename").empty())
+            att = std::move(*now);
+        else
+            continue;
         auto path = library_.attachmentFile(lib.id, att);
         std::error_code ec;
         bool exists = fs::is_regular_file(path, ec);
@@ -565,6 +664,7 @@ bool SyncEngine::syncFiles(LibraryInfo& lib, SyncReport& report, bool again)
         auto state = library_.fileState(lib.id, key);
         std::string synced = state ? state->syncedMd5 : std::string();
 
+        std::string localMd5;
         auto upload = [&](const std::string& md5) {
             if (!lib.editable)
                 return;
@@ -574,7 +674,14 @@ bool SyncEngine::syncFiles(LibraryInfo& lib, SyncReport& report, bool again)
             meta.filename = jstr(att, "filename");
             meta.contentType = jstr(att, "contentType");
             meta.mtime = jint(att, "mtime");
+            library_.setSent(lib.id, "file", key, md5);
             transport_.upload(lib.uid, key, path, meta);
+            library_.clearSent(lib.id, "file", key);
+            if (!library_.hasObject(lib.id, "item", key)) {  // deleted here meanwhile: there as well, with the file
+                if (!library_.tombstone(lib.id, "item", key))
+                    library_.setTombstone(lib.id, "item", key, 0);
+                return;
+            }
             library_.setSyncedMd5(lib.id, key, md5);
             ++report.uploaded;
             // made by whoever made its attachment (still to be pushed: files go first)
@@ -582,12 +689,39 @@ bool SyncEngine::syncFiles(LibraryInfo& lib, SyncReport& report, bool again)
                    library_.changedBy(lib.id, "item", key));
         };
         auto download = [&](const FileInfo& info) {
-            if (!options_.downloadFiles)
+            if (!options_.downloadFiles) {
+                library_.setFileChecksum(lib.id, key, info.md5, info.mtime);
                 return;
-            fs::create_directories(path.parent_path());
-            auto got = transport_.download(lib.uid, key, path);
+            }
+            // Beside it first: what is in its place may be changed while this comes
+            struct Folder {
+                fs::path path;
+                ~Folder()
+                {
+                    std::error_code ec;
+                    fs::remove_all(path, ec);
+                }
+            } beside{path.parent_path().parent_path() / (key + ".incoming")};
+            fs::create_directories(beside.path);
+            const auto whole = beside.path / path.filename();
+            auto got = transport_.download(lib.uid, key, whole);
+            auto now = library_.item(lib.id, key);
+            if (!now)
+                return;  // deleted here meanwhile
+            path = library_.attachmentFile(lib.id, *now);
+            std::error_code ec;
+            if (exists && fs::is_regular_file(path, ec) && md5File(path) != localMd5) {
+                refused = true;  // (both changed now: looked at once more)
+                return;
+            }
+            fs::create_directories(path.parent_path(), ec);
+            fs::rename(whole, path, ec);
+            if (ec)
+                throw SyncError("cannot write " + pathString(path) + ": " + ec.message(), SyncError::kFile);
             library_.fileMd5(lib.id, key, path, true);
-            library_.setSyncedMd5(lib.id, key, got.md5.empty() ? info.md5 : got.md5);
+            const auto& md5 = got.md5.empty() ? info.md5 : got.md5;
+            library_.setSyncedMd5(lib.id, key, md5);
+            library_.setFileChecksum(lib.id, key, md5, got.mtime > 0 ? got.mtime : info.mtime);
             ++report.downloaded;
             record(report, lib.id, "file", key, att, exists ? "changed" : "added", true);
         };
@@ -598,24 +732,24 @@ bool SyncEngine::syncFiles(LibraryInfo& lib, SyncReport& report, bool again)
                     download(it->second);
                 continue;
             }
-            auto localMd5 = library_.fileMd5(lib.id, key, path);
+            localMd5 = library_.fileMd5(lib.id, key, path);
             // Only a locally changed file may update the item's checksum; a stale
             // file that is about to be replaced must not.
             auto adoptLocal = [&] {
-                if (jstr(att, "md5") != localMd5)
-                    library_.refreshAttachmentFile(lib.id, key);
+                if (jstr(att, "md5") != localMd5 && library_.refreshAttachmentFile(lib.id, key))
+                    if (auto now = library_.item(lib.id, key))
+                        att = std::move(*now);
             };
             if (it == remote.end()) {
                 adoptLocal();
                 upload(localMd5);
             } else if (it->second.md5 == localMd5) {
-                adoptLocal();
+                library_.setFileChecksum(lib.id, key, localMd5, it->second.mtime);
                 if (synced != localMd5)
                     library_.setSyncedMd5(lib.id, key, localMd5);
             } else if (localMd5 == synced) {
-                if (options_.downloadFiles)
-                    download(it->second);
-                else  // on demand: replaced elsewhere, the new one fetched when opened
+                download(it->second);
+                if (!options_.downloadFiles)  // on demand: replaced elsewhere, the new one fetched when opened
                     fs::remove(path, ec);
             } else if (it->second.md5 == synced) {
                 adoptLocal();
@@ -633,9 +767,8 @@ bool SyncEngine::syncFiles(LibraryInfo& lib, SyncReport& report, bool again)
                 // kept: not a conflict again if the download fails
                 library_.setSyncedMd5(lib.id, key, localMd5);
                 fs::remove_all(copy, ec);
-                if (options_.downloadFiles)
-                    download(it->second);
-                else  // on demand: the remote one fetched when opened (this one is in its copy)
+                download(it->second);
+                if (!options_.downloadFiles)  // on demand: the remote one fetched when opened (this one is in its copy)
                     fs::remove(path, ec);
                 ++report.conflicts;
             }
@@ -646,9 +779,29 @@ bool SyncEngine::syncFiles(LibraryInfo& lib, SyncReport& report, bool again)
                 refused = true;
                 continue;
             }
+            // replaced or deleted here while it was sent: it is another now
+            auto another = [&] {
+                auto now = library_.item(lib.id, key);
+                if (!now || library_.attachmentFile(lib.id, *now) != path || !fs::is_regular_file(path, ec))
+                    return true;
+                try {
+                    return !localMd5.empty() && md5File(path) != localMd5;
+                } catch (const std::exception&) {
+                    return false;  // (cannot be read: that is what is said)
+                }
+            };
+            if (se && se->status == SyncError::kFile && !again && another()) {
+                refused = true;
+                continue;
+            }
             report.errors.push_back(jstr(att, "filename") + ": " + e.what());
             if (se && se->status == 0)
-                throw;
+                throw;  // not reached: nor is anything after it
+            constexpr int kFailed = 20;  // (a full disk, say: not one after the other in vain)
+            if (++failed == kFailed) {
+                report.errors.push_back("Files that failed: " + std::to_string(kFailed) + "; the others wait for the next sync");
+                return refused;
+            }
         }
     }
     return refused;

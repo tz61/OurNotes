@@ -255,14 +255,18 @@ void NoteEditing::load(bool force)
     if (!doc || !library_)
         return;
     QString html;
+    Json item;
     if (!key_.isEmpty()) {
         auto note = AppContext::get().library().item(library_, ss(key_));
+        if (!note && !force && saving_.isActive() && doc->isModified())
+            return;  // (deleted elsewhere: with what is written here it is there again)
         if (!note || jbool(*note, "deleted") || jint(*note, "deleted")) {
             if (!force)
                 emit gone();
             return;
         }
         html = jqs(*note, "note");
+        item = *note;
         fetchPictures();
     }
     if (!force && (html == saved_ || html == shown_))
@@ -303,6 +307,7 @@ void NoteEditing::load(bool force)
     undone_.clear();
     undoneTo_ = typedSteps_ = -1;
     saved_ = html;
+    item_ = item;
     shown_ = gui::documentToNoteHtml(doc);
     count();
     typing_.reset();
@@ -353,7 +358,8 @@ void NoteEditing::create()
         note["parentItem"] = ss(parentKey_);
     else if (!collection_.isEmpty())
         note["collections"] = Json::array({ss(collection_)});
-    key_ = jqs(AppContext::get().library().createItem(library_, note), "key");
+    item_ = AppContext::get().library().createItem(library_, note);
+    key_ = jqs(item_, "key");
     emit keyChanged();
 }
 
@@ -374,7 +380,8 @@ void NoteEditing::save()
         if (key_.isEmpty())
             create();
         saved_ = shown_ = html;  // (it is heard of at once)
-        AppContext::get().library().updateItem(library_, ss(key_), [&](Json& d) { d["note"] = ss(html); });
+        AppContext::get().library().saveNote(library_, item_, ss(html));
+        item_["note"] = ss(html);
         doc->setModified(false);
         unsaved_ = false;
     } catch (const std::exception& e) {  // (no room left, say)

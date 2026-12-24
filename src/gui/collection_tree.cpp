@@ -16,6 +16,7 @@
 
 #include <functional>
 #include <map>
+#include <set>
 
 #include "gui/app_context.h"
 #include "gui/common.h"
@@ -147,9 +148,12 @@ void CollectionTree::reload()
                                   {info.id, ScopeKind::Library, {}});
         auto colls = lib.collections(info.id);
         std::map<std::string, std::vector<Json>> byParent;
-        for (auto& c : colls) {
-            auto p = c.value("parentCollection", Json());
-            byParent[p.is_string() ? p.get<std::string>() : std::string()].push_back(c);
+        std::set<std::string> there;
+        for (auto& c : colls)
+            there.insert(jstr(c, "key"));
+        for (auto& c : colls) {  // (one whose parent another computer deleted: at the top)
+            auto p = jstr(c, "parentCollection");
+            byParent[there.count(p) ? p : std::string()].push_back(c);
         }
         std::function<void(QTreeWidgetItem*, const std::string&, int)> addChildren =
             [&](QTreeWidgetItem* parent, const std::string& key, int depth) {

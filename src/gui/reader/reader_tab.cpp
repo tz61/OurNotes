@@ -880,6 +880,17 @@ void ReaderTab::importEmbeddedAnnotations()
 
 // One change to an annotation: the annotation before and after (nullopt: not there).
 // Undo puts back what was there before; the item keeps its key throughout.
+// What differs between two states of an object, done to another.
+static void changeFields(Json& object, const Json& from, const Json& to)
+{
+    for (auto& [name, value] : to.items())
+        if (!from.contains(name) || from.at(name) != value)
+            object[name] = value;
+    for (auto& [name, value] : from.items())
+        if (!to.contains(name))
+            object.erase(name);
+}
+
 class AnnotationEdit : public QUndoCommand {
 public:
     AnnotationEdit(ReaderTab* tab, std::optional<Json> before, std::optional<Json> after, const QString& text)
@@ -896,8 +907,8 @@ public:
         pictureName_ = name;
     }
 
-    void redo() override { apply(after_); }
-    void undo() override { apply(before_); }
+    void redo() override { apply(after_, before_); }
+    void undo() override { apply(before_, after_); }
     int id() const override { return 1; }
 
     // Typing a comment changes the annotation with every key; it is one step.
@@ -924,7 +935,7 @@ private:
         return a == b;
     }
 
-    void apply(const std::optional<Json>& state)
+    void apply(const std::optional<Json>& state, const std::optional<Json>& from)
     {
         auto& lib = AppContext::get().library();
         bool exists = lib.item(tab_->libraryId_, key_).has_value();
@@ -934,7 +945,12 @@ private:
         else if (state && !exists)
             restorePicture(lib, *state);
         if (state && exists)
-            lib.saveItem(tab_->libraryId_, *state);
+            lib.updateItem(tab_->libraryId_, key_, [&](Json& now) {
+                if (from)
+                    changeFields(now, *from, *state);
+                else
+                    now = *state;
+            });
         else if (state)
             lib.createItem(tab_->libraryId_, *state);
         else if (exists)
@@ -1039,14 +1055,22 @@ QImage ReaderTab::pictureOf(const Json& annotation)
     return {};
 }
 
-void ReaderTab::saveAnnotation(const Json& data)
+// Only what was changed of it, as it was shown (`from`), is written: the rest may have been
+// changed since, by a sync say.
+void ReaderTab::saveAnnotation(const Json& data, const Json& from)
 {
     if (jbool(data, "annotationIsExternal") || !editable_)
         return;
     auto before = AppContext::get().library().item(libraryId_, jstr(data, "key"));
-    if (!before || *before == data)
+    if (!before)
         return;
-    pushAnnotationEdit(*before, data, tr("Change Annotation"));
+    Json after = *before;
+    if (from.is_object())
+        changeFields(after, from, data);
+    else
+        after = data;
+    if (after != *before)
+        pushAnnotationEdit(*before, after, tr("Change Annotation"));
 }
 
 void ReaderTab::deleteAnnotation(const QString& key)

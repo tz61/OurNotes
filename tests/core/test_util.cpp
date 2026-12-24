@@ -1,5 +1,6 @@
 #include <doctest.h>
 
+#include "core/config.h"
 #include "core/hash.h"
 #include "core/schema.h"
 #include "core/util.h"
@@ -160,4 +161,27 @@ TEST_CASE("markdownToNoteHtml: tables, as GitHub has them")
     CHECK(markdownTableAlignments("---|:--:") == "lc");
     // as text: a row's cells apart
     CHECK(htmlToText("<table><tr><th>A</th><th>B</th></tr><tr><td>1</td><td>2</td></tr></table>") == "A\tB\n1\t2");
+}
+
+TEST_CASE("config: signed in to a server again, its target is the one it was")
+{
+    auto dir = fs::temp_directory_path() / ("ournotes-config-" + randomToken(6));
+    fs::create_directories(dir);
+    {
+        Config config(dir / "config.json");
+        const auto id = config.accountId("https://example.org:8642", "ada");
+        CHECK(id.size() == 8);
+        CHECK(config.accountId("https://Example.org:8642/", "ada") == id);
+        CHECK(config.accountId("https://example.org:8642", "bob") != id);
+        CHECK(config.accountId("https://example.org:9000", "ada") != id);
+        SyncTarget t;  // one that an older version named at random
+        t.id = "abcd1234";
+        t.kind = "remote";
+        t.url = "https://example.org:8642";
+        t.username = "ada";
+        config.upsertTarget(t);
+        CHECK(config.accountId("https://example.org:8642/", "ada") == "abcd1234");
+        CHECK(config.accountId("https://example.org:8642", "bob") != "abcd1234");
+    }
+    fs::remove_all(dir);
 }

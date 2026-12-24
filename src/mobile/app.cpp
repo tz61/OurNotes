@@ -637,7 +637,7 @@ void App::signIn(const QString& server, const QString& user, const QString& pass
     if (!url.contains("://"))
         url = "https://" + url;
     SyncTarget t;
-    t.id = randomToken(4);
+    t.id = AppContext::get().config().accountId(ss(url), ss(user.trimmed()));
     t.kind = "remote";
     t.url = ss(url);
     t.name = ss(QUrl(url).host());
@@ -662,15 +662,11 @@ void App::signIn(const QString& server, const QString& user, const QString& pass
                 self->signingIn_ = false;
                 if (error.isEmpty()) {
                     auto& config = AppContext::get().config();
-                    // the same account again: what was synced with it stays synced
-                    SyncTarget now = t;
-                    if (auto old = config.activeTarget(); old && old->url == t.url && old->username == t.username)
-                        now.id = old->id;
                     for (auto& other : config.targets())
-                        if (other.id != now.id)
+                        if (other.id != t.id)
                             config.removeTarget(other.id);
-                    config.upsertTarget(now);
-                    config.setActiveTarget(now.id);
+                    config.upsertTarget(t);
+                    config.setActiveTarget(t.id);
                     config.save();
                     self->sync_.reloadSettings();
                     self->sync_.syncNow();

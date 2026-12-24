@@ -15,6 +15,7 @@
 #include <set>
 #include <vector>
 
+#include "core/json.h"
 #include "gui/reader/picture_source.h"
 
 class QInputMethodEvent;
@@ -142,6 +143,7 @@ private:
     bool active_ = false;
     int busy_ = 0;  // (changing it here)
     QString saved_, shown_;  // the note as stored, and as this document writes it
+    Json item_;              // it, as it is known here
     std::optional<QTextCharFormat> typing_;  // chosen with nothing selected: for what is typed next
     int typingAt_ = 0;
     int characters_ = 1, blocks_ = 1;  // before what is typed

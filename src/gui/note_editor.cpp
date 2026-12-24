@@ -2184,7 +2184,8 @@ NoteEditor::NoteEditor(QWidget* parent) : QWidget(parent)
                 if (key_.isEmpty() || (lib != libraryId_ && lib != 0) || (type != "item" && type != "*"))
                     return;
                 if (type == "*" || keys.contains(key_)) {
-                    if (action == "delete") {
+                    if (action == "delete") {  // (here, by the user: not to be saved again)
+                        saveTimer_.stop();
                         clear();
                         return;
                     }
@@ -2403,6 +2404,7 @@ void NoteEditor::load(bool force)
     }
     display(html, !force);
     lastSaved_ = html;
+    shown_ = *data;
     edit_->setReadOnly(!editable);
     toolbar_->setEnabled(editable);
     for (auto* a : actions())  // the shortcuts too (bold, a formula, a link): none for a note that can't change
@@ -2444,7 +2446,8 @@ bool NoteEditor::stepOutside(bool undo)
     saveTimer_.stop();
     display(html, true);
     lastSaved_ = html;
-    AppContext::get().library().updateItem(libraryId_, ss(key_), [&](Json& d) { d["note"] = ss(html); });
+    AppContext::get().library().saveNote(libraryId_, shown_, ss(html));
+    shown_["note"] = ss(html);
     emit saved(key_);
     return true;
 }
@@ -2459,8 +2462,9 @@ void NoteEditor::save()
         return;
     lastSaved_ = lastSerialized_ = html;
     edit_->document()->setModified(false);
-    auto& lib = AppContext::get().library();
-    lib.updateItem(libraryId_, ss(key_), [&](Json& d) { d["note"] = ss(html); });
+    const Json shown = shown_;
+    shown_["note"] = ss(html);
+    AppContext::get().library().saveNote(libraryId_, shown, ss(html));
     emit saved(key_);
 }
 

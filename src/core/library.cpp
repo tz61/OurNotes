@@ -14,7 +14,7 @@ namespace on {
 
 namespace {
 
-constexpr int kSchemaVersion = 4;
+constexpr int kSchemaVersion = 5;
 
 const char* kSchemaSql = R"SQL(
 CREATE TABLE IF NOT EXISTS meta(key TEXT PRIMARY KEY, value TEXT);
@@ -121,6 +121,12 @@ CREATE TABLE IF NOT EXISTS changed_by(
     type TEXT NOT NULL,
     key TEXT NOT NULL,
     origins TEXT NOT NULL,
+    PRIMARY KEY(library_id, type, key)) WITHOUT ROWID;
+CREATE TABLE IF NOT EXISTS sent(
+    library_id INTEGER NOT NULL,
+    type TEXT NOT NULL,
+    key TEXT NOT NULL,
+    hash TEXT NOT NULL,
     PRIMARY KEY(library_id, type, key)) WITHOUT ROWID;
 )SQL";
 
@@ -281,6 +287,7 @@ void Library::migrate()
     // 3: changed_by, made by kSchemaSql
     // 4: items_trashed, made by kSchemaSql: whether an item is in the trash without reading
     //    its row (whole items with their data: tags() looked up each tag's item, 4x slower)
+    // 5: sent, made by kSchemaSql
     if (!db_.scalarInt("SELECT 1 FROM pragma_table_info('libraries') WHERE name='sync_name'"))
         db_.exec("ALTER TABLE libraries ADD COLUMN sync_name TEXT");
     if (!db_.scalarStr("SELECT value FROM meta WHERE key='created'"))
@@ -403,7 +410,7 @@ void Library::deleteLibrary(int64_t id)
     }
     sql::Transaction tx(db_);
     for (const char* table : {"items", "item_tags", "item_collections", "collections", "settings", "searches",
-                              "tombstones", "conflicts", "file_state", "changed_by"})
+                              "tombstones", "conflicts", "file_state", "changed_by", "sent"})
         db_.run(std::string("DELETE FROM ") + table + " WHERE library_id=?", id);
     db_.run("DELETE FROM libraries WHERE id=?", id);
     tx.commit();
@@ -549,7 +556,13 @@ void Library::removeObject(int64_t lib, const std::string& type, const std::stri
     auto table = tableFor(type);
     sql::Transaction tx(db_);
     auto version = db_.scalarInt("SELECT version FROM " + table + " WHERE library_id=? AND key=?", lib, key);
-    if (tombstone && version && *version > 0)
+    // (told to the target if it may have it: files go there before their items)
+    const bool there = version && (*version > 0 ||
+                                   (type == "item" &&
+                                    (!sent(lib, "file", key).empty() ||
+                                     db_.scalarInt("SELECT 1 FROM file_state WHERE library_id=? AND key=? AND synced_md5!=''",
+                                                   lib, key))));
+    if (tombstone && there)
         noteChange(lib, type, key);
     else
         forgetChange(lib, type, key);
@@ -561,9 +574,8 @@ void Library::removeObject(int64_t lib, const std::string& type, const std::stri
     } else if (type == "collection") {
         db_.run("DELETE FROM item_collections WHERE library_id=? AND collection_key=?", lib, key);
     }
-    if (tombstone && version && *version > 0)
-        db_.run("INSERT OR REPLACE INTO tombstones(library_id, type, key, version, date_deleted) VALUES(?,?,?,?,?)",
-                lib, type, key, *version, nowIso());
+    if (tombstone && there)
+        setTombstone(lib, type, key, *version);
     tx.commit();
 }
 
@@ -659,6 +671,26 @@ bool Library::updateItem(int64_t lib, const std::string& key, const std::functio
         return false;
     saveItem(lib, std::move(*data));
     return true;
+}
+
+void Library::saveNote(int64_t lib, const Json& shown, const std::string& html)
+{
+    auto key = jstr(shown, "key");
+    auto now = item(lib, key);
+    Json mine = now ? *now : shown;
+    mine["note"] = html;
+    if (!now) {
+        mine.erase("version");
+        mine["dateModified"] = nowIso();
+        createItem(lib, std::move(mine));
+        return;
+    }
+    auto stored = jstr(*now, "note");
+    if (stored == html)
+        return;
+    if (stored != jstr(shown, "note"))
+        recordConflict(lib, "item", key, mine, *now, "local");
+    saveItem(lib, std::move(mine));
 }
 
 int Library::moveToParent(int64_t lib, const std::vector<std::string>& keys, const std::string& parentKey,
@@ -1407,6 +1439,18 @@ std::string Library::fileMd5(int64_t lib, const std::string& key, const fs::path
     return md5;
 }
 
+void Library::setFileChecksum(int64_t lib, const std::string& key, const std::string& md5, int64_t mtime)
+{
+    auto o = getObject(lib, "item", key);
+    if (!o || md5.empty() || jstr(o->data, "md5") == md5)
+        return;
+    o->data["md5"] = md5;
+    if (mtime > 0)
+        o->data["mtime"] = mtime;
+    writeItem(lib, o->data, o->version, o->synced, !o->synced);
+    notify({lib, "item", "modify", {key}});
+}
+
 bool Library::refreshAttachmentFile(int64_t lib, const std::string& key)
 {
     auto att = item(lib, key);
@@ -2018,13 +2062,66 @@ void Library::deleteRemoteObject(int64_t lib, const std::string& type, const std
     notify({lib, type, "delete", {key}});
 }
 
-void Library::markPushed(int64_t lib, const std::string& type, const std::string& key, int64_t version, int64_t rev)
+bool Library::markPushed(int64_t lib, const std::string& type, const std::string& key, int64_t version, int64_t rev)
 {
+    if (!hasObject(lib, type, key))
+        return false;
     db_.run("UPDATE " + tableFor(type) +
                 " SET version=?, synced=CASE WHEN rev=? THEN 1 ELSE 0 END WHERE library_id=? AND key=?",
             version, rev, lib, key);
     if (db_.scalarInt("SELECT synced FROM " + tableFor(type) + " WHERE library_id=? AND key=?", lib, key) == 1)
         forgetChange(lib, type, key);
+    return true;
+}
+
+bool Library::hasObject(int64_t lib, const std::string& type, const std::string& key)
+{
+    return db_.scalarInt("SELECT 1 FROM " + tableFor(type) + " WHERE library_id=? AND key=?", lib, key).has_value();
+}
+
+bool Library::unsyncedBelow(int64_t lib, const std::string& key)
+{
+    std::vector<std::string> keys;
+    collectDescendants(lib, key, keys);
+    return std::any_of(keys.begin(), keys.end(), [&](const std::string& k) {
+        return db_.scalarInt("SELECT synced FROM items WHERE library_id=? AND key=?", lib, k) == 0;
+    });
+}
+
+void Library::markUnsynced(int64_t lib, const std::string& type, const std::string& key, int64_t version)
+{
+    db_.run("UPDATE " + tableFor(type) + " SET version=?, synced=0, rev=rev+1 WHERE library_id=? AND key=?", version, lib,
+            key);
+}
+
+void Library::setSent(int64_t lib, const std::string& type, const std::string& key, const std::string& hash)
+{
+    db_.run("INSERT OR REPLACE INTO sent(library_id, type, key, hash) VALUES(?,?,?,?)", lib, type, key, hash);
+}
+
+std::string Library::sent(int64_t lib, const std::string& type, const std::string& key)
+{
+    return db_.scalarStr("SELECT hash FROM sent WHERE library_id=? AND type=? AND key=?", lib, type, key).value_or("");
+}
+
+void Library::clearSent(int64_t lib) { db_.run("DELETE FROM sent WHERE library_id=? AND type!='file'", lib); }
+
+void Library::clearSent(int64_t lib, const std::string& type, const std::string& key)
+{
+    db_.run("DELETE FROM sent WHERE library_id=? AND type=? AND key=?", lib, type, key);
+}
+
+std::string Library::note(const std::string& name)
+{
+    return db_.scalarStr("SELECT value FROM meta WHERE key=?", name).value_or("");
+}
+
+void Library::setNote(const std::string& name, const std::string& value)
+{
+    if (value.empty())
+        db_.run("DELETE FROM meta WHERE key=?", name);
+    else
+        db_.run("INSERT OR REPLACE INTO meta(key, value) VALUES(?,?)", name, value);
 }
 
 void Library::setObjectVersion(int64_t lib, const std::string& type, const std::string& key, int64_t version)
@@ -2082,6 +2179,12 @@ std::optional<Tombstone> Library::tombstone(int64_t lib, const std::string& type
     return std::nullopt;
 }
 
+void Library::setTombstone(int64_t lib, const std::string& type, const std::string& key, int64_t version)
+{
+    db_.run("INSERT OR REPLACE INTO tombstones(library_id, type, key, version, date_deleted) VALUES(?,?,?,?,?)", lib, type,
+            key, version, nowIso());
+}
+
 void Library::clearTombstone(int64_t lib, const std::string& type, const std::string& key)
 {
     db_.run("DELETE FROM tombstones WHERE library_id=? AND type=? AND key=?", lib, type, key);
@@ -2136,6 +2239,7 @@ void Library::resetSyncState(int64_t lib, const std::string& target)
     for (const char* table : {"items", "collections", "settings", "searches"})
         db_.run(std::string("UPDATE ") + table + " SET version=0, synced=0 WHERE library_id=?", lib);
     db_.run("DELETE FROM tombstones WHERE library_id=?", lib);
+    db_.run("DELETE FROM sent WHERE library_id=?", lib);
     db_.run("UPDATE file_state SET synced_md5='' WHERE library_id=?", lib);
     db_.run("UPDATE libraries SET sync_target=?, sync_version=0 WHERE id=?", target, lib);
     tx.commit();

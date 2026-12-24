@@ -8,6 +8,8 @@
 #include <optional>
 #include <vector>
 
+#include "core/json.h"
+
 class QComboBox;
 class QFrame;
 class QListWidget;
@@ -327,6 +329,7 @@ private:
     int64_t libraryId_ = 0;
     QString key_;
     QString lastSaved_;
+    Json shown_;  // the item as it is known here
     QString lastSerialized_;  // the stored note as this editor writes it
     bool loading_ = false;
 };

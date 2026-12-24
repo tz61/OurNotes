@@ -590,9 +590,12 @@ void PreferencesDialog::addServer()
                                                     ss("OurNotes on " + device), verify->isChecked());
             QApplication::restoreOverrideCursor();
             SyncTarget t;
-            t.id = randomToken(4);
+            t.id = AppContext::get().config().accountId(ss(u), ss(user->text().trimmed()));
             t.kind = "remote";
             t.name = ss(name->text().trimmed().isEmpty() ? QUrl(u).host() : name->text().trimmed());
+            for (auto& old : AppContext::get().config().targets())
+                if (old.id == t.id && name->text().trimmed().isEmpty())
+                    t.name = old.name;
             t.url = ss(u);
             t.username = ss(user->text().trimmed());
             t.token = token;

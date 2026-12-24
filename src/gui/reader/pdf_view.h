@@ -146,7 +146,7 @@ signals:
     // a picture put on a page: the annotation, without its annotationPicture, and the file
     void pictureCreated(const on::Json& data, const on::gui::PictureFile& picture);
     void annotationsCreated(const std::vector<on::Json>& data);  // one per page of a selection across pages
-    void annotationChanged(const on::Json& data);
+    void annotationChanged(const on::Json& data, const on::Json& from = {});  // (`from`: it as it was shown)
     void annotationDeleted(const QString& key);
     void annotationSelected(const QString& key);
     void findStatus(int current, int total);

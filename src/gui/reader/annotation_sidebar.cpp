@@ -159,7 +159,7 @@ AnnotationCard::AnnotationCard(const Json& data, bool editable, QWidget* parent)
         colors->addAction(colorIcon(c.hex), tr(c.name), this, [this, hex = std::string(c.hex)] {
             Json d = data_;
             d["annotationColor"] = hex;
-            emit changed(d);
+            emit changed(d, data_);
         });
     menu->addAction(icon("copy"), tr("Copy Text"), this, [this] {
         auto text = jqs(data_, "annotationText");
@@ -183,7 +183,7 @@ AnnotationCard::AnnotationCard(const Json& data, bool editable, QWidget* parent)
             return;
         Json d = data_;
         d["annotationComment"] = ss(text);
-        emit changed(d);
+        emit changed(d, data_);
     });
     refresh();
 }

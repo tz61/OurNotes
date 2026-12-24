@@ -148,6 +148,10 @@ void SyncController::syncNow()
                 auto msg = total > 0 ? QString("%1 (%2/%3)").arg(qs(stage)).arg(done).arg(total) : qs(stage);
                 QMetaObject::invokeMethod(this, [this, msg] { emit progress(msg); }, Qt::QueuedConnection);
             };
+            // (shown at once: a note open here is not written over with what it was before)
+            opts.pulled = [this] {
+                QMetaObject::invokeMethod(this, [] { AppContext::get().library().notifyRefresh(); }, Qt::QueuedConnection);
+            };
             sync::SyncEngine engine(lib, *transport, t.id, opts);
             report = engine.syncAll();
             summary = qs(report->summary());

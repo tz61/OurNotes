@@ -306,7 +306,7 @@ FileInfo HttpTransport::download(const std::string& uid, const std::string& key,
     out.close();
 
     if (writeFailed)
-        throw SyncError("cannot write " + pathString(part));
+        throw SyncError("cannot write " + pathString(part), SyncError::kFile);
     if (!res)
         throwTransportError(res.error(), baseUrl_);
     if (!ok())
@@ -315,12 +315,12 @@ FileInfo HttpTransport::download(const std::string& uid, const std::string& key,
     // The response handler created the file, so an empty body yields an empty file.
     auto md5 = md5File(part);
     if (!info.md5.empty() && md5 != info.md5)
-        throw SyncError("checksum mismatch downloading file '" + key + "'");
+        throw SyncError("checksum mismatch downloading file '" + key + "'", SyncError::kFile);
     info.md5 = md5;
     info.size = (int64_t)fs::file_size(part);
     fs::rename(part, dest, ec);
     if (ec)
-        throw SyncError("cannot write " + pathString(dest) + ": " + ec.message());
+        throw SyncError("cannot write " + pathString(dest) + ": " + ec.message(), SyncError::kFile);
     guard.release();
     return info;
 }
@@ -331,10 +331,10 @@ FileInfo HttpTransport::upload(const std::string& uid, const std::string& key, c
     std::error_code ec;
     auto size = fs::file_size(src, ec);
     if (ec)
-        throw SyncError("cannot read " + pathString(src) + ": " + ec.message());
+        throw SyncError("cannot read " + pathString(src) + ": " + ec.message(), SyncError::kFile);
     std::ifstream in(src, std::ios::binary);
     if (!in)
-        throw SyncError("cannot read " + pathString(src));
+        throw SyncError("cannot read " + pathString(src), SyncError::kFile);
 
     auto md5 = meta.md5.empty() ? md5File(src) : meta.md5;
     auto filename = meta.filename.empty() ? pathString(src.filename()) : meta.filename;
@@ -361,7 +361,7 @@ FileInfo HttpTransport::upload(const std::string& uid, const std::string& key, c
     auto res = client_->Put(libraryPath(uid, "/files/" + urlEncode(key)) + query, (size_t)size, provider,
                             "application/octet-stream", onProgress);
     if (readFailed)
-        throw SyncError("read failed: " + pathString(src));
+        throw SyncError("read failed: " + pathString(src), SyncError::kFile);
     check(res, baseUrl_);
     auto j = parseExternalJson(res->body, kMaxResponseDepth);
     if (!j.is_object())

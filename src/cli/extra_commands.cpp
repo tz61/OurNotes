@@ -392,7 +392,7 @@ void registerExtraCommands(CommandMap& commands, Config& config)
         bool verify = !args.flag("--insecure");
         auto token = sync::HttpTransport::login(url, user, pw, "ournotes-cli", verify);
         SyncTarget t;
-        t.id = randomToken(4);
+        t.id = config.accountId(url, user);
         t.kind = "remote";
         t.name = args.option("--name");
         if (t.name.empty()) {  // the server's host name, as the app names it

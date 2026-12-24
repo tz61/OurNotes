@@ -1524,6 +1524,112 @@ TEST_CASE("reader: Ctrl+Z / Ctrl+Y undo and redo annotation changes, per tab")
     CHECK(stack->index() == before);
 }
 
+TEST_CASE("reader: a mark changed here writes only what was changed of it, whatever a sync brought meanwhile")
+{
+    app();
+    Env env;
+    TempDir tmp;
+    auto file = tmp.path / "paper.pdf";
+    writeSamplePdf(file);
+    auto key = jstr(env.library.importAttachment(env.lib, file), "key");
+    auto mark = jstr(env.library.createItem(env.lib, Json{{"itemType", "annotation"}, {"annotationType", "highlight"},
+        {"parentItem", key}, {"annotationColor", "#ffd400"}, {"annotationText", "Hello"}, {"annotationPageLabel", "1"},
+        {"annotationSortIndex", "00000|000000|00000"}, {"annotationPosition", {{"pageIndex", 0}, {"rects", {{72, 700, 120, 712}}}}}}), "key");
+    ReaderTab tab(env.lib, qs(key));
+    tab.resize(1200, 900);
+    tab.show();
+    QApplication::processEvents();
+    Library sync(env.dir.path / "data");  // (as it writes: the window does not know yet)
+    sync.updateItem(env.lib, mark, [](Json& d) { d["annotationComment"] = "from the phone"; });
+    auto now = [&] { return *env.library.item(env.lib, mark); };
+    auto* card = tab.findChild<AnnotationCard*>();
+    REQUIRE(card);
+    for (auto* menu : card->findChildren<QMenu*>())
+        for (auto* a : menu->actions())
+            if (a->text() == "Red")
+                a->trigger();
+    CHECK(jstr(now(), "annotationColor") == "#ff6666");
+    CHECK(jstr(now(), "annotationComment") == "from the phone");
+    sync.addTag(env.lib, {mark}, "read");
+    auto* stack = tab.findChild<QUndoStack*>();
+    REQUIRE(stack);
+    stack->undo();
+    CHECK(jstr(now(), "annotationColor") == "#ffd400");
+    CHECK(jstr(now(), "annotationComment") == "from the phone");
+    CHECK(now()["tags"].size() == 1);
+    stack->redo();
+    CHECK(jstr(now(), "annotationColor") == "#ff6666");
+    CHECK(now()["tags"].size() == 1);
+}
+
+TEST_CASE("notes: one that a sync changed or deleted while it is typed in: nothing is lost")
+{
+    app();
+    Env env;
+    auto key = jstr(env.library.createNote(env.lib, "<p>one</p>"), "key");
+    NoteEditor editor;
+    editor.resize(500, 400);
+    editor.show();
+    editor.setNote(env.lib, qs(key));
+    auto* edit = editor.findChild<NoteTextEdit*>();
+    Library sync(env.dir.path / "data");  // (as it writes: the window does not know yet)
+    auto type = [&](const char* text) {
+        edit->moveCursor(QTextCursor::End);
+        QTest::keyClicks(edit, text);
+    };
+    auto stored = [&] { auto i = env.library.item(env.lib, key); return i ? jstr(*i, "note") : std::string("gone"); };
+    type(" here");
+    sync.updateItem(env.lib, key, [](Json& d) { d["note"] = "<p>one there</p>"; d["tags"] = Json::array({Json{{"tag", "new"}}}); });
+    editor.flush();
+    CHECK(stored().find("one here") != std::string::npos);
+    CHECK(env.library.item(env.lib, key)->at("tags").size() == 1);
+    auto conflicts = env.library.conflicts(env.lib);
+    REQUIRE(conflicts.size() == 1);
+    CHECK(conflicts[0].kept == "local");
+    CHECK(jstr(conflicts[0].remote, "note") == "<p>one there</p>");
+    // the same words go on: no conflict more
+    type(" again");
+    editor.flush();
+    CHECK(stored().find("one here again") != std::string::npos);
+    CHECK(env.library.conflicts(env.lib).size() == 1);
+    // nor where the note itself was not changed
+    sync.addTag(env.lib, {key}, "other");
+    type(".");
+    editor.flush();
+    CHECK(env.library.conflicts(env.lib).size() == 1);
+    CHECK(env.library.item(env.lib, key)->at("tags").size() == 2);
+    // deleted there: with what is written here it is there again
+    sync.eraseItems(env.lib, {key});
+    type(" Still here");
+    editor.flush();
+    CHECK(stored().find("one here again. Still here") != std::string::npos);
+    // deleted here: gone, whatever was typed
+    type(" no more");
+    env.library.eraseItems(env.lib, {key});
+    QApplication::processEvents();
+    editor.flush();
+    CHECK(stored() == "gone");
+}
+
+TEST_CASE("library: a collection whose parent another computer deleted is shown at the top")
+{
+    app();
+    Env env;
+    auto parent = jstr(env.library.createCollection(env.lib, "Parent"), "key");
+    auto child = jstr(env.library.createCollection(env.lib, "Child", parent), "key");
+    env.library.deleteRemoteObject(env.lib, "collection", parent);
+    REQUIRE(env.library.collection(env.lib, child));
+    LibraryView view;
+    view.show();
+    auto* tree = view.findChild<CollectionTree*>();
+    REQUIRE(tree);
+    tree->selectScope({env.lib, ScopeKind::Collection, child});
+    QApplication::processEvents();
+    REQUIRE(tree->currentItem());
+    CHECK(tree->currentItem()->text(0) == "Child");
+    CHECK(tree->currentItem()->parent() == tree->topLevelItem(0));
+}
+
 TEST_CASE("reader: a hidden tab gives back its memory and comes back when shown")
 {
     app();

@@ -68,7 +68,7 @@ public:
 
 signals:
     void activated(const QString& key);
-    void changed(const on::Json& data);
+    void changed(const on::Json& data, const on::Json& from);  // (`from`: it as it was shown)
     void deleted(const QString& key);
     void addToNote(const on::Json& data);
     void referenceCopied(const on::Json& data);  // "Copy Reference"
@@ -107,7 +107,7 @@ public:
 
 signals:
     void activated(const QString& key);
-    void changed(const on::Json& data);
+    void changed(const on::Json& data, const on::Json& from);  // (`from`: it as it was shown)
     void deleted(const QString& key);
     void addToNote(const on::Json& data);
     void referenceCopied(const on::Json& data);  // "Copy Reference"

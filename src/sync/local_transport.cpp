@@ -32,14 +32,14 @@ std::string copyWithProgress(const fs::path& src, const fs::path& dest, const Pr
 {
     std::ifstream in(src, std::ios::binary);
     if (!in)
-        throw SyncError("cannot read " + pathString(src));
+        throw SyncError("cannot read " + pathString(src), SyncError::kFile);
     std::error_code ec;
     auto total = (int64_t)fs::file_size(src, ec);
     if (ec)
-        throw SyncError("cannot read " + pathString(src) + ": " + ec.message());
+        throw SyncError("cannot read " + pathString(src) + ": " + ec.message(), SyncError::kFile);
     std::ofstream out(dest, std::ios::binary | std::ios::trunc);
     if (!out)
-        throw SyncError("cannot write " + pathString(dest));
+        throw SyncError("cannot write " + pathString(dest), SyncError::kFile);
 
     Md5 md5;
     std::vector<char> buf(1 << 20);
@@ -53,17 +53,17 @@ std::string copyWithProgress(const fs::path& src, const fs::path& dest, const Pr
             break;
         out.write(buf.data(), n);
         if (!out)
-            throw SyncError("write failed: " + pathString(dest));
+            throw SyncError("write failed: " + pathString(dest), SyncError::kFile);
         md5.update(buf.data(), (size_t)n);
         done += n;
         if (progress && !progress(done, total))
             throw SyncError("cancelled");
     }
     if (in.bad())
-        throw SyncError("read failed: " + pathString(src));
+        throw SyncError("read failed: " + pathString(src), SyncError::kFile);
     out.close();
     if (!out)
-        throw SyncError("write failed: " + pathString(dest));
+        throw SyncError("write failed: " + pathString(dest), SyncError::kFile);
     return md5.hexDigest();
 }
 
@@ -171,10 +171,10 @@ FileInfo LocalTransport::download(const std::string& uid, const std::string& key
     FileGuard guard(part);
     auto md5 = copyWithProgress(store_.blobPath(uid, key), part, progress);
     if (md5 != info->md5)
-        throw SyncError("checksum mismatch for file '" + key + "' (modified while copying?)");
+        throw SyncError("checksum mismatch for file '" + key + "' (modified while copying?)", SyncError::kFile);
     fs::rename(part, dest, ec);
     if (ec)
-        throw SyncError("cannot write " + pathString(dest) + ": " + ec.message());
+        throw SyncError("cannot write " + pathString(dest) + ": " + ec.message(), SyncError::kFile);
     guard.release();
     return *info;
 }

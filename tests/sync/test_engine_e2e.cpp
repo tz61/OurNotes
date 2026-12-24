@@ -265,6 +265,314 @@ TEST_CASE("e2e: a picture put on a page reaches the other computer, goes with it
 
 namespace {
 
+// Something happens between two requests of a sync
+class Between : public Transport {
+public:
+    explicit Between(Transport& to) : to_(to) {}
+    std::function<void()> beforePush, afterPush, afterUpload, beforeDownload;  // each once
+    bool loseAnswer = false;  // the next push gets there, and its answer does not come back
+    Json info() override { return to_.info(); }
+    std::vector<RemoteLibrary> libraries() override { return to_.libraries(); }
+    RemoteLibrary ensureLibrary(const std::string& uid, const std::string& name, const std::string& type) override
+    {
+        return to_.ensureLibrary(uid, name, type);
+    }
+    void deleteLibrary(const std::string& uid) override { to_.deleteLibrary(uid); }
+    ChangesPage changes(const std::string& uid, int64_t since, const std::string& cursor, int limit) override
+    {
+        return to_.changes(uid, since, cursor, limit);
+    }
+    PushResult push(const std::string& uid, const std::vector<PushObject>& objects) override
+    {
+        once(beforePush);
+        auto answer = to_.push(uid, objects);
+        once(afterPush);
+        if (std::exchange(loseAnswer, false))
+            throw SyncError("connection lost", 0);
+        return answer;
+    }
+    std::vector<FileInfo> files(const std::string& uid) override { return to_.files(uid); }
+    FileInfo download(const std::string& uid, const std::string& key, const fs::path& dest,
+                      const ProgressFn& progress) override
+    {
+        once(beforeDownload);
+        return to_.download(uid, key, dest, progress);
+    }
+    FileInfo upload(const std::string& uid, const std::string& key, const fs::path& src, const FileInfo& meta,
+                    const ProgressFn& progress) override
+    {
+        auto info = to_.upload(uid, key, src, meta, progress);
+        once(afterUpload);
+        return info;
+    }
+
+private:
+    static void once(std::function<void()>& what)
+    {
+        if (auto now = std::exchange(what, {}))
+            now();
+    }
+    Transport& to_;
+};
+
+// Two computers and the folder they sync with; each has the program's library and the sync's.
+struct Pair {
+    TempDir tmp;
+    struct Computer {
+        Library lib, under;
+        LocalTransport folder;
+        Between way;
+        int64_t id = 0;
+        Computer(const fs::path& dir, const fs::path& shared) : lib(dir), under(dir), folder(shared), way(folder) {}
+        SyncReport sync()
+        {
+            SyncEngine engine(under, way, "folder");
+            return engine.syncAll();
+        }
+        std::string text(const std::string& key)
+        {
+            auto i = lib.item(id, key);
+            return !i ? "gone" : jstr(*i, "itemType") == "note" ? jstr(*i, "note") : jstr(*i, "title");
+        }
+        std::string file(const std::string& key)
+        {
+            auto i = lib.item(id, key);
+            return i && lib.attachmentFileExists(id, *i) ? readFile(lib.attachmentFile(id, *i)) : "none";
+        }
+    };
+    std::unique_ptr<Computer> a, b;
+    std::string uid;
+    Pair()
+    {
+        a = std::make_unique<Computer>(tmp / "a", tmp / "shared");
+        a->id = a->lib.defaultLibrary();
+        uid = a->lib.library(a->id)->uid;
+        a->sync();
+        b = std::make_unique<Computer>(tmp / "b", tmp / "shared");
+        b->sync();
+        b->id = b->lib.libraryByUid(uid)->id;
+    }
+    void settle()
+    {
+        for (int i = 0; i < 3; ++i) {
+            CHECK(a->sync().errors.empty());
+            CHECK(b->sync().errors.empty());
+        }
+    }
+    std::string note(const std::string& text)
+    {
+        return jstr(a->lib.createItem(a->id, Json{{"itemType", "note"}, {"note", text}}), "key");
+    }
+    // A PDF both have
+    std::string pdf()
+    {
+        writeBytes(tmp / "p.pdf", "%PDF first");
+        auto key = jstr(a->lib.importAttachment(a->id, tmp / "p.pdf", "", false, "paper"), "key");
+        settle();
+        REQUIRE(b->file(key) == "%PDF first");
+        return key;
+    }
+};
+
+} // namespace
+
+TEST_CASE("e2e: what is deleted while it is on its way, or after an answer was lost, stays deleted")
+{
+    for (bool edited : {false, true})
+        for (bool lost : {false, true}) {
+            CAPTURE(edited);
+            CAPTURE(lost);
+            Pair w;
+            auto key = w.note("one");
+            auto collection = jstr(w.a->lib.createCollection(w.a->id, "C"), "key");
+            if (edited) {
+                w.settle();
+                w.a->lib.updateItem(w.a->id, key, [](Json& d) { d["note"] = "two"; });
+                auto c = *w.a->lib.collection(w.a->id, collection);
+                c["name"] = "D";
+                w.a->lib.saveCollection(w.a->id, c);
+            }
+            auto erase = [&] {
+                w.a->lib.eraseItems(w.a->id, {key});
+                w.a->lib.deleteCollection(w.a->id, collection);
+            };
+            if (lost) {
+                w.a->way.loseAnswer = true;
+                w.a->sync();
+                erase();
+            } else {
+                w.a->way.afterPush = erase;
+            }
+            w.settle();
+            CHECK(w.a->text(key) == "gone");
+            CHECK(w.b->text(key) == "gone");
+            CHECK(w.a->lib.collections(w.a->id).empty());
+            CHECK(w.b->lib.collections(w.b->id).empty());
+            CHECK(w.a->lib.conflicts(w.a->id).empty());
+            CHECK(w.a->lib.tombstones(w.a->id).empty());
+        }
+    // of many batches one of the last, while the first is sent
+    Pair w;
+    std::vector<std::string> keys;
+    {
+        sql::Transaction tx(w.a->lib.db());
+        for (int i = 0; i < 600; ++i)
+            keys.push_back(jstr(w.a->lib.createItem(w.a->id, Json{{"itemType", "note"}, {"note", "n" + std::to_string(i)}}), "key"));
+        tx.commit();
+    }
+    std::sort(keys.begin(), keys.end());
+    w.a->way.beforePush = [&] { w.a->lib.eraseItems(w.a->id, {keys.front(), keys.back()}); };
+    w.settle();
+    for (auto* c : {w.a.get(), w.b.get()}) {
+        CHECK(c->text(keys.front()) == "gone");
+        CHECK(c->text(keys.back()) == "gone");
+        CHECK(c->lib.allItems(c->id).size() == 598);
+    }
+}
+
+TEST_CASE("e2e: files replaced, renamed and changed on two computers at once: none is lost")
+{
+    SUBCASE("both replace the PDF, by files of other names")
+    {
+        Pair w;
+        auto key = w.pdf();
+        writeBytes(w.tmp / "mine.pdf", "%PDF mine");
+        writeBytes(w.tmp / "theirs.pdf", "%PDF theirs");
+        w.a->lib.replaceAttachmentFile(w.a->id, key, w.tmp / "mine.pdf");
+        w.b->lib.replaceAttachmentFile(w.b->id, key, w.tmp / "theirs.pdf");
+        w.b->sync();
+        w.settle();
+        for (auto* c : {w.a.get(), w.b.get()}) {
+            std::set<std::string> files;
+            for (auto& i : c->lib.allItems(c->id, true))
+                files.insert(c->file(jstr(i, "key")));
+            CHECK(files == std::set<std::string>{"%PDF mine", "%PDF theirs"});
+        }
+    }
+    SUBCASE("changed by another program here, renamed there")
+    {
+        Pair w;
+        auto key = w.pdf();
+        writeBytes(w.a->lib.attachmentFile(w.a->id, *w.a->lib.item(w.a->id, key)), "%PDF first, with marks");
+        auto file = w.b->lib.attachmentFile(w.b->id, *w.b->lib.item(w.b->id, key));
+        fs::rename(file, file.parent_path() / "Author - 2020.pdf");
+        w.b->lib.updateItem(w.b->id, key, [](Json& d) { d["filename"] = "Author - 2020.pdf"; });
+        w.b->sync();
+        w.settle();
+        for (auto* c : {w.a.get(), w.b.get()}) {
+            CHECK(c->file(key) == "%PDF first, with marks");
+            CHECK(jstr(*c->lib.item(c->id, key), "filename") == "Author - 2020.pdf");
+        }
+    }
+    SUBCASE("changed here while the newer one is fetched")
+    {
+        Pair w;
+        auto key = w.pdf();
+        auto path = [&](Pair::Computer& c) { return c.lib.attachmentFile(c.id, *c.lib.item(c.id, key)); };
+        writeBytes(path(*w.b), "%PDF of b");
+        w.b->sync();
+        w.a->way.beforeDownload = [&] { writeBytes(path(*w.a), "%PDF of a, by another program"); };
+        w.a->sync();
+        w.settle();
+        std::set<std::string> files;
+        for (auto& i : w.b->lib.allItems(w.b->id, true))
+            files.insert(w.b->file(jstr(i, "key")));
+        CHECK(files == std::set<std::string>{"%PDF of a, by another program", "%PDF of b"});
+        // (nothing half fetched is left beside them)
+        for (auto& e : fs::directory_iterator(path(*w.a).parent_path()))
+            CHECK(e.path().extension() != ".incoming");
+    }
+    SUBCASE("sent before its item: the others take the bytes, and the item as it comes")
+    {
+        Pair w;
+        auto key = w.pdf();
+        writeBytes(w.tmp / "v2.pdf", "%PDF second");
+        w.a->lib.replaceAttachmentFile(w.a->id, key, w.tmp / "v2.pdf", "paper, second version");
+        w.a->way.beforePush = [&] {
+            std::this_thread::sleep_for(std::chrono::milliseconds(1100));  // (a time later by its second)
+            w.b->sync();
+            w.b->sync();
+        };
+        w.a->sync();
+        w.settle();
+        for (auto* c : {w.a.get(), w.b.get()}) {
+            CHECK(c->file(key) == "%PDF second");
+            CHECK(c->text(key) == "paper, second version");
+            CHECK(jstr(*c->lib.item(c->id, key), "md5") == md5Hex("%PDF second"));
+        }
+        CHECK(w.a->lib.conflicts(w.a->id).empty());
+    }
+    SUBCASE("deleted while its file is sent: the file does not stay on the server")
+    {
+        Pair w;
+        writeBytes(w.tmp / "p.pdf", "%PDF first");
+        auto key = jstr(w.a->lib.importAttachment(w.a->id, w.tmp / "p.pdf", "", false, "paper"), "key");
+        w.a->way.afterUpload = [&] { w.a->lib.eraseItems(w.a->id, {key}); };
+        w.settle();
+        CHECK(w.a->folder.files(w.uid).empty());
+        CHECK(w.b->text(key) == "gone");
+    }
+}
+
+TEST_CASE("e2e: a mark on a PDF that was deleted elsewhere meanwhile is kept, with the PDF")
+{
+    Pair w;
+    auto key = w.pdf();
+    auto mark = jstr(w.b->lib.createItem(w.b->id, Json{{"itemType", "annotation"}, {"annotationType", "highlight"},
+                                                        {"parentItem", key}, {"annotationComment", "a thought"}}), "key");
+    w.a->lib.eraseItems(w.a->id, {key});
+    w.a->sync();
+    w.settle();
+    for (auto* c : {w.a.get(), w.b.get()}) {
+        CHECK(c->file(key) == "%PDF first");
+        REQUIRE(c->lib.item(c->id, mark));
+        CHECK(jstr(*c->lib.item(c->id, mark), "annotationComment") == "a thought");
+    }
+}
+
+TEST_CASE("e2e: one file that cannot be read does not keep the rest from being synced")
+{
+    Pair w;
+    auto key = w.pdf();
+    auto file = w.a->lib.attachmentFile(w.a->id, *w.a->lib.item(w.a->id, key));
+    writeBytes(file, "%PDF changed");
+    std::error_code ec;
+    fs::permissions(file, fs::perms::none, ec);
+    if (std::ifstream(file).good())  // (root, or a system without such rights)
+        return;
+    auto note = w.note("goes there all the same");
+    auto r = w.a->sync();
+    CHECK(r.errors.size() == 1);
+    w.b->sync();
+    CHECK(w.b->text(note) == "goes there all the same");
+    fs::permissions(file, fs::perms::owner_all, ec);
+    w.settle();
+    CHECK(w.b->file(key) == "%PDF changed");
+}
+
+TEST_CASE("e2e: an entry of a kind this version does not know is left aside, and comes once it is known")
+{
+    Pair w;
+    auto note = w.note("known");
+    w.a->sync();
+    w.a->folder.push(w.uid, {put("item", "ABCD2345", 0, Json{{"key", "ABCD2345"}, {"itemType", "holotape"}, {"title", "x"}})});
+    auto r = w.b->sync();
+    REQUIRE(r.errors.size() == 1);
+    CHECK(r.errors[0].find("holotape") != std::string::npos);
+    CHECK(w.b->text(note) == "known");
+    CHECK_FALSE(w.b->lib.item(w.b->id, "ABCD2345"));
+    CHECK(w.b->sync().errors.empty());  // (said once)
+    // it is there still, and comes when the version that knows it asks for all again
+    auto aside = "unknown kinds " + std::to_string(w.b->id);
+    CHECK(w.b->lib.note(aside) == "holotape,");
+    w.b->lib.setNote(aside, "book,");
+    r = w.b->sync();
+    CHECK(r.errors.size() == 1);
+    CHECK(w.b->lib.note(aside) == "holotape,");
+}
+
+namespace {
+
 // A target on a bad connection: now and then a request fails, before it got there or, worse,
 // after (its answer lost).
 class Shaky : public Transport {
@@ -336,6 +644,7 @@ TEST_CASE("e2e: three computers at random end with the same, nothing lost unseen
         TempDir tmp;
         struct Device {
             std::unique_ptr<Library> lib;
+            std::unique_ptr<Library> under;  // the sync's own, as in the app
             std::unique_ptr<LocalTransport> transport;
             std::unique_ptr<Shaky> shaky;
             int64_t id = 0;
@@ -353,7 +662,7 @@ TEST_CASE("e2e: three computers at random end with the same, nothing lost unseen
             options.downloadFiles = !d.onDemand;
             int asked = 0, patience = d.shaky->bad && dice(3) == 0 ? dice(12) : 1000000;
             options.cancelled = [&] { return ++asked > patience; };
-            SyncEngine engine(*d.lib, *d.shaky, "folder", options);
+            SyncEngine engine(*d.under, *d.shaky, "folder", options);
             SyncReport r;
             try {
                 r = engine.syncAll();
@@ -378,6 +687,7 @@ TEST_CASE("e2e: three computers at random end with the same, nothing lost unseen
         };
         for (size_t n = 0; n < devices.size(); ++n) {
             devices[n].lib = std::make_unique<Library>(tmp / std::to_string(n));
+            devices[n].under = std::make_unique<Library>(tmp / std::to_string(n));
             devices[n].transport = std::make_unique<LocalTransport>(tmp / "shared");
             devices[n].shaky = std::make_unique<Shaky>(*devices[n].transport, [&] { return dice(100); });
             devices[n].onDemand = n == 2;
@@ -391,6 +701,9 @@ TEST_CASE("e2e: three computers at random end with the same, nothing lost unseen
         // what was written: each text is written once, by one, and gone when someone who had it
         // wrote another over it or deleted it
         std::set<std::string> seenOff, erased;
+        // who changed a thing (or one under it), and who deleted it: what only they had touched
+        // who deleted it does not come back
+        std::map<std::string, std::set<size_t>> changedBy, erasedBy;
         int written = 0;
         auto fresh = [&] { return "text" + std::to_string(++written) + "."; };
         auto textOf = [](const Json& d) {
@@ -408,9 +721,17 @@ TEST_CASE("e2e: three computers at random end with the same, nothing lost unseen
             auto t = jstr(d, "itemType");
             return t != "note" && t != "attachment" && t != "annotation";
         };
-        auto gone = [&](Device& d, const std::string& key) {  // and all under it
+        auto touched = [&](size_t n, std::string key) {
+            for (int up = 0; up < 5 && !key.empty(); ++up) {
+                changedBy[key].insert(n);
+                auto i = devices[n].lib->item(devices[n].id, key);
+                key = i ? jstr(*i, "parentItem") : std::string();
+            }
+        };
+        auto gone = [&](size_t n, Device& d, const std::string& key) {  // and all under it
             std::function<void(const std::string&)> walk = [&](const std::string& k) {
                 erased.insert(k);
+                erasedBy[k].insert(n);
                 if (auto i = d.lib->item(d.id, k))
                     seenOff.insert(textOf(*i));
                 for (auto& c : d.lib->children(d.id, k))
@@ -418,15 +739,6 @@ TEST_CASE("e2e: three computers at random end with the same, nothing lost unseen
             };
             walk(key);
         };
-        for (auto& d : devices)
-            d.shaky->bad = seed % 2 == 0;
-        for (size_t n = 0; n < devices.size(); ++n)
-            if (seed % 3 == 0)
-                devices[n].shaky->meanwhile = [&, n] {
-                    size_t other = (n + 1 + (size_t)dice(2)) % 3;
-                    if (dice(12) == 0 && std::find(syncing.begin(), syncing.end(), other) == syncing.end())
-                        sync(other);
-                };
         // (what each step does, for when it fails)
         size_t now = 0;
         for (size_t n = 0; n < devices.size(); ++n)
@@ -435,32 +747,32 @@ TEST_CASE("e2e: three computers at random end with the same, nothing lost unseen
                     for (auto& k : e.keys)
                         story << "    " << n << " " << e.action << " " << e.type << " " << k << "\n";
             });
-        for (int step = 0; step < steps; ++step) {
-            size_t n = (size_t)dice(3);
+        int step = 0;
+        auto act = [&](size_t n, int what) {
             auto& d = devices[n];
             auto& lib = *d.lib;
             auto any = [&](const std::function<bool(const Json&)>& want) { return pick(d, want); };
-            int what = dice(20);
             now = what < 18 ? n : devices.size();
-            story << step << " " << n << " " << what << "\n";
+            story << step << " " << n << " " << what << (syncing.empty() ? "" : " in a sync") << "\n";
             if (what < 2) {
-                lib.createItem(d.id, Json{{"itemType", dice(2) ? "book" : "journalArticle"}, {"title", fresh()}});
+                touched(n, jstr(lib.createItem(d.id, Json{{"itemType", dice(2) ? "book" : "journalArticle"}, {"title", fresh()}}), "key"));
             } else if (what < 4) {
                 auto parent = any(regular);
-                lib.createNote(d.id, fresh(), parent.is_null() || dice(4) == 0 ? "" : jstr(parent, "key"));
+                touched(n, jstr(lib.createNote(d.id, fresh(), parent.is_null() || dice(4) == 0 ? "" : jstr(parent, "key")), "key"));
             } else if (what == 4) {
                 writeBytes(tmp / "new.pdf", "%PDF new " + std::to_string(step));
                 auto parent = any(regular);
-                lib.importAttachment(d.id, tmp / "new.pdf", parent.is_null() ? "" : jstr(parent, "key"), false, fresh());
+                touched(n, jstr(lib.importAttachment(d.id, tmp / "new.pdf", parent.is_null() ? "" : jstr(parent, "key"), false, fresh()), "key"));
             } else if (what == 5) {
                 auto pdf = any([](const Json& i) { return jstr(i, "itemType") == "attachment"; });
                 if (!pdf.is_null())
-                    lib.createItem(d.id, Json{{"itemType", "annotation"}, {"annotationType", "highlight"},
-                                              {"parentItem", jstr(pdf, "key")}, {"annotationComment", fresh()}});
+                    touched(n, jstr(lib.createItem(d.id, Json{{"itemType", "annotation"}, {"annotationType", "highlight"},
+                                              {"parentItem", jstr(pdf, "key")}, {"annotationComment", fresh()}}), "key"));
             } else if (what < 10) {
                 auto item = any([](const Json&) { return true; });
                 if (!item.is_null()) {
                     seenOff.insert(textOf(item));
+                    touched(n, jstr(item, "key"));
                     auto text = fresh();
                     lib.updateItem(d.id, jstr(item, "key"), [&](Json& i) {
                         auto t = jstr(i, "itemType");
@@ -470,13 +782,13 @@ TEST_CASE("e2e: three computers at random end with the same, nothing lost unseen
             } else if (what == 10) {
                 auto item = any([](const Json&) { return true; });
                 if (!item.is_null()) {
-                    gone(d, jstr(item, "key"));
+                    gone(n, d, jstr(item, "key"));
                     lib.eraseItems(d.id, {jstr(item, "key")});
                 }
             } else if (what == 11) {
                 auto item = any([](const Json& i) { return jstr(i, "itemType") != "annotation"; });
                 if (!item.is_null())
-                    lib.trashItems(d.id, {jstr(item, "key")}, dice(3) > 0);
+                    touched(n, jstr(item, "key")), lib.trashItems(d.id, {jstr(item, "key")}, dice(3) > 0);
             } else if (what == 12) {
                 auto colls = lib.collections(d.id);
                 lib.createCollection(d.id, "c" + std::to_string(step),
@@ -485,6 +797,7 @@ TEST_CASE("e2e: three computers at random end with the same, nothing lost unseen
                 auto colls = lib.collections(d.id);
                 auto item = any(regular);
                 if (!colls.empty() && !item.is_null()) {
+                    touched(n, jstr(item, "key"));
                     auto key = jstr(colls[(size_t)dice((int)colls.size())], "key");
                     if (dice(3))
                         lib.addToCollection(d.id, key, {jstr(item, "key")});
@@ -493,28 +806,51 @@ TEST_CASE("e2e: three computers at random end with the same, nothing lost unseen
                 }
             } else if (what == 14) {
                 auto colls = lib.collections(d.id);
-                if (!colls.empty() && dice(2))
-                    lib.deleteCollection(d.id, jstr(colls[(size_t)dice((int)colls.size())], "key"));
+                if (!colls.empty() && dice(2)) {
+                    auto key = jstr(colls[(size_t)dice((int)colls.size())], "key");
+                    for (auto& i : lib.collectionItemKeys(d.id, key))
+                        touched(n, i);
+                    lib.deleteCollection(d.id, key);
+                }
             } else if (what == 15) {
                 auto item = any([](const Json& i) { return jstr(i, "itemType") != "annotation"; });
                 if (!item.is_null())
-                    lib.addTag(d.id, {jstr(item, "key")}, "tag" + std::to_string(dice(4)));
+                    touched(n, jstr(item, "key")), lib.addTag(d.id, {jstr(item, "key")}, "tag" + std::to_string(dice(4)));
                 lib.setTagColor(d.id, "tag" + std::to_string(dice(4)), dice(3) ? "#ff0000" : "");
             } else if (what == 16) {
                 auto child = any([](const Json& i) { return jstr(i, "itemType") == "note"; });
                 auto parent = any(regular);
-                if (!child.is_null())
+                if (!child.is_null()) {
                     lib.moveToParent(d.id, {jstr(child, "key")}, parent.is_null() || !dice(3) ? "" : jstr(parent, "key"));
+                    touched(n, jstr(child, "key"));
+                }
             } else if (what == 17) {
                 auto pdf = any([](const Json& i) { return jstr(i, "itemType") == "attachment"; });
                 if (!pdf.is_null() && lib.attachmentFileExists(d.id, pdf)) {
-                    writeBytes(tmp / "other.pdf", "%PDF other " + std::to_string(step));
-                    lib.replaceAttachmentFile(d.id, jstr(pdf, "key"), tmp / "other.pdf");
+                    // (of the same name now and then, else of another)
+                    auto file = tmp / ("other" + std::to_string(dice(4)) + ".pdf");
+                    writeBytes(file, "%PDF other " + std::to_string(++written));
+                    seenOff.insert("text" + std::to_string(written) + ".");
+                    touched(n, jstr(pdf, "key"));
+                    lib.replaceAttachmentFile(d.id, jstr(pdf, "key"), file);
                 }
-            } else {
+            } else if (syncing.empty()) {
                 sync(n);
             }
-        }
+        };
+        for (auto& d : devices)
+            d.shaky->bad = seed % 2 == 0;
+        for (size_t n = 0; n < devices.size(); ++n)
+            if (seed % 3 == 0 || seed % 5 < 2)
+                devices[n].shaky->meanwhile = [&, n] {
+                    size_t other = (n + 1 + (size_t)dice(2)) % 3;
+                    if (seed % 3 == 0 && dice(12) == 0 && std::find(syncing.begin(), syncing.end(), other) == syncing.end())
+                        sync(other);
+                    if (seed % 5 < 2 && dice(5) == 0)  // the one whose computer it is goes on working
+                        act(n, dice(18));
+                };
+        for (; step < steps; ++step)
+            act((size_t)dice(3), dice(20));
         // each once more, until there is nothing left to tell
         now = devices.size();
         for (auto& d : devices)
@@ -556,6 +892,23 @@ TEST_CASE("e2e: three computers at random end with the same, nothing lost unseen
             auto text = "text" + std::to_string(i) + ".";
             INFO(text << " of seed " << seed << " is nowhere");
             CHECK((kept.find(text) != std::string::npos || seenOff.count(text)));
+        }
+        for (auto& [key, who] : erasedBy) {
+            if (!devices[0].lib->item(devices[0].id, key))
+                continue;
+            auto changed = changedBy[key];
+            std::function<void(const std::string&)> below = [&](const std::string& k) {
+                for (auto& c : devices[0].lib->children(devices[0].id, k)) {
+                    changed.insert(changedBy[jstr(c, "key")].begin(), changedBy[jstr(c, "key")].end());
+                    below(jstr(c, "key"));
+                }
+            };
+            below(key);
+            bool byAnother = false;
+            for (auto n : who)
+                byAnother = byAnother || changed.size() > changed.count(n);
+            INFO(key << " of seed " << seed << " was deleted, and is back");
+            CHECK(byAnother);
         }
         // the files: the same bytes everywhere they are
         for (auto& i : devices[0].lib->allItems(devices[0].id, true))
