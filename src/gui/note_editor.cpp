@@ -49,6 +49,7 @@
 #include "gui/math_dialog.h"
 #include "gui/math_render.h"
 #include "gui/note_html.h"
+#include "gui/note_text.h"
 #include "gui/search_field.h"
 #include "gui/rich_text_images.h"
 #include "gui/theme.h"
@@ -57,23 +58,6 @@
 namespace on::gui {
 
 // --- NoteTextEdit -----------------------------------------------------------------------
-
-namespace {
-
-// What is typed after a link: not more of it, in its colour, underlined.
-QTextCharFormat withoutLink(QTextCharFormat f)
-{
-    if (!f.isAnchor())
-        return f;
-    f.setAnchor(false);
-    for (int p : {int(QTextFormat::AnchorHref), int(QTextFormat::AnchorName), int(QTextFormat::FontUnderline),
-                  int(QTextFormat::TextUnderlineStyle)})
-        f.clearProperty(p);
-    f.clearForeground();
-    return f;
-}
-
-} // namespace
 
 NoteTextEdit::NoteTextEdit(QWidget* parent) : QTextEdit(parent)
 {
@@ -129,109 +113,10 @@ void NoteTextEdit::changeEvent(QEvent* e)
         updateCaret();
 }
 
-// Back to the note's own font: the format names no family. An empty family list is not
-// that: Qt then picks a fallback, on macOS Apple Color Emoji, whose spaces and digits are
-// three or four times as wide and whose lines are taller. Pasted text looked spread out,
-// and so did what was typed after it or after `code`.
-static void useNoteFont(QTextCharFormat& f)
-{
-    f.clearProperty(QTextFormat::FontFamilies);
-    f.clearProperty(QTextFormat::FontFamily);
-}
-
-// Code's font, as `code` typed makes it: the system's fixed-width one.
-static void useCodeFont(QTextCharFormat& f)
-{
-    f.setFontFamilies(QStringList{QFontDatabase::systemFont(QFontDatabase::FixedFont).family()});
-    f.setFontFixedPitch(true);
-}
-
-// Code, in pasted rich text: fixed-width, or in a font a page names for code (Qt gives
-// <code> "monospace").
-static bool isCode(const QTextCharFormat& f)
-{
-    if (f.fontFixedPitch())
-        return true;
-    for (auto& family : f.fontFamilies().toStringList())
-        for (auto* code : {"mono", "courier", "consolas", "menlo"})
-            if (family.contains(QLatin1String(code), Qt::CaseInsensitive))
-                return true;
-    return false;
-}
-
-// No room around paragraphs, headings, lists, quotes or code beyond their lines' own: the
-// next paragraph is as far below as the next line of the same one (Qt puts 12 px above and
-// below each, more for headings). Notes open, and HTML is pasted, with this style sheet;
-// pasted documents are evened out as well, as their own margins win over it.
-static const QString kNoteStyleSheet =
-    "p, ul, ol, li, pre, blockquote, h1, h2, h3, h4, h5, h6 { margin-top: 0px; margin-bottom: 0px; }";
-
 // A note's selection, copied or dragged, for another note: exactly as it was (Qt's HTML).
 // Other programs get text and Zotero's HTML, with formulas as LaTeX.
 static const QString kNoteFragmentMime = "application/x-ournotes-note-fragment";
 
-// LaTeX in text: $$…$$, and $…$ with no space inside its signs and no digit after it
-// ("$5 and $10" is not a formula). Code has $ of its own: one just after a letter, digit
-// or _ does not open a formula (R's df$x), nor does one just before a letter or { close it
-// (the shell's "$A/$B", PHP's $a.$b), but for an ending ($n$th, $x$s). (Each part matched
-// one way only: a $$ never closed is not tried at each place in the text after it.)
-static const QRegularExpression& latexInText()
-{
-    static const QRegularExpression re(
-        R"re(\$\$(\s*[^\s$][^$]*)\$\$|(?<![A-Za-z0-9_\\$])\$([^\s$](?:[^$]*[^\s$\\])?)\$(?=$|[^A-Za-z0-9_{]|(?:st|nd|rd|th|s)(?![A-Za-z0-9_])))re");
-    return re;
-}
-
-static void noParagraphSpacing(QTextDocument* doc)
-{
-    for (auto block = doc->begin(); block.isValid(); block = block.next()) {
-        auto bf = block.blockFormat();
-        if (bf.topMargin() == 0 && bf.bottomMargin() == 0)
-            continue;
-        bf.setTopMargin(0);
-        bf.setBottomMargin(0);
-        QTextCursor(block).setBlockFormat(bf);
-    }
-}
-
-// Character format for text in a heading of `level` (0: a paragraph): sizes relative to
-// the note's font, as loading <h1>… gives them (so they look the same after a reload and
-// follow the note's text size).
-static QTextCharFormat headingCharFormat(QTextCharFormat f, int level)
-{
-    f.clearProperty(QTextFormat::FontPointSize);
-    f.clearProperty(QTextFormat::FontPixelSize);
-    if (level > 0)
-        f.setProperty(QTextFormat::FontSizeAdjustment, std::max(0, 4 - level));
-    else
-        f.clearProperty(QTextFormat::FontSizeAdjustment);
-    f.setFontWeight(level ? QFont::Bold : QFont::Normal);
-    return f;
-}
-
-// Makes the cursor's paragraph a heading of `level`, or a plain paragraph (0).
-static void applyHeading(QTextCursor cursor, int level)
-{
-    cursor.beginEditBlock();
-    QTextBlockFormat bf = cursor.blockFormat();
-    bf.setHeadingLevel(level);
-    cursor.setBlockFormat(bf);
-    auto block = cursor.block();
-    std::vector<QTextFragment> fragments;
-    for (auto it = block.begin(); !it.atEnd(); ++it)
-        fragments.push_back(it.fragment());
-    for (auto& fragment : fragments) {
-        QTextCursor c(cursor.document());
-        c.setPosition(fragment.position());
-        c.setPosition(fragment.position() + fragment.length(), QTextCursor::KeepAnchor);
-        c.setCharFormat(headingCharFormat(fragment.charFormat(), level));
-    }
-    cursor.setBlockCharFormat(headingCharFormat(block.charFormat(), level));
-    cursor.endEditBlock();
-}
-
-// A formula has the colour of the text it was typed in (or was given): that colour and
-// nothing else of `from`, also when hidden for contrast in dark mode (see adaptColors).
 namespace {
 // What is done while it lives: one step to undo (back to where the cursor was), or part of
 // the one before (join: a line just made for it).
@@ -272,146 +157,7 @@ struct CaptionKept {
     int caption = -1;
 };
 
-// Too near the background to read (dark on dark). Not a colour of the colour menu: those are
-// read on either background (Green is no lighter than 90 above the dark one, but is read).
-bool unreadableOn(const QColor& color, const QColor& base)
-{
-    for (auto& c : schema::kAnnotationColors)
-        if (color.rgb() == QColor(c.hex).rgb())
-            return false;
-    return std::abs(color.lightness() - base.lightness()) < 90;
-}
-
-// A colour too near the background to read (dark on dark): shown in the text's colour, kept
-// (as adaptColors does).
-bool hideUnreadable(QTextCharFormat& f, const QColor& base)
-{
-    if (f.isAnchor() || f.hasProperty(kOriginalForegroundProperty) || !f.hasProperty(QTextFormat::ForegroundBrush) ||
-        !unreadableOn(f.foreground().color(), base))
-        return false;  // (a link's own colour is not kept: shown, nor saved, in either palette)
-    f.setProperty(kOriginalForegroundProperty, f.foreground().color());
-    f.clearForeground();
-    return true;
-}
 } // namespace
-
-// A colour of a page's text or background, not one that marks something: black, white or a
-// gray, tinted a little at most (a page's #141413 text, #faf9f5 background, code's gray
-// box). Not one of the colour menu's (its Gray is one).
-static bool pageColor(const QColor& c)
-{
-    for (auto& own : schema::kAnnotationColors)
-        if (c.rgb() == QColor(own.hex).rgb())
-            return false;
-    return c.alpha() == 0 || c.hsvSaturation() < 40 || c.value() < 40;
-}
-
-// Rich text from another program as a note's own: what the text says is kept (bold, italic,
-// underline, struck out, raised or lowered, code, links, a heading's size, a colour that
-// marks something), not how the program showed it: its fonts, sizes, weights between
-// normal and bold, spacing and capitals, and the colours of its text and background.
-static void asNoteText(QTextCharFormat& f, bool heading)
-{
-    if (isCode(f))
-        useCodeFont(f);
-    else
-        useNoteFont(f);
-    f.clearProperty(QTextFormat::FontPointSize);
-    f.clearProperty(QTextFormat::FontPixelSize);
-    if (!heading)  // (a heading's size is the heading's)
-        f.clearProperty(QTextFormat::FontSizeAdjustment);
-    if (f.hasProperty(QTextFormat::FontWeight)) {
-        if (f.fontWeight() >= QFont::DemiBold)
-            f.setFontWeight(QFont::Bold);
-        else
-            f.clearProperty(QTextFormat::FontWeight);
-    }
-    for (int p : {QTextFormat::FontLetterSpacing, QTextFormat::FontLetterSpacingType, QTextFormat::FontWordSpacing,
-                  QTextFormat::FontCapitalization, QTextFormat::FontStretch, QTextFormat::FontKerning,
-                  QTextFormat::FontOverline, QTextFormat::TextOutline, QTextFormat::FontHintingPreference})
-        f.clearProperty(p);
-    if (f.hasProperty(QTextFormat::ForegroundBrush) && pageColor(f.foreground().color()))
-        f.clearForeground();
-    if (f.hasProperty(QTextFormat::BackgroundBrush) && pageColor(f.background().color()))
-        f.clearBackground();
-}
-
-// A pasted paragraph's own line height, first-line indent and page-coloured background
-// (asNoteText's), as a note's.
-static void asNoteBlock(QTextDocument* doc)
-{
-    for (auto block = doc->begin(); block.isValid(); block = block.next()) {
-        auto bf = block.blockFormat();
-        bool changed = false;
-        for (int p : {QTextFormat::LineHeight, QTextFormat::LineHeightType, QTextFormat::TextIndent})
-            if (bf.hasProperty(p)) {
-                bf.clearProperty(p);
-                changed = true;
-            }
-        if (bf.hasProperty(QTextFormat::BackgroundBrush) && pageColor(bf.background().color())) {
-            bf.clearBackground();
-            changed = true;
-        }
-        if (changed)
-            QTextCursor(block).setBlockFormat(bf);
-    }
-}
-
-static void copyTextColor(const QTextCharFormat& from, QTextCharFormat& to)
-{
-    // (a caption's gray is the caption's, not the formula's own: kCaptionProperty)
-    for (int property : {int(QTextFormat::ForegroundBrush), kOriginalForegroundProperty, kCaptionProperty}) {
-        if (from.hasProperty(property))
-            to.setProperty(property, from.property(property));
-        else
-            to.clearProperty(property);
-    }
-}
-
-static QTextImageFormat mathFormat(const QString& latex, bool display, const QTextCharFormat& text = {})
-{
-    QTextImageFormat f;
-    copyTextColor(text, f);
-    f.setName(mathResourceName(latex, display));
-    f.setVerticalAlignment(QTextCharFormat::AlignMiddle);
-    f.setToolTip(latex);
-    return f;
-}
-
-// LaTeX written in pasted rich text becomes formulas, in the colour of its text; one alone
-// on its line, $$…$$, is centred. Not in code (<pre>, <code>): its $ are its own.
-static void formulasFromText(QTextDocument* doc)
-{
-    auto inCode = [doc](int at) {  // (Qt gives code "monospace", as a web page's own fonts for it end)
-        QTextCursor c(doc);
-        c.setPosition(at + 1);  // (the format of what is before)
-        auto f = c.charFormat();
-        return f.fontFixedPitch() || f.fontFamilies().toStringList().contains("monospace", Qt::CaseInsensitive);
-    };
-    for (auto block = doc->begin(); block.isValid(); block = block.next()) {
-        if (block.blockFormat().nonBreakableLines())
-            continue;
-        QString text = block.text();
-        std::vector<QRegularExpressionMatch> found;
-        for (auto it = latexInText().globalMatch(text); it.hasNext();)
-            if (auto m = it.next(); !inCode(block.position() + int(m.capturedStart())) &&
-                                    !inCode(block.position() + int(m.capturedEnd()) - 1))
-                found.push_back(m);
-        for (auto m = found.rbegin(); m != found.rend(); ++m) {
-            bool display = m->capturedLength(1) > 0;
-            QTextCursor c(doc);
-            c.setPosition(block.position() + int(m->capturedStart()));
-            c.setPosition(block.position() + int(m->capturedEnd()), QTextCursor::KeepAnchor);
-            auto colour = c.charFormat();
-            c.insertImage(mathFormat((display ? m->captured(1) : m->captured(2)).trimmed(), display, colour));
-        }
-        if (found.size() == 1 && found[0].capturedLength(1) > 0 && text.trimmed() == found[0].captured(0)) {
-            auto bf = block.blockFormat();
-            bf.setAlignment(Qt::AlignHCenter);
-            QTextCursor(block).setBlockFormat(bf);
-        }
-    }
-}
 
 static QString stripDelimiters(QString text, bool display)
 {
@@ -821,86 +567,15 @@ void NoteTextEdit::prepareDocument()
     editingMath_ = false;
     preview_->hide();
     ++internal_;
-    for (auto block = document()->begin(); block.isValid(); block = block.next())
-        for (auto it = block.begin(); !it.atEnd(); ++it) {
-            auto frag = it.fragment();
-            auto f = frag.charFormat();
-            QString latex;
-            if (!f.isImageFormat() || !parseMathResourceName(f.toImageFormat().name(), &latex, nullptr))
-                continue;
-            if (f.verticalAlignment() == QTextCharFormat::AlignMiddle)
-                continue;
-            QTextCursor c(document());
-            c.setPosition(frag.position());
-            c.setPosition(frag.position() + frag.length(), QTextCursor::KeepAnchor);
-            auto img = f.toImageFormat();
-            img.setVerticalAlignment(QTextCharFormat::AlignMiddle);
-            img.setToolTip(latex);
-            c.setCharFormat(img);
-        }
-    styleNoteTables(document());
-    markCaptions(document());
+    prepareNote(document());
     --internal_;
     adaptColors();
 }
 
-// Text colours that are unreadable on the current background (black text from a
-// light theme in dark mode, and vice versa) are shown in the normal text colour; the
-// original is kept in kOriginalForegroundProperty and written back when saving.
 void NoteTextEdit::adaptColors()
 {
-    QColor base = palette().color(QPalette::Base);
-    struct Change {
-        int start, end;
-        QTextCharFormat format;
-    };
-    std::vector<Change> changes;
-    for (auto block = document()->begin(); block.isValid(); block = block.next())
-        for (auto it = block.begin(); !it.atEnd(); ++it) {
-            auto frag = it.fragment();
-            auto f = frag.charFormat();
-            if (f.isImageFormat() && !parseMathResourceName(f.toImageFormat().name(), nullptr, nullptr))
-                continue;  // pictures have no colour; formulas do
-            bool hidden = f.hasProperty(kOriginalForegroundProperty);
-            if (f.isAnchor() && !f.anchorHref().isEmpty()) {
-                // a link: the palette's link colour, in this theme and back in the other (its
-                // own is neither shown nor saved, as when pasted)
-                if (!hidden && f.foreground().color() == palette().link().color())
-                    continue;
-                f.clearProperty(kOriginalForegroundProperty);
-                f.setForeground(palette().link());
-                changes.push_back({frag.position(), frag.position() + frag.length(), f});
-                continue;
-            }
-            if (!hidden && !f.hasProperty(QTextFormat::ForegroundBrush))
-                continue;
-            QColor original = hidden ? f.property(kOriginalForegroundProperty).value<QColor>() : f.foreground().color();
-            bool unreadable = unreadableOn(original, base);
-            if (unreadable && !hidden) {
-                f.setProperty(kOriginalForegroundProperty, original);
-                f.clearForeground();
-            } else if (!unreadable && hidden) {
-                f.setForeground(original);
-                f.clearProperty(kOriginalForegroundProperty);
-            } else {
-                continue;
-            }
-            changes.push_back({frag.position(), frag.position() + frag.length(), f});
-        }
-    if (changes.empty())
-        return;
     ++internal_;
-    bool modified = document()->isModified();
-    bool undo = document()->isUndoRedoEnabled();
-    document()->setUndoRedoEnabled(false);  // display-only adjustment, not an edit
-    for (auto& ch : changes) {
-        QTextCursor c(document());
-        c.setPosition(ch.start);
-        c.setPosition(ch.end, QTextCursor::KeepAnchor);
-        c.setCharFormat(ch.format);
-    }
-    document()->setUndoRedoEnabled(undo);
-    document()->setModified(modified);
+    adaptNoteColors(document(), palette().color(QPalette::Base), palette().link().color());
     --internal_;
 }
 
@@ -2134,34 +1809,7 @@ void NoteTextEdit::insertFromMimeData(const QMimeData* source)
             tmp.setHtml(tableHeadersForEditor(mathMarkupToImages(source->html())));
             formulasFromText(&tmp);
         }
-        noParagraphSpacing(&tmp);
-        styleNoteTables(&tmp);
-        if (!fromNote)
-            asNoteBlock(&tmp);
-        std::vector<QTextFragment> fragments;
-        for (auto block = tmp.begin(); block.isValid(); block = block.next())
-            for (auto it = block.begin(); !it.atEnd(); ++it)
-                fragments.push_back(it.fragment());
-        QColor base = palette().color(QPalette::Base);
-        for (auto& fragment : fragments) {
-            auto f = fragment.charFormat();
-            if (!fromNote && !isPicture(f))
-                asNoteText(f, tmp.findBlock(fragment.position()).blockFormat().headingLevel() > 0);
-            else if (f.fontFixedPitch())  // (code copied in a note: still code's font)
-                useCodeFont(f);
-            else
-                useNoteFont(f);
-            if (f.isAnchor())  // (its own colour neither saved nor shown, in either palette: as links in a note opened)
-                f.setForeground(palette().link());
-            else if (!isPicture(f))
-                hideUnreadable(f, base);
-            f.clearProperty(QTextFormat::FontPointSize);
-            f.clearProperty(QTextFormat::FontPixelSize);
-            QTextCursor c(&tmp);
-            c.setPosition(fragment.position());
-            c.setPosition(fragment.position() + fragment.length(), QTextCursor::KeepAnchor);
-            c.setCharFormat(f);
-        }
+        asNote(&tmp, !fromNote, palette().color(QPalette::Base), palette().link().color());
         // a copy beginning with pictures, or ending with a caption (a figure): on lines of its
         // own, the line it goes into split there (its text not in the figure's lines), its
         // first line as it was
@@ -2388,7 +2036,7 @@ NoteEditor::NoteEditor(QWidget* parent) : QWidget(parent)
         updateToolbar();
     };
     edit_->document()->setDocumentMargin(10);
-    edit_->document()->setDefaultStyleSheet(kNoteStyleSheet);
+    edit_->document()->setDefaultStyleSheet(noteStyleSheet());
     layout->addWidget(toolbar_);
     layout->addWidget(edit_, 1);
     buildFindBar();

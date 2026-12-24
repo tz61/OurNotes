@@ -25,6 +25,7 @@ set(OURNOTES_GUI_SOURCES
     note_html.cpp
     note_pictures.cpp
     note_tab.cpp
+    note_text.cpp
     preferences.cpp
     reading_timer.cpp
     reading_window.cpp
