@@ -36,23 +36,28 @@ Item {
         width: parent.width - 16
         height: 50
         Row {
+            id: languagesRow
+            readonly property real room: head.width - buttons.width - 18
             anchors.verticalCenter: parent.verticalCenter
             x: 10
             spacing: 8
             Text {
+                id: from
                 anchors.verticalCenter: parent.verticalCenter
-                visible: text !== ""
+                width: Math.min(implicitWidth, languagesRow.room * 0.4)
+                elide: Text.ElideRight
+                visible: text !== "" && languagesRow.room > 190  // (narrower: what it is put into, alone)
                 text: translator.from
                 textFormat: Text.PlainText
                 color: Theme.soft
                 font.pixelSize: Theme.small
             }
-            Icon { anchors.verticalCenter: parent.verticalCenter; visible: translator.from !== ""; name: "next"; size: 14; color: Theme.faint }
+            Icon { anchors.verticalCenter: parent.verticalCenter; visible: from.visible; name: "next"; size: 14; color: Theme.faint }
             T.AbstractButton {
                 id: into
                 objectName: "translateInto"
                 anchors.verticalCenter: parent.verticalCenter
-                implicitWidth: language.implicitWidth + 42
+                implicitWidth: Math.min(language.implicitWidth + 42, languagesRow.room - (from.visible ? from.width + 30 : 0))
                 implicitHeight: 34
                 Accessible.name: qsTr("Translate into")
                 onClicked: languages.open()
@@ -61,6 +66,8 @@ Item {
                     Text {
                         id: language
                         x: 13
+                        width: parent.width - 42
+                        elide: Text.ElideRight
                         anchors.verticalCenter: parent.verticalCenter
                         text: translator.targetName
                         textFormat: Text.PlainText
@@ -73,9 +80,11 @@ Item {
             }
         }
         Row {
+            id: buttons
             anchors.right: parent.right
             anchors.verticalCenter: parent.verticalCenter
             IconButton {
+                objectName: "translationCopy"
                 name: "copy"; label: qsTr("Copy the Translation"); iconSize: 21
                 enabled: translator.answer !== ""
                 onClicked: { App.copy(translator.answer); window.say(qsTr("Copied")) }

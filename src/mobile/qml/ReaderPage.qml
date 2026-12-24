@@ -258,6 +258,8 @@ AppPage {
         const screen = (flick.height - bar.height) * 0.9, back = event.modifiers & Qt.ShiftModifier
         if (!pdf.ready)
             return false
+        if (finding && [Qt.Key_Space, Qt.Key_Home, Qt.Key_End, Qt.Key_Left, Qt.Key_Right].includes(event.key))
+            return false  // (of the words to find)
         if (event.matches(StandardKey.Find))
             find()
         else if (event.matches(StandardKey.Undo) && pdf.canUndo)
@@ -296,7 +298,9 @@ AppPage {
     }
     // Back (the system's): what is open in the page first. True: something was
     function goBack() {
-        if (finding)
+        if (inkwell.shown && tools.shown)
+            inkwell.shown = false
+        else if (finding)
             finding = false
         else if (translation.shown)
             translation.close()
@@ -675,6 +679,7 @@ AppPage {
             onClicked: pdf.redo()
         }
         IconButton {
+            id: findButton
             objectName: "findButton"
             visible: pdf.ready && !view.finding && (window.wide || !pdf.canRedo)
             name: "search"; label: qsTr("Find")
@@ -695,6 +700,7 @@ AppPage {
                 id: menu
                 x: parent.width - width - 4
                 y: parent.height + 4
+                MenuRow { menu: menu; objectName: "findRow"; visible: pdf.ready && !findButton.visible; icon_: "search"; text: qsTr("Find"); onClicked: view.find() }
                 MenuRow { menu: menu; icon_: "moon"; text: qsTr("Dark Pages"); chosen: pdf.dark; onClicked: pdf.dark = !pdf.dark }
                 MenuRow { menu: menu; icon_: "goto"; text: qsTr("Go to Page…"); onClicked: { pageNumber.text = ""; pageAsk.open(); pageNumber.forceActiveFocus() } }
                 MenuRow { menu: menu; objectName: "fitText"; visible: pdf.ready; icon_: "fit"; text: qsTr("Fit to Text"); chosen: App.fitsText; onClicked: view.fitText(!App.fitsText) }
@@ -724,11 +730,13 @@ AppPage {
             anchors.verticalCenter: parent.verticalCenter
             width: parent.width - 132
             hint: qsTr("Find in this PDF")
-            rightPadding: 40
+            rightPadding: 42 + (foundWords.text === "" ? 0 : foundWords.width + 10)
             onTypedChanged: if (typed === "") pdf.clearFind()
             onAccepted: pdf.find(text, false)
         }
         Text {
+            id: foundWords
+            objectName: "foundWords"
             visible: text !== ""
             anchors.right: findText.right
             anchors.rightMargin: 42

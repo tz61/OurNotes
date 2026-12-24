@@ -16,19 +16,33 @@ T.Popup {
     default property alias inside: body.data
     signal accepted()
     signal rejected()
-    function accept() { accepted(); close() }
-    function reject() { rejected(); close() }
+    property bool answered: false  // (a second quick tap on an answer is none)
+    function accept() {
+        if (answered)
+            return
+        answered = true
+        accepted()
+        close()
+    }
+    function reject() {
+        if (answered)
+            return
+        answered = true
+        rejected()
+        close()
+    }
 
     parent: T.Overlay.overlay
     modal: true
     focus: true
-    onAboutToShow: window.popup = dialog
+    onAboutToShow: { answered = false; window.opens(dialog) }
     closePolicy: T.Popup.CloseOnEscape
     width: Math.min(parent.width - 32, 440)
-    padding: 20
-    implicitHeight: contentItem.implicitHeight + 2 * padding
-    x: (parent.width - width) / 2
     // (the keyboard counts to the unsafe area at the bottom)
+    readonly property real room: parent.height - window.safeTop - window.safeBottom - 16
+    padding: room < 260 ? 12 : 20
+    height: Math.min(contentItem.implicitHeight + 2 * padding, room)
+    x: (parent.width - width) / 2
     y: Math.max(window.safeTop + 8, (parent.height - window.safeBottom - height) / 2)
     T.Overlay.modal: Rectangle {
         color: Theme.shade
@@ -51,38 +65,70 @@ T.Popup {
         }
     }
     exit: Transition { NumberAnimation { property: "opacity"; to: 0; duration: 120 } }
-    contentItem: Column {
-        spacing: 12
-        Text {
+    // On a low screen, or with the keyboard, what is over the answers scrolls
+    contentItem: Item {
+        implicitHeight: column.height + answers.height + 18
+        Flickable {
+            id: flick
+            objectName: "dialogBody"
             width: parent.width
-            text: dialog.title
-            textFormat: Text.PlainText
-            color: Theme.ink
-            font.pixelSize: 19
-            font.weight: Font.Bold
-            wrapMode: Text.Wrap
-        }
-        Text {
-            width: parent.width
-            visible: text !== ""
-            text: dialog.words
-            textFormat: Text.PlainText
-            color: Theme.soft
-            font.pixelSize: 15
-            lineHeight: 1.15
-            wrapMode: Text.Wrap
-        }
-        Item {
-            id: body
-            width: parent.width
-            height: childrenRect.height
-            visible: children.length > 0
+            height: parent.height - answers.height - 18
+            contentHeight: column.height
+            interactive: contentHeight > height + 1
+            clip: interactive
+            boundsBehavior: Flickable.StopAtBounds
+            // What is written in stays in sight, its line at least
+            function follow() {
+                const at = window.activeFocusItem
+                if (!dialog.visible || !at || at.cursorRectangle === undefined)
+                    return
+                const top = at.mapToItem(column, 0, 0).y, r = at.cursorRectangle
+                if (top < 0 || top > column.height)
+                    return
+                const whole = at.height + 8 <= height
+                const from = whole ? top - 4 : top + r.y - 4, to = whole ? top + at.height + 4 : top + r.y + r.height + 4
+                contentY = Math.max(0, Math.min(Math.max(Math.min(contentY, from), to - height), contentHeight - height))
+            }
+            onHeightChanged: follow()
+            onContentHeightChanged: follow()
+            Column {
+                id: column
+                width: flick.width
+                spacing: 12
+                Text {
+                    width: parent.width
+                    text: dialog.title
+                    textFormat: Text.PlainText
+                    color: Theme.ink
+                    font.pixelSize: 19
+                    font.weight: Font.Bold
+                    wrapMode: Text.Wrap
+                }
+                Text {
+                    width: parent.width
+                    visible: text !== ""
+                    text: dialog.words
+                    textFormat: Text.PlainText
+                    color: Theme.soft
+                    font.pixelSize: 15
+                    lineHeight: 1.15
+                    wrapMode: Text.Wrap
+                }
+                Item {
+                    id: body
+                    width: parent.width
+                    height: childrenRect.height
+                    visible: children.length > 0
+                }
+            }
         }
         Row {
-            topPadding: 6
+            id: answers
             width: parent.width
+            anchors.bottom: parent.bottom
             spacing: 10
             PillButton {
+                objectName: "no"
                 width: dialog.only ? parent.width : (parent.width - 10) / 2
                 kind: "quiet"
                 text: dialog.no

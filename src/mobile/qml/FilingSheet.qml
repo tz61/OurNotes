@@ -67,7 +67,7 @@ Sheet {
         x: Theme.pad
         width: done.x - x - 4
         model: [qsTr("Tags"), qsTr("Collections")]
-        onChosen: { wanted.clear(); rows.again() }
+        onChosen: index => { current = index; wanted.clear(); rows.again() }
     }
     T.AbstractButton {
         id: done
@@ -108,7 +108,26 @@ Sheet {
         clip: true
         boundsBehavior: Flickable.DragAndOvershootBounds
         bottomMargin: 20 + window.safeBottom
-        model: filing.all
+        // (a tag set or taken off comes with all of them anew: the same ones stay where they are)
+        property string shown
+        function take() {
+            const now = JSON.stringify(filing.all)
+            if (now === shown)
+                return
+            const y = contentY
+            shown = now
+            model = filing.all
+            if (!atTop) {
+                forceLayout()
+                contentY = Math.max(originY - topMargin, Math.min(y, originY + contentHeight - height + bottomMargin))
+            }
+        }
+        Component.onCompleted: take()
+        Connections {
+            target: filing
+            function onAllChanged() { rows.take() }
+            function onTypedChanged() { rows.again() }
+        }
         header: T.AbstractButton {
             objectName: "filingMake"
             visible: filing.makes

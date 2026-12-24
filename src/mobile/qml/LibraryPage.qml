@@ -16,9 +16,21 @@ AppPage {
 
     property Item searches: null  // the field at the head of the list
     // Back: out of the search, then of the tags and the collection, then of the app
+    function clearSearch() {
+        if (!searches || searches.typed === "")
+            return
+        Qt.inputMethod.reset()
+        searches.clear()
+        searches.focus = false
+    }
+    function seek() {
+        list.cancelFlick()
+        list.contentY = list.originY - list.topMargin
+        list.headerItem.search.forceActiveFocus()
+    }
     function keyed(event) {  // a keyboard's
         if (event.matches(StandardKey.Find))
-            list.headerItem.search.forceActiveFocus()
+            seek()
         else if (event.matches(StandardKey.New) && App.editable)
             window.newNote("")
         else
@@ -27,9 +39,7 @@ AppPage {
     }
     function goBack() {
         if (searches && searches.typed !== "") {
-            Qt.inputMethod.reset()
-            searches.clear()
-            searches.focus = false
+            clearSearch()
         } else if (App.tagged.length > 0) {
             App.tagged = []
         } else if (App.collection !== "") {
@@ -44,10 +54,14 @@ AppPage {
         id: drawer
         objectName: "drawer"
         parent: T.Overlay.overlay
-        onAboutToShow: window.popup = drawer
+        onAboutToShow: window.opens(drawer)
         padding: 0
-        width: Math.min(330, window.width * 0.84)
+        width: Math.min(330, window.width * 0.84) + window.safeLeft
         height: window.height
+        Connections {  // (the tablet turned: they are beside the items now)
+            target: window
+            function onWideChanged() { if (window.wide) drawer.close() }
+        }
         interactive: !window.wide && page.visible && page.x === 0
         dragMargin: interactive ? window.width : 0  // from anywhere on this page
         T.Overlay.modal: Rectangle {
@@ -69,7 +83,7 @@ AppPage {
             id: aside
             active: window.wide
             visible: active
-            width: active ? 300 : 0
+            width: active ? 300 + window.safeLeft : 0
             height: parent.height
             sourceComponent: Rectangle {
                 color: Theme.sheet
@@ -85,6 +99,7 @@ AppPage {
                 id: list
                 objectName: "items"
                 anchors.fill: parent
+                anchors.leftMargin: window.wide ? 0 : window.safeLeft
                 anchors.rightMargin: window.safeRight
                 model: App.items
                 topMargin: bar.height
@@ -336,6 +351,80 @@ AppPage {
                     }
                 }
 
+                footer: Item {  // nothing in the list
+                    objectName: "nothing"
+                    visible: list.count === 0
+                    width: list.width
+                    height: visible ? Math.max(nothing.height + 48, list.height - list.topMargin - list.bottomMargin - (list.headerItem ? list.headerItem.height : 0)) : 0
+                    Column {
+                        id: nothing
+                        anchors.horizontalCenter: parent.horizontalCenter
+                        y: Math.max(24, (parent.height - height) / 2 - 40)
+                        width: Math.min(parent.width - 64, 340)
+                        spacing: 12
+                        Rectangle {
+                            anchors.horizontalCenter: parent.horizontalCenter
+                            width: 84
+                            height: 84
+                            radius: 42
+                            color: Theme.tint
+                            Icon {
+                                anchors.centerIn: parent
+                                name: App.query !== "" ? "search" : App.signedIn ? App.syncing ? "sync" : "folder" : "cloud"
+                                size: 38
+                                color: Theme.accent
+                                RotationAnimation on rotation {
+                                    running: App.syncing && list.count === 0 && App.query === ""
+                                    from: 0; to: 360; duration: 1300
+                                    loops: Animation.Infinite
+                                    onStopped: parent.rotation = 0
+                                }
+                            }
+                        }
+                        Text {
+                            width: parent.width
+                            topPadding: 6
+                            horizontalAlignment: Text.AlignHCenter
+                            wrapMode: Text.Wrap
+                            text: App.query !== "" ? qsTr("Nothing Found") : App.syncing ? qsTr("Getting Your Library…")
+                                : App.signedIn ? qsTr("Nothing Here Yet") : qsTr("Your Library, Here Too")
+                            color: Theme.ink
+                            font.pixelSize: Theme.title
+                            font.weight: Font.Bold
+                        }
+                        Text {
+                            width: parent.width
+                            horizontalAlignment: Text.AlignHCenter
+                            wrapMode: Text.Wrap
+                            lineHeight: 1.2
+                            text: App.query !== "" ? qsTr("No title, author, note or comment has these words.") : App.syncing ? App.syncStatus
+                                : App.signedIn ? qsTr("What you add on a computer appears here after a sync.")
+                                : qsTr("Sign in to the server your computers sync with, and your papers, notes and highlights come here. Or start with a PDF of this device.")
+                            textFormat: Text.PlainText
+                            color: Theme.soft
+                            font.pixelSize: 15
+                        }
+                        Item { width: 1; height: 4 }
+                        PillButton {
+                            objectName: "signInButton"
+                            anchors.horizontalCenter: parent.horizontalCenter
+                            visible: !App.signedIn && App.query === ""
+                            width: 200
+                            text: qsTr("Sign In")
+                            onClicked: window.openSettings()
+                        }
+                        PillButton {
+                            objectName: "firstPdf"
+                            anchors.horizontalCenter: parent.horizontalCenter
+                            visible: !App.syncing && App.query === "" && App.editable
+                            width: 200
+                            kind: "quiet"
+                            text: qsTr("Add a PDF")
+                            onClicked: window.addPdf()
+                        }
+                    }
+                }
+
                 delegate: ListRow {
                     width: list.width
                     onClicked: window.openItem(key)
@@ -345,75 +434,6 @@ AppPage {
                 }
 
                 T.ScrollIndicator.vertical: Slim {}
-            }
-
-            // nothing in the list
-            Column {
-                anchors.horizontalCenter: parent.horizontalCenter
-                y: Math.max(bar.height + 190, (parent.height - height) / 2)
-                width: Math.min(parent.width - 64, 340)
-                visible: list.count === 0
-                spacing: 12
-                Rectangle {
-                    anchors.horizontalCenter: parent.horizontalCenter
-                    width: 84
-                    height: 84
-                    radius: 42
-                    color: Theme.tint
-                    Icon {
-                        anchors.centerIn: parent
-                        name: App.query !== "" ? "search" : App.signedIn ? App.syncing ? "sync" : "folder" : "cloud"
-                        size: 38
-                        color: Theme.accent
-                        RotationAnimation on rotation {
-                            running: App.syncing && list.count === 0 && App.query === ""
-                            from: 0; to: 360; duration: 1300
-                            loops: Animation.Infinite
-                            onStopped: parent.rotation = 0
-                        }
-                    }
-                }
-                Text {
-                    width: parent.width
-                    topPadding: 6
-                    horizontalAlignment: Text.AlignHCenter
-                    wrapMode: Text.Wrap
-                    text: App.query !== "" ? qsTr("Nothing Found") : App.syncing ? qsTr("Getting Your Library…")
-                        : App.signedIn ? qsTr("Nothing Here Yet") : qsTr("Your Library, Here Too")
-                    color: Theme.ink
-                    font.pixelSize: Theme.title
-                    font.weight: Font.Bold
-                }
-                Text {
-                    width: parent.width
-                    horizontalAlignment: Text.AlignHCenter
-                    wrapMode: Text.Wrap
-                    lineHeight: 1.2
-                    text: App.query !== "" ? qsTr("No title, author, note or comment has these words.") : App.syncing ? App.syncStatus
-                        : App.signedIn ? qsTr("What you add on a computer appears here after a sync.")
-                        : qsTr("Sign in to the server your computers sync with, and your papers, notes and highlights come here. Or start with a PDF of this device.")
-                    textFormat: Text.PlainText
-                    color: Theme.soft
-                    font.pixelSize: 15
-                }
-                Item { width: 1; height: 4 }
-                PillButton {
-                    objectName: "signInButton"
-                    anchors.horizontalCenter: parent.horizontalCenter
-                    visible: !App.signedIn && App.query === ""
-                    width: 200
-                    text: qsTr("Sign In")
-                    onClicked: window.openSettings()
-                }
-                PillButton {
-                    objectName: "firstPdf"
-                    anchors.horizontalCenter: parent.horizontalCenter
-                    visible: !App.syncing && App.query === "" && App.editable
-                    width: 200
-                    kind: "quiet"
-                    text: qsTr("Add a PDF")
-                    onClicked: window.addPdf()
-                }
             }
 
             // pulled down: let go to sync
@@ -456,10 +476,7 @@ AppPage {
                     visible: bar.titleShown > 0.5
                     name: "search"
                     label: qsTr("Search")
-                    onClicked: {
-                        list.contentY = list.originY - list.topMargin
-                        list.headerItem.search.forceActiveFocus()
-                    }
+                    onClicked: page.seek()
                 }
                 IconButton {
                     objectName: "addButton"
@@ -495,8 +512,9 @@ AppPage {
             // the state of the sync, at the large title's height
             Text {
                 visible: bar.titleShown < 1
+                objectName: "syncState"
                 anchors.right: parent.right
-                anchors.rightMargin: (App.signedIn ? 52 : 16) + window.safeRight
+                anchors.rightMargin: window.safeRight + 10 + bar.buttonsWidth
                 y: window.safeTop
                 z: 11
                 height: Theme.bar

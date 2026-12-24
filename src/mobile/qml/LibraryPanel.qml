@@ -61,6 +61,7 @@ Item {
             width: parent.width
             height: 64
             enabled: several
+            Accessible.name: App.libraryName
             onClicked: libraries.open()
             contentItem: Item {
                 Text {
@@ -88,6 +89,7 @@ Item {
                 x: 16
                 y: 56
                 transformOrigin: T.Popup.TopLeft
+                most: panel.width - 32
                 Repeater {
                     model: App.libraries
                     MenuRow {

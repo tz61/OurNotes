@@ -195,6 +195,7 @@ AppPage {
                     property bool all: false
                     width: parent ? parent.width : 0
                     implicitHeight: body.height + 28 + (more.visible ? 24 : 0)
+                    Accessible.name: body.text
                     onClicked: all = !all
                     contentItem: Item {
                         Text {

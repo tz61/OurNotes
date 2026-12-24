@@ -88,6 +88,7 @@ T.AbstractButton {
                 Layout.fillWidth: true
                 visible: row.found !== ""
                 enabled: leads
+                Accessible.name: row.found
                 topInset: -6
                 bottomInset: -12
                 containmentMask: QtObject {

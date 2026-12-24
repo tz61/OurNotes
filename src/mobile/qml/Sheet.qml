@@ -20,7 +20,7 @@ T.Drawer {
     dragMargin: 0  // (opened by a button only)
     closePolicy: T.Popup.NoAutoClose  // (Qt would swallow Back and Escape, and close an interactive one only)
     padding: 0
-    onAboutToShow: window.popup = sheet
+    onAboutToShow: window.opens(sheet)
     T.Overlay.modal: Rectangle {
         color: Theme.shade
         Behavior on opacity { NumberAnimation { duration: 180 } }

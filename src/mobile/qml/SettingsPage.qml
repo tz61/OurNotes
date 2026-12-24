@@ -95,7 +95,7 @@ AppPage {
                         line: true
                         text: qsTr("Verify the certificate")
                         onClicked: verify.toggle()
-                        Toggle { id: verify; objectName: "verify"; checked: true }
+                        Toggle { id: verify; objectName: "verify"; checked: true; Accessible.name: qsTr("Verify the certificate") }
                     }
                 }
                 PillButton {
@@ -140,7 +140,7 @@ AppPage {
                     icon_: "download"
                     text: qsTr("Download all files")
                     onClicked: App.downloadAll = !App.downloadAll
-                    Toggle { checked: App.downloadAll; onToggled: App.downloadAll = checked }
+                    Toggle { Accessible.name: qsTr("Download all files"); checked: App.downloadAll; onToggled: App.downloadAll = checked }
                 }
                 CardRow {
                     line: true
@@ -177,7 +177,7 @@ AppPage {
                     icon_: "pen"
                     text: qsTr("Draw with a pen only")
                     onClicked: App.penOnly = !App.penOnly
-                    Toggle { checked: App.penOnly; onToggled: App.penOnly = checked }
+                    Toggle { Accessible.name: qsTr("Draw with a pen only"); checked: App.penOnly; onToggled: App.penOnly = checked }
                 }
                 CardRow {
                     objectName: "countReading"
@@ -185,7 +185,7 @@ AppPage {
                     icon_: "clock"
                     text: qsTr("Count the time I read")
                     onClicked: App.countsReading = !App.countsReading
-                    Toggle { checked: App.countsReading; onToggled: App.countsReading = checked }
+                    Toggle { Accessible.name: qsTr("Count the time I read"); checked: App.countsReading; onToggled: App.countsReading = checked }
                 }
             }
 

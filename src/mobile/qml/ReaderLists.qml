@@ -38,6 +38,7 @@ Sheet {
         x: Theme.pad
         width: parent.width - 2 * Theme.pad
         model: [qsTr("Contents"), qsTr("Pages"), qsTr("Annotations")]
+        onChosen: index => current = index
     }
     ListView {
         id: outline

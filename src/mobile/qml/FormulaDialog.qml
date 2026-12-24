@@ -161,6 +161,7 @@ AskDialog {
             }
         }
         Segments {
+            objectName: "formulaKind"
             width: parent.width
             model: [qsTr("In the Line"), qsTr("On a Line of Its Own")]
             current: dialog.display ? 1 : 0
@@ -172,7 +173,14 @@ AskDialog {
             kind: "danger"
             icon_: "trash"
             text: qsTr("Remove the Formula")
-            onClicked: { if (dialog.done) dialog.done("", false); dialog.close() }
+            onClicked: {
+                if (dialog.answered)
+                    return
+                dialog.answered = true
+                if (dialog.done)
+                    dialog.done("", false)
+                dialog.close()
+            }
         }
     }
 }

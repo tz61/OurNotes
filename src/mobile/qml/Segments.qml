@@ -6,7 +6,7 @@ Rectangle {
     id: segments
     property var model: []
     property int current: 0
-    signal chosen(int index)
+    signal chosen(int index)  // (it is for its owner to set `current`)
     implicitHeight: 38
     radius: 11
     color: Theme.fill
@@ -33,7 +33,8 @@ Rectangle {
                 height: parent.height
                 Accessible.role: Accessible.PageTab
                 Accessible.name: modelData
-                Accessible.onPressAction: tap.tapped()
+                Accessible.selected: segments.current === index
+                Accessible.onPressAction: segments.chosen(index)
                 Text {
                     anchors.fill: parent
                     horizontalAlignment: Text.AlignHCenter
@@ -45,7 +46,7 @@ Rectangle {
                     font.pixelSize: Theme.small
                     font.weight: segments.current === parent.index ? Font.DemiBold : Font.Normal
                 }
-                TapHandler { id: tap; onTapped: { segments.current = parent.index; segments.chosen(parent.index) } }
+                TapHandler { onTapped: segments.chosen(parent.index) }
             }
         }
     }

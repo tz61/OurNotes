@@ -32,6 +32,8 @@ AppPage {
         anchors.fill: parent
         anchors.bottomMargin: Math.max(0, window.keyboard)
         topMargin: bar.height
+        property real above: topMargin  // (it changes as the device is turned: the top stays in sight)
+        onTopMarginChanged: { if (contentY <= 2 - above) contentY = -topMargin; above = topMargin }
         contentHeight: column.height + 40 + window.safeBottom
         readonly property real gone: contentY + topMargin
         // The line written in stays in sight

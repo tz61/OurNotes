@@ -14,6 +14,7 @@ Item {
     property color ground: Theme.ground
     property alias before: start.data  // in place of the way back
     default property alias buttons: end.data
+    readonly property real buttonsWidth: end.width
     signal back()
     width: parent ? parent.width : 0
     height: window.safeTop + Theme.bar

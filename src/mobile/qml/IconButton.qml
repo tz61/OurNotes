@@ -12,6 +12,7 @@ T.AbstractButton {
     property color color: Theme.ink
     property real shift: 0   // of the icon, to the right: its lines end where the page's do
     property real round: 20  // of what is behind it
+    focusPolicy: Qt.TabFocus  // (touched, it leaves the focus: a keyboard's Space would press it again)
     Accessible.name: label
     implicitWidth: Theme.touch
     implicitHeight: Theme.touch

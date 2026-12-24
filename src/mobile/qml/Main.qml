@@ -52,11 +52,13 @@ ApplicationWindow {
     function openDetails(key) { stack.push("ItemPage.qml", { key: key }) }
     function editDetails(key) { stack.push("EditPage.qml", { key: key }) }
     function showTag(tag) {  // what has it, in the whole library
+        stack.get(0).clearSearch()
         App.collection = ""
         App.tagged = [tag]
         stack.pop(null)
     }
     function showCollection(key) {
+        stack.get(0).clearSearch()
         App.tagged = []
         App.collection = key
         stack.pop(null)
@@ -129,7 +131,14 @@ ApplicationWindow {
 
     // Back (Android's, Escape): what is open over the page is closed, then the page. Qt's
     // popups do not take the back key; each tells here that it opens. True: something closed.
-    property var popup: null
+    property var popups: []
+    readonly property var popup: {  // the one in front
+        for (let i = popups.length - 1; i >= 0; --i)
+            if (popups[i] && popups[i].visible)
+                return popups[i]
+        return null
+    }
+    function opens(what) { popups = popups.filter(p => p && p !== what && p.visible).concat([what]) }
     function back() {
         if (popup && popup.visible) {
             popup.reject ? popup.reject() : popup.close()

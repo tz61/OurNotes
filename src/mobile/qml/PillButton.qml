@@ -10,7 +10,8 @@ T.AbstractButton {
     property string label: text
     property bool waits: false  // turns while what it began goes on
     readonly property color ink: !enabled && !waits ? Theme.faint : kind === "main" ? Theme.overAccent : kind === "danger" ? Theme.danger : Theme.accent
-    implicitWidth: Math.max(88, row.implicitWidth + 36)
+    readonly property real beside: icon_ === "" && !waits ? 0 : 28  // the icon's
+    implicitWidth: Math.max(88, words.implicitWidth + beside + 36)
     implicitHeight: 48
     Accessible.name: label
     contentItem: Item {
@@ -32,6 +33,9 @@ T.AbstractButton {
                 }
             }
             Text {
+                id: words
+                width: Math.min(implicitWidth, button.width - button.beside - 20)
+                elide: Text.ElideRight
                 anchors.verticalCenter: parent.verticalCenter
                 visible: text !== ""
                 text: button.text

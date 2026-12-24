@@ -11,16 +11,33 @@ T.Popup {
     padding: 0
     topPadding: 6
     bottomPadding: 6
-    width: Math.min(300, Math.max(210, column.implicitWidth))
-    implicitHeight: column.implicitHeight + 12
+    property real most: 320
+    width: Math.min(most, window.width - 20, Math.max(210, widest))
+    readonly property real widest: {
+        let most = 0
+        for (const row of column.children)
+            most = Math.max(most, row.implicitWidth)
+        return Math.ceil(most)
+    }
+    // (in a low window it scrolls)
+    height: Math.min(column.height + 12, window.height - window.safeTop - window.safeBottom - 20)
     modal: true
     dim: false
-    onAboutToShow: window.popup = menu
+    onAboutToShow: window.opens(menu)
     closePolicy: T.Popup.CloseOnEscape | T.Popup.CloseOnPressOutside
     transformOrigin: T.Popup.TopRight
-    contentItem: Column {
-        id: column
-        property var menu: menu
+    contentItem: Flickable {
+        id: flick
+        objectName: "menuRows"
+        contentHeight: column.height
+        interactive: contentHeight > height + 1
+        clip: interactive
+        boundsBehavior: Flickable.StopAtBounds
+        Column {
+            id: column
+            property var menu: menu
+            width: flick.width
+        }
     }
     background: Item {
         RectangularShadow {
