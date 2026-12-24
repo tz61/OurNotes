@@ -211,14 +211,21 @@ void SyncEngine::syncLibrary(int64_t libraryId, SyncReport& report)
     } compacted{this, report};
     pull(*lib, report);
     bool refused = options_.syncFiles && !cancelled() && syncFiles(*lib, report);
-    for (int round = 0; round < kMaxRounds && !cancelled(); ++round) {
-        if (!push(*lib, report))
-            break;
+    auto exchange = [&] {
+        for (int round = 0; round < kMaxRounds && !cancelled(); ++round) {
+            if (!push(*lib, report))
+                break;
+            pull(*lib, report);
+        }
+    };
+    exchange();
+    // (deleted once more, by another computer, while this went on: said only if it goes on so)
+    constexpr int kFileRounds = 3;
+    for (int round = 1; refused && round <= kFileRounds && !cancelled(); ++round) {
         pull(*lib, report);
-    }
-    if (refused && !cancelled()) {
-        pull(*lib, report);
-        syncFiles(*lib, report, true);
+        if (round > 1)
+            exchange();
+        refused = syncFiles(*lib, report, round == kFileRounds);
     }
     if (cancelled())
         report.cancelled = true;
