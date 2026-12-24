@@ -63,6 +63,7 @@
 #include "gui/shortcuts_window.h"
 #include "gui/storage_window.h"
 #include "gui/sync_history.h"
+#include "gui/sync_texts.h"
 #include "gui/tab_widget.h"
 #include "gui/x11_size_hints.h"
 
@@ -981,24 +982,12 @@ void MainWindow::showConflicts()
     if (conflicts.empty())
         html = "<p>" + tr("No conflicts were recorded.") + "</p>";
     for (auto& c : conflicts) {
-        auto describe = [](const Json& d) {
-            if (d.is_null())
-                return QObject::tr("(deleted)");
-            auto t = jqs(d, "title");
-            if (t.isEmpty())
-                t = qs(noteTitle(jstr(d, "note")));
-            if (t.isEmpty())
-                t = jqs(d, "name");
-            if (t.isEmpty())
-                t = jqs(d, "annotationText");
-            return t.isEmpty() ? qs(d.dump()).left(200) : t;
-        };
         html += QString("<p><b>%1 %2</b> — %3<br>%4: %5<br>%6: %7</p>")
                     .arg(qs(c.type), qs(c.key), qs(isoToLocalDisplay(c.created)),
                          c.kept == "local" ? tr("Kept (this computer)") : tr("Replaced (this computer)"),
-                         describe(c.local).toHtmlEscaped(),
+                         conflictTitle(c.local).toHtmlEscaped(),
                          c.kept == "remote" ? tr("Kept (other device)") : tr("Replaced (other device)"),
-                         describe(c.remote).toHtmlEscaped());
+                         conflictTitle(c.remote).toHtmlEscaped());
     }
     browser->setHtml(html);
     v->addWidget(browser);

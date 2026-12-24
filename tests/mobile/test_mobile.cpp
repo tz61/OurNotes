@@ -32,6 +32,7 @@
 #include <map>
 #include <mutex>
 #include <random>
+#include <set>
 #include <thread>
 
 #include "core/sync/engine.h"
@@ -3193,6 +3194,429 @@ TEST_CASE("pictures" * doctest::skip())
         shot("settings");
         rig.engine.reset();
         rig.context.reset();
+    }
+}
+
+// --- the desktop's tools, and several servers ---------------------------------------------------------
+
+namespace {
+
+// An ournotesd of the test's own
+struct Served {
+    TempDir dir;
+    sync::Store store{dir / "server"};
+    httplib::Server http;
+    sync::ApiServer api{store};
+    std::string url;
+    std::thread thread;
+    explicit Served(const std::string& user)
+    {
+        store.createUser(user, "secret-word");
+        api.mount(http);
+        int port = http.bind_to_any_port("127.0.0.1");
+        REQUIRE(port > 0);
+        url = "http://127.0.0.1:" + std::to_string(port);
+        thread = std::thread([this] { http.listen_after_bind(); });
+        http.wait_until_ready();
+    }
+    ~Served()
+    {
+        api.stop();
+        http.stop();
+        thread.join();
+    }
+    // What is there, by another computer's hands
+    std::set<std::string> titles(const std::string& user)
+    {
+        TempDir computer;
+        Library lib(computer / "c");
+        sync::HttpTransport transport(url, sync::HttpTransport::login(url, user, "secret-word", "computer", true), true);
+        REQUIRE(sync::SyncEngine(lib, transport, "t").syncAll().errors.empty());
+        std::set<std::string> out;
+        for (auto& l : lib.libraries())
+            for (auto& i : lib.allItems(l.id, false))
+                out.insert(jstr(i, "title"));
+        return out;
+    }
+    void add(const std::string& user, const std::string& title)
+    {
+        TempDir computer;
+        Library lib(computer / "c");
+        sync::HttpTransport transport(url, sync::HttpTransport::login(url, user, "secret-word", "computer", true), true);
+        sync::SyncEngine engine(lib, transport, "t");
+        lib.defaultLibrary();
+        REQUIRE(engine.syncAll().errors.empty());
+        lib.createItem(lib.libraries().front().id, Json{{"itemType", "book"}, {"title", title}});
+        REQUIRE(engine.syncAll().errors.empty());
+    }
+};
+
+void signIn(Rig& rig, const std::string& url, const std::string& user)
+{
+    rig.find("server")->setProperty("text", qs(url));
+    rig.find("user")->setProperty("text", qs(user));
+    rig.find("password")->setProperty("text", "secret-word");
+    QTest::qWait(30);
+    rig.touch("signIn");
+    REQUIRE(QTest::qWaitFor([&] { return !rig.app->signingIn(); }, 10000));
+}
+
+bool still(Rig& rig) { return QTest::qWaitFor([&] { return !rig.app->syncing() && rig.app->goingOver().isEmpty(); }, 20000); }
+
+void openTool(Rig& rig, const char* row, const char* page)
+{
+    if (!rig.find("toolsPage")) {
+        rig.call("openTools");
+        REQUIRE(QTest::qWaitFor([&] { return rig.find("toolsPage") && rig.find("toolsPage")->x() == 0; }));
+        QTest::qWait(400);
+    }
+    rig.touch(row);
+    REQUIRE(QTest::qWaitFor([&] { return rig.find(page) && rig.find(page)->x() == 0; }));
+    QTest::qWait(400);
+}
+
+} // namespace
+
+TEST_CASE("two servers: the second is added and asked about, a touch goes over to it, and signing out keeps the other")
+{
+    Served one("ada"), two("grace");
+    two.add("grace", "From the Other Server");
+    Rig rig;
+    rig.addPaper("From the Phone");
+    rig.call("openSettings");
+    REQUIRE(QTest::qWaitFor([&] { return rig.find("server") != nullptr; }));
+    QTest::qWait(500);
+    signIn(rig, one.url, "ada");
+    REQUIRE(rig.app->signedIn());
+    REQUIRE(still(rig));
+    CHECK_FALSE(rig.app->syncFailed());
+    CHECK(rig.app->accounts().size() == 1);
+    CHECK_FALSE(rig.find("signInForm")->isVisible());
+
+    // another: only added, and asked about
+    rig.touch("addServer");
+    CHECK(rig.find("signInForm")->isVisible());
+    CHECK(rig.find("cancelAdding")->isVisible());
+    CHECK(rig.find("server")->property("text").toString().isEmpty());
+    rig.shot("server-add");
+    rig.find("password")->setProperty("text", "half a wo");
+    rig.call("back");  // out of the form, not of the page
+    QTest::qWait(300);
+    CHECK_FALSE(rig.find("signInForm")->isVisible());
+    CHECK(rig.find("password")->property("text").toString().isEmpty());
+    REQUIRE(rig.find("settingsPage"));
+    rig.touch("addServer");
+    signIn(rig, two.url, "grace");
+    rig.waitOpened();
+    CHECK(rig.popup()->objectName() == "askSwitch");
+    CHECK(rig.popup()->property("title").toString() == "Sync with " + qs(two.url).remove("http://") + "?");
+    rig.shot("server-ask");
+    CHECK(rig.app->accounts().size() == 2);
+    CHECK(rig.app->server() == qs(one.url));
+    QMetaObject::invokeMethod(rig.popup(), "reject");
+    QTest::qWait(300);
+    CHECK(rig.app->server() == qs(one.url));
+    CHECK_FALSE(rig.app->syncing());
+    CHECK(two.titles("grace") == std::set<std::string>{"From the Other Server"});  // nothing went there
+
+    // a touch on it, and yes
+    rig.shot("servers");
+    auto rows = rig.all("account");
+    REQUIRE(rows.size() == 2);
+    rig.tap(rows[1]);
+    rig.waitOpened();
+    rig.accept();
+    REQUIRE(QTest::qWaitFor([&] { return rig.app->server() == qs(two.url); }));
+    REQUIRE(still(rig));
+    INFO(ss(rig.app->syncStatus()));
+    CHECK_FALSE(rig.app->syncFailed());
+    CHECK(rig.config.activeTarget()->username == "grace");
+    std::set<std::string> here;
+    for (auto& l : rig.lib.libraries())
+        for (auto& i : rig.lib.allItems(l.id, false))
+            here.insert(jstr(i, "title"));
+    CHECK(here.count("From the Other Server"));
+    CHECK(here.count("From the Phone"));
+    CHECK(two.titles("grace").count("From the Phone"));
+    CHECK_FALSE(one.titles("ada").count("From the Other Server"));
+
+    // back while a sync runs: that one is ended first
+    rig.lib.createItem(rig.lib.libraries().front().id, Json{{"itemType", "book"}, {"title", "Later"}});
+    rig.app->sync();
+    REQUIRE(rig.app->syncing());
+    rig.app->useAccount(rig.app->accounts()[0].toMap()["id"].toString());
+    CHECK(rig.app->goingOver() == qs(one.url).remove("http://"));
+    REQUIRE(still(rig));
+    CHECK(rig.app->server() == qs(one.url));
+    REQUIRE(QTest::qWaitFor([&] { return one.titles("ada").count("Later") == 1; }, 10000));
+
+    // out of the one that is not used: nothing changes
+    REQUIRE(still(rig));
+    REQUIRE(rig.all("leaveOther").size() == 1);
+    rig.tap(rig.all("leaveOther")[0]);
+    rig.waitOpened();
+    CHECK(rig.popup()->objectName() == "askLeave");
+    CHECK(rig.popup()->property("words").toString().contains("nothing on this device changes"));
+    rig.accept();
+    REQUIRE(QTest::qWaitFor([&] { return rig.app->accounts().size() == 1; }));
+    CHECK(rig.app->server() == qs(one.url));
+    // and of the one in use, with another there: that is used then
+    rig.app->signIn(qs(two.url), "grace", "secret-word", true);
+    REQUIRE(QTest::qWaitFor([&] { return rig.app->accounts().size() == 2; }, 10000));
+    rig.waitOpened();
+    QMetaObject::invokeMethod(rig.popup(), "reject");
+    QTest::qWait(300);
+    rig.touch("signOut");
+    rig.waitOpened();
+    CHECK(rig.popup()->property("words").toString().contains(qs(two.url).remove("http://")));
+    rig.accept();
+    REQUIRE(QTest::qWaitFor([&] { return rig.app->server() == qs(two.url); }));
+    REQUIRE(still(rig));
+    CHECK(rig.app->signedIn());
+    rig.app->signOut();
+    CHECK_FALSE(rig.app->signedIn());
+    CHECK(rig.find("signInForm")->isVisible());
+    QTest::qWait(300);
+}
+
+TEST_CASE("tools: what the syncs did, and both sides of a conflict")
+{
+    Served server("ada");
+    Rig rig;
+    auto lib = rig.library;
+    auto note = jstr(rig.lib.createNote(lib, "<p>First thought</p>"), "key");
+    rig.addPaper("Paper");
+    rig.call("openTools");
+    REQUIRE(QTest::qWaitFor([&] { return rig.find("toolsPage") && rig.find("toolsPage")->x() == 0; }));
+    CHECK(rig.find("toolSync")->property("text").toString() == "Sync");  // (not signed in: to the settings)
+    openTool(rig, "toolHistory", "historyPage");
+    CHECK(rig.all("run").isEmpty());
+    rig.call("back");
+    QTest::qWait(500);
+
+    rig.app->signIn(qs(server.url), "ada", "secret-word", true);
+    REQUIRE(QTest::qWaitFor([&] { return rig.app->signedIn(); }, 10000));
+    REQUIRE(still(rig));
+    // the note changed on both sides at once: here first
+    auto id = rig.lib.libraries().front().id;
+    rig.lib.updateItem(id, note, [](Json& d) { d["note"] = "<p>Second thought, on the phone</p>"; });
+    QTest::qWait(1100);  // (the later one is kept)
+    {
+        TempDir computer;
+        Library other(computer / "c");
+        sync::HttpTransport transport(server.url, sync::HttpTransport::login(server.url, "ada", "secret-word", "computer", true), true);
+        sync::SyncEngine engine(other, transport, "t");
+        REQUIRE(engine.syncAll().errors.empty());
+        other.updateItem(other.libraries().front().id, note, [](Json& d) { d["note"] = "<p>Second thought, on the computer</p>"; });
+        REQUIRE(engine.syncAll().errors.empty());
+    }
+    rig.app->sync();
+    REQUIRE(QTest::qWaitFor([&] { return rig.app->tools()->conflictCount() == 1; }, 20000));
+    REQUIRE(still(rig));
+    REQUIRE(QTest::qWaitFor([&] { return rig.find("toolConflicts")->property("value").toString() == "1"; }));
+    rig.shot("tools");
+
+    openTool(rig, "toolHistory", "historyPage");
+    REQUIRE(rig.all("run").size() >= 2);
+    rig.shot("history");
+    auto runs = rig.app->tools()->runs();
+    int first = -1;
+    for (int i = 0; i < runs.size(); ++i)
+        if (runs[i].toMap()["changes"].toInt() > 0)
+            first = i;
+    REQUIRE(first >= 0);
+    rig.tap(rig.all("run")[first]);
+    REQUIRE(QTest::qWaitFor([&] { return rig.find("runPage") && rig.find("runPage")->x() == 0; }));
+    QTest::qWait(300);
+    CHECK_FALSE(rig.all("change").isEmpty());
+    rig.shot("history-one");
+    for (auto* change : rig.all("change"))
+        if (change->property("modelData").toMap()["kind"] == "journalArticle") {
+            rig.tap(change);
+            break;
+        }
+    CHECK(QTest::qWaitFor([&] { return rig.find("itemPage") != nullptr; }));
+    QTest::qWait(500);
+    rig.call("back");
+    QTest::qWait(500);
+    rig.call("back");
+    QTest::qWait(500);
+    rig.call("back");
+    QTest::qWait(500);
+
+    openTool(rig, "toolConflicts", "conflictsPage");
+    REQUIRE(rig.all("conflict").size() == 1);
+    rig.shot("conflicts");
+    rig.tap(rig.all("conflict")[0]);
+    rig.waitOpened();
+    auto sides = rig.window->findChildren<QObject*>("side");
+    REQUIRE(sides.size() == 2);
+    CHECK(sides[0]->property("text").toString().contains("on the computer"));
+    CHECK(sides[1]->property("text").toString().contains("on the phone"));
+    rig.shot("conflict-both");
+    rig.call("back");
+    QTest::qWait(400);
+    rig.touch("forgetConflicts");
+    rig.accept();
+    REQUIRE(QTest::qWaitFor([&] { return rig.app->tools()->conflictCount() == 0; }));
+    CHECK(rig.all("conflict").isEmpty());
+    CHECK(jstr(*rig.lib.item(id, note), "note").find("on the computer") != std::string::npos);
+    rig.shot("conflicts-none");
+}
+
+TEST_CASE("tools: the room taken here and on the server; one out of reach is said")
+{
+    Rig rig;
+    std::string pdf;
+    rig.addPaper("Paper", 0, &pdf);
+    std::string gone;
+    rig.addPaper("Its file elsewhere", 0, &gone);
+    fs::remove(rig.lib.attachmentFile(rig.library, *rig.lib.item(rig.library, gone)));
+    openTool(rig, "toolStorage", "storagePage");
+    auto* tools = rig.app->tools();
+    REQUIRE(QTest::qWaitFor([&] { return !tools->looking(); }, 10000));
+    CHECK(tools->storage()["files"].toString() == "1 file");
+    CHECK(tools->storage()["missing"].toString() == "1 file");
+    CHECK(tools->storage()["disk"].toMap()["used"].toDouble() > 0);
+    CHECK(rig.find("missingFiles")->isVisible());
+    CHECK_FALSE(rig.find("serverFiles")->isVisible());
+    CHECK(rig.find("serverState")->property("text").toString() == "Not signed in");
+    {
+        Served server("ada");
+        rig.app->signIn(qs(server.url), "ada", "secret-word", true);
+        REQUIRE(QTest::qWaitFor([&] { return rig.app->signedIn(); }, 10000));
+        REQUIRE(still(rig));
+        rig.lib.createNote(rig.lib.libraries().front().id, "<p>Not sent</p>");
+        rig.touch("lookAgain");
+        REQUIRE(QTest::qWaitFor([&] { return !tools->looking(); }, 10000));
+        CHECK(tools->storage()["unsent"].toString() == "1 change");
+        CHECK(tools->server()["files"].toString() == "1 file");
+        CHECK(tools->server()["version"].toString().startsWith("ournotesd"));
+        CHECK(tools->server()["libraries"].toList().size() == 1);
+        CHECK(rig.find("serverFiles")->isVisible());
+        rig.shot("storage");
+        rig.app->controller().cancel();
+        REQUIRE(still(rig));
+    }
+    tools->look();
+    REQUIRE(QTest::qWaitFor([&] { return !tools->looking(); }, 20000));
+    CHECK(rig.find("serverState")->property("text").toString() == "Could not be reached");
+}
+
+TEST_CASE("tools: the time read, by day and by paper")
+{
+    Rig rig(false);
+    std::string a, b;
+    rig.addPaper("On the Electrodynamics of Moving Bodies", 0, &a);
+    rig.addPaper("A Dynamical Theory of the Electromagnetic Field", 0, &b);
+    auto uid = rig.lib.library(rig.library)->uid;
+    auto today = QDate::currentDate();
+    auto read = [&](int daysAgo, int hour, int minutes, const std::string& pdf, const char* device) {
+        ReadingSession s;
+        s.start = today.addDays(-daysAgo).startOfDay().toSecsSinceEpoch() + hour * 3600;
+        s.end = s.start + minutes * 60;
+        s.library = uid;
+        s.attachment = pdf;
+        s.item = jstr(*rig.lib.item(rig.library, pdf), "parentItem");
+        s.title = "Paper";
+        recordReadingSession(rig.lib, rig.library, gui::readingDay(today.addDays(-daysAgo)), device, device, s);
+    };
+    read(0, 0, 25, a, "desk");
+    read(1, 9, 90, a, "desk");
+    read(1, 14, 30, b, "phone");
+    read(3, 10, 45, b, "phone");
+    read(20, 10, 60, a, "desk");
+    rig.begin();
+    openTool(rig, "toolReading", "readingPage");
+    auto all = rig.app->tools()->reading();
+    CHECK(all["today"].toString() == gui::readingDuration(25 * 60));
+    CHECK(all["week"].toString() == gui::readingDuration((25 + 120 + 45) * 60));
+    CHECK(all["month"].toString() == gui::readingDuration((25 + 120 + 45 + 60) * 60));
+    CHECK(all["most"].toInt() == 2 * 3600);
+    REQUIRE(all["papers"].toList().size() == 2);
+    CHECK(all["papers"].toList()[0].toMap()["title"].toString().startsWith("On the Electro"));
+    REQUIRE(rig.all("day").size() == 14);
+    CHECK(rig.all("session").size() == 1);
+    rig.shot("reading");
+    rig.tap(rig.all("day")[12]);
+    CHECK(QTest::qWaitFor([&] { return rig.all("session").size() == 2; }));
+    rig.shot("reading-yesterday");
+    rig.tap(rig.all("session")[1]);
+    CHECK(QTest::qWaitFor([&] { return rig.find("readerPage") != nullptr; }));
+    QTest::qWait(500);
+}
+
+TEST_CASE("tools: items there twice are made one, the one that is chosen")
+{
+    Rig rig(false);
+    auto make = [&](const char* added, const char* doi) {
+        return jstr(rig.lib.createItem(rig.library, Json{{"itemType", "journalArticle"}, {"title", "On the Electrodynamics of Moving Bodies"},
+            {"date", "1905"}, {"DOI", doi}, {"dateAdded", added},
+            {"creators", Json::array({Json{{"creatorType", "author"}, {"firstName", "Albert"}, {"lastName", "Einstein"}}})}}), "key");
+    };
+    auto older = make("2024-01-01T10:00:00Z", ""), newer = make("2025-01-01T10:00:00Z", "10.1002/andp.19053221004");
+    rig.lib.createNote(rig.library, "<p>Of the older</p>", older);
+    rig.addPaper("Another");
+    rig.begin();
+    openTool(rig, "toolDuplicates", "duplicatesPage");
+    REQUIRE(rig.all("group").size() == 1);
+    auto rows = rig.all("duplicate");
+    REQUIRE(rows.size() == 2);
+    CHECK(rows[0]->property("kept").toBool());
+    CHECK(rows[0]->property("modelData").toMap()["key"].toString() == qs(older));
+    rig.tap(rows[1]);
+    CHECK(rows[1]->property("kept").toBool());
+    CHECK_FALSE(rows[0]->property("kept").toBool());
+    rig.shot("duplicates");
+    rig.touch("merge");
+    rig.waitOpened();
+    rig.shot("duplicates-ask");
+    rig.accept();
+    REQUIRE(QTest::qWaitFor([&] { return rig.all("group").isEmpty(); }));
+    CHECK(rig.lib.children(rig.library, newer).size() == 1);
+    CHECK((jbool(*rig.lib.item(rig.library, older), "deleted") || jint(*rig.lib.item(rig.library, older), "deleted")));
+    QTest::qWait(300);
+    rig.shot("duplicates-none");
+}
+
+TEST_CASE("tools: their pages in the dark and on a tablet")
+{
+    if (!qEnvironmentVariableIsSet("OURNOTES_SHOTS"))
+        return;
+    for (bool tablet : {false, true}) {
+        Rig rig(false);
+        auto uid = rig.lib.library(rig.library)->uid;
+        for (int i = 0; i < 2; ++i) {
+            std::string pdf;
+            auto item = rig.addPaper("On the Relative Motion of the Earth and the Luminiferous Ether", 0, &pdf);
+            for (int day : {0, 1, 2, 5, 6, 9}) {
+                ReadingSession s;
+                s.start = QDate::currentDate().addDays(-day).startOfDay().toSecsSinceEpoch() + i * 2000;
+                s.end = s.start + 900 + 400 * day;
+                s.library = uid, s.attachment = pdf, s.item = item, s.title = "Paper";
+                recordReadingSession(rig.lib, rig.library, gui::readingDay(QDate::currentDate().addDays(-day)), "d", "phone", s);
+            }
+        }
+        rig.config.set("/mobile/appearance", tablet ? 1 : 2);
+        rig.begin(tablet ? QSize(1200, 800) : QSize(420, 860));
+        const std::string kind = tablet ? "tablet-" : "dark-";
+        rig.call("openTools");
+        QTest::qWait(500);
+        rig.shot((kind + "tools").c_str());
+        for (auto [row, page] : {std::pair{"toolStorage", "storagePage"}, {"toolReading", "readingPage"}, {"toolDuplicates", "duplicatesPage"}}) {
+            openTool(rig, row, page);
+            QTest::qWait(400);
+            rig.shot((kind + page).c_str());
+            rig.call("back");
+            QTest::qWait(500);
+        }
+        if (!tablet) {
+            rig.call("back");
+            QTest::qWait(500);
+            rig.touch("menuButton");
+            rig.waitOpened();
+            rig.shot("dark-drawer");
+        }
     }
 }
 

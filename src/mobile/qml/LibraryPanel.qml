@@ -184,11 +184,18 @@ Item {
             id: foot
             anchors.bottom: parent.bottom
             width: parent.width
-            height: 58
+            height: 104
             Rectangle { width: parent.width; height: 1; color: Theme.line }
             Entry {
-                objectName: "settingsItem"
+                objectName: "toolsItem"
                 y: 7
+                icon_: "tools"
+                text: qsTr("Tools")
+                onClicked: { panel.chosen(); window.openTools() }
+            }
+            Entry {
+                objectName: "settingsItem"
+                y: 53
                 icon_: "settings"
                 text: qsTr("Settings")
                 onClicked: { panel.chosen(); window.openSettings() }

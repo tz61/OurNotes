@@ -6,9 +6,28 @@ AppPage {
     id: page
     objectName: "settingsPage"
 
+    property bool adding: false  // another server, beside those there are
+    function used() { return App.accounts.find(a => a.active) ?? ({ id: "", server: "", username: "" }) }
+    // What was in the form goes with it: a password above all
+    function done() {
+        adding = false
+        for (const field of [server, user, password])
+            field.clear()
+        verify.checked = true
+    }
+    function goBack() {  // (of the page: out of the form first)
+        if (!adding)
+            return false
+        done()
+        return true
+    }
     Connections {
         target: App
         function onAccountChanged() { if (App.signedIn) password.clear() }
+        function onAccountAdded(id, where) {
+            page.done()
+            go.ask(id, where)
+        }
     }
 
     Flickable {
@@ -48,13 +67,14 @@ AppPage {
                 font.weight: Font.Bold
             }
 
-            // --- not signed in ---
+            // --- not signed in, or to another server ---
             Column {
-                visible: !App.signedIn
+                objectName: "signInForm"
+                visible: !App.signedIn || page.adding
                 width: parent.width
                 spacing: 12
                 Card {
-                    title: qsTr("Sync")
+                    title: page.adding ? qsTr("Add a server") : qsTr("Sync")
                     remark: verify.checked ? qsTr("The ournotesd server that your computers sync with. This device keeps a sign-in token, not your password.")
                         : qsTr("The certificate is not checked, for a server with one of its own making: someone on the way to it could pose as the server.")
                     Field {
@@ -112,21 +132,78 @@ AppPage {
                         App.signIn(server.text, user.text, password.text, verify.checked)
                     }
                 }
+                PillButton {
+                    objectName: "cancelAdding"
+                    visible: page.adding
+                    width: parent.width
+                    kind: "quiet"
+                    text: qsTr("Cancel")
+                    onClicked: page.done()
+                }
             }
 
             // --- signed in ---
             Card {
-                visible: App.signedIn
+                id: servers
+                visible: App.signedIn && !page.adding
+                readonly property bool several: App.accounts.length > 1
+                title: several ? qsTr("Servers") : qsTr("Server")
+                remark: App.goingOver !== "" ? qsTr("Going over to %1 once the sync that runs has ended…").arg(App.goingOver)
+                    : several ? qsTr("The library of this device is synced with the server that is ticked. Touch another to sync with that one instead: what is on this device goes there too, and what is there comes here.")
+                    : ""
+                Repeater {
+                    model: App.accounts
+                    CardRow {
+                        id: account
+                        required property var modelData
+                        required property int index
+                        objectName: "account"
+                        line: index > 0
+                        icon_: "server"
+                        iconColor: modelData.active ? Theme.accent : Theme.faint
+                        text: modelData.server
+                        subtitle: modelData.username
+                        Accessible.role: servers.several ? Accessible.RadioButton : Accessible.Button
+                        Accessible.checked: modelData.active
+                        onClicked: if (!modelData.active) go.ask(modelData.id, modelData.server)
+                        Loader {
+                            sourceComponent: account.modelData.active ? used : other
+                            Component {
+                                id: used
+                                Item { implicitWidth: Theme.touch; implicitHeight: 32; Icon { anchors.centerIn: parent; name: "check"; size: 22; color: Theme.accent } }
+                            }
+                            Component {
+                                id: other
+                                IconButton {
+                                    objectName: "leaveOther"
+                                    name: "leave"
+                                    label: qsTr("Sign out of %1").arg(account.modelData.server)
+                                    iconSize: 20
+                                    color: Theme.faint
+                                    onClicked: leave.ask(account.modelData)
+                                }
+                            }
+                        }
+                    }
+                }
+                CardRow {
+                    objectName: "addServer"
+                    line: true
+                    icon_: "plus"
+                    text: qsTr("Add Server…")
+                    onClicked: {
+                        page.done()  // (what one signed in with before)
+                        page.adding = true
+                        flick.contentY = -flick.topMargin
+                    }
+                }
+            }
+            Card {
+                visible: App.signedIn && !page.adding
                 title: qsTr("Sync")
                 remark: App.downloadAll ? qsTr("Every PDF of the library is kept on this device.")
                     : qsTr("A PDF comes when it is first opened, and stays on this device.")
                 CardRow {
-                    icon_: "user"
-                    text: App.username
-                    subtitle: App.server.replace(/^https?:\/\//, "")
-                }
-                CardRow {
-                    line: true
                     objectName: "syncNow"
                     icon_: App.syncFailed ? "cloud-alert" : "sync"
                     iconColor: App.syncFailed ? Theme.danger : Theme.accent
@@ -147,8 +224,9 @@ AppPage {
                     icon_: "leave"
                     iconColor: Theme.danger
                     ink: Theme.danger
+                    objectName: "signOut"
                     text: qsTr("Sign Out…")
-                    onClicked: leave.open()
+                    onClicked: leave.ask(page.used())
                 }
             }
             Column {
@@ -220,10 +298,32 @@ AppPage {
 
     AskDialog {
         id: leave
-        title: qsTr("Sign Out?")
-        words: qsTr("The library stays on this device, and is no longer synced.")
+        objectName: "askLeave"
+        property var account: ({ id: "", server: "", active: true })
+        readonly property var next: App.accounts.find(a => a.id !== account.id)  // (used in its place)
+        function ask(which) { account = which; open() }
+        title: App.accounts.length > 1 ? qsTr("Sign Out of %1?").arg(account.server) : qsTr("Sign Out?")
+        words: !account.active ? qsTr("The library is not synced with it now; nothing on this device changes.")
+            : next ? qsTr("The library stays on this device, and is synced with %1 from then on: what is here goes there too.").arg(next.server)
+            : qsTr("The library stays on this device, and is no longer synced.")
         yes: qsTr("Sign Out")
         danger: true
-        onAccepted: App.signOut()
+        onAccepted: App.signOut(account.id)
+    }
+    AskDialog {
+        id: go
+        objectName: "askSwitch"
+        property string account
+        property string address  // (`server` is the field's id)
+        function ask(id, where) {
+            account = id
+            address = where
+            open()
+        }
+        title: qsTr("Sync with %1?").arg(address)
+        words: qsTr("The library of this device is synced with it from then on, and no longer with %1: all that is on this device goes to %2, and what is there comes here. The two servers are not told of each other.").arg(page.used().server).arg(address)
+        yes: qsTr("Sync")
+        no: qsTr("Not Now")
+        onAccepted: App.useAccount(account)
     }
 }

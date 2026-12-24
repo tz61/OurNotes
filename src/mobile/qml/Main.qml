@@ -101,6 +101,8 @@ ApplicationWindow {
     TextDialog { id: identifiers; objectName: "identifiers"; yes: qsTr("Add") }
 
     function openSettings() { stack.push("SettingsPage.qml") }
+    function openTools() { stack.push("ToolsPage.qml") }
+    function openTool(page, what) { stack.push(page + ".qml", what ?? {}) }
     function leave() { if (!stack.busy && stack.depth > 1) stack.pop() }
     // What a page shows is no more: it goes, and what is over it
     function gone(page) {

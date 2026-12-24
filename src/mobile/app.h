@@ -11,6 +11,7 @@
 #include "gui/reading_timer.h"
 #include "gui/sync_controller.h"
 #include "mobile/items_model.h"
+#include "mobile/tools.h"
 
 class QQmlEngine;
 class QJSEngine;
@@ -40,6 +41,9 @@ class App : public QObject {
     Q_PROPERTY(QString server READ server NOTIFY accountChanged)
     Q_PROPERTY(QString username READ username NOTIFY accountChanged)
     Q_PROPERTY(bool signingIn READ signingIn NOTIFY accountChanged)
+    Q_PROPERTY(QVariantList accounts READ accounts NOTIFY accountChanged)  // {id, server, username, active} of each server
+    Q_PROPERTY(QString goingOver READ goingOver NOTIFY accountChanged)  // to this server, once the sync with the other has ended
+    Q_PROPERTY(on::mobile::Tools* tools READ tools CONSTANT)
     Q_PROPERTY(bool syncing READ syncing NOTIFY syncChanged)
     Q_PROPERTY(QString syncStatus READ syncStatus NOTIFY syncChanged)
     Q_PROPERTY(bool syncFailed READ syncFailed NOTIFY syncChanged)
@@ -116,9 +120,18 @@ public:
     QString server() const;
     QString username() const;
     bool signingIn() const { return signingIn_; }
-    // The server's address, "https://" added if it names no scheme. Only a token is kept.
+    // The server's address, "https://" added if it names no scheme. Only a token is kept. The
+    // first server is synced with at once; another is only added (accountAdded): the library
+    // here goes there with useAccount(), as one is asked first.
     Q_INVOKABLE void signIn(const QString& server, const QString& user, const QString& password, bool verifyTls);
-    Q_INVOKABLE void signOut();  // what is synced stays on this device
+    QVariantList accounts() const;
+    // The library is synced with this one from now on; a sync that runs is ended first.
+    Q_INVOKABLE void useAccount(const QString& id);
+    QString goingOver() const;
+    // What is synced stays on this device. Of the one in use (or ""): the first of the others
+    // is used then, if there are any.
+    Q_INVOKABLE void signOut(const QString& id = {});
+    Tools* tools() { return &tools_; }
     Q_INVOKABLE void sync() { sync_.syncNow(); }
     bool syncing() const { return sync_.isRunning(); }
     QString syncStatus() const { return syncStatus_; }
@@ -146,6 +159,7 @@ signals:
     void revisionChanged();
     void accountChanged();
     void signInFailed(const QString& message);
+    void accountAdded(const QString& id, const QString& server);
     void syncChanged();
     void settingsChanged();
     void recentChanged();
@@ -158,6 +172,7 @@ private:
     void applyAppearance();
     void chooseLibrary();
     void loadItems();
+    void goOver();
 
     gui::SyncController sync_;
     gui::ReadingTimer reading_;
@@ -171,6 +186,8 @@ private:
     bool signingIn_ = false, syncFailed_ = false;
     bool unsent_ = false;  // changed here since the last sync
     QString syncStatus_;
+    std::string next_;  // the server to go over to
+    Tools tools_{this};
 };
 
 } // namespace on::mobile

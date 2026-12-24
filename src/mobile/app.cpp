@@ -23,6 +23,7 @@
 #include <map>
 #include <set>
 #include <thread>
+#include <utility>
 
 #include "core/hash.h"
 #include "core/reading_log.h"
@@ -74,6 +75,10 @@ App::App(QObject* parent) : QObject(parent), items_(this)
         emit syncChanged();
     });
     connect(&sync_, &gui::SyncController::finished, this, [this](bool ok, const QString& summary) {
+        if (!next_.empty()) {  // (ended for another server's sake)
+            QMetaObject::invokeMethod(this, &App::goOver, Qt::QueuedConnection);
+            return;
+        }
         syncStatus_ = summary;
         syncFailed_ = !ok;
         if (ok) {
@@ -617,6 +622,63 @@ QString App::noteTitle(const QString& key) const
 
 // --- the account ------------------------------------------------------------------------------------
 
+// An address as it is shown: without its scheme
+static QString shown(const std::string& url)
+{
+    static const QRegularExpression scheme("^https?://|/+$");
+    return qs(url).remove(scheme);
+}
+
+QVariantList App::accounts() const
+{
+    auto& config = AppContext::get().config();
+    auto active = config.activeTarget();
+    QVariantList out;
+    for (auto& t : config.targets())
+        out << QVariantMap{{"id", qs(t.id)}, {"server", shown(t.url)}, {"username", qs(t.username)},
+                           {"active", active && active->id == t.id}};
+    return out;
+}
+
+QString App::goingOver() const
+{
+    auto t = next_.empty() ? std::nullopt : AppContext::get().config().target(next_);
+    return t ? shown(t->url) : QString();
+}
+
+void App::useAccount(const QString& id)
+{
+    auto& config = AppContext::get().config();
+    auto active = config.activeTarget();
+    if (!config.target(ss(id)) || (next_.empty() && active && active->id == ss(id)))
+        return;
+    next_ = ss(id);
+    if (sync_.isRunning()) {
+        sync_.cancel();  // then finished()
+        emit accountChanged();
+        return;
+    }
+    goOver();
+}
+
+void App::goOver()
+{
+    auto id = std::exchange(next_, {});
+    auto& config = AppContext::get().config();
+    if (config.target(id)) {
+        config.setActiveTarget(id);
+        config.set("/mobile/lastSync", 0);  // (that was with the other)
+        config.save();
+    }
+    syncStatus_.clear();
+    syncFailed_ = false;
+    sync_.reloadSettings();
+    emit accountChanged();
+    emit syncChanged();
+    if (signedIn())
+        sync_.syncNow();
+}
+
 QString App::server() const
 {
     auto t = AppContext::get().config().activeTarget();
@@ -660,39 +722,50 @@ void App::signIn(const QString& server, const QString& user, const QString& pass
                 if (!self)
                     return;
                 self->signingIn_ = false;
+                bool another = false;
                 if (error.isEmpty()) {
                     auto& config = AppContext::get().config();
-                    for (auto& other : config.targets())
-                        if (other.id != t.id)
-                            config.removeTarget(other.id);
+                    auto active = config.activeTarget();
+                    another = active && active->id != t.id;
                     config.upsertTarget(t);
-                    config.setActiveTarget(t.id);
+                    config.setActiveTarget(another ? active->id : t.id);
                     config.save();
-                    self->sync_.reloadSettings();
-                    self->sync_.syncNow();
+                    if (!another) {
+                        self->sync_.reloadSettings();
+                        self->sync_.syncNow();
+                    }
                 }
                 emit self->accountChanged();
                 if (!error.isEmpty())
                     emit self->signInFailed(error);
+                else if (another)
+                    emit self->accountAdded(qs(t.id), shown(t.url));
             },
             Qt::QueuedConnection);
     }).detach();
 }
 
-void App::signOut()
+void App::signOut(const QString& id)
 {
     auto& config = AppContext::get().config();
-    auto t = config.activeTarget();
+    auto active = config.activeTarget();
+    auto t = id.isEmpty() ? active : config.target(ss(id));
     if (!t)
         return;
-    sync_.cancel();
-    config.removeTarget(t->id);
+    const bool used = active && active->id == t->id;
+    if (next_ == t->id)
+        next_.clear();
+    config.removeTarget(t->id);  // (the first of the others takes its place)
     config.save();
-    sync_.reloadSettings();
-    syncStatus_.clear();
-    syncFailed_ = false;
+    if (used) {
+        if (auto other = config.activeTarget(); other && next_.empty())
+            next_ = other->id;
+        if (sync_.isRunning())
+            sync_.cancel();
+        if (next_.empty() || !sync_.isRunning())
+            goOver();
+    }
     emit accountChanged();
-    emit syncChanged();
     std::thread([t = *t] {  // its token, no longer valid on the server
         try {
             sync::HttpTransport(t.url, t.token, t.verifyTls).logout();
