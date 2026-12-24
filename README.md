@@ -337,16 +337,20 @@ certificate*). A PDF is downloaded when it is first opened and stays on the devi
 
 ![OurNotes on a phone: the library, a paper with its highlights, its page and a note](docs/images/phone.png)
 
-- The library: collections, tags, search, sorting, what was read last with how far, an item's
-  fields and abstract, light, dark or in the *HUD* theme. A search shows the words it found in an
-  abstract, a note, a highlight or the text of a PDF, and a tap on them opens them there. A swipe to the right goes back, from the
-  edge as from the middle of a page.
+- The library: collections, tags, search, sorting, when each item was added, what was read last
+  with how far, light, dark or in the *HUD* theme. A search shows the words it found in an
+  abstract, a note, a highlight or the text of a PDF, and a tap on them opens them there. A tap
+  opens an item's PDF, or a web page in the browser; ⓘ shows its details. A swipe to the right
+  goes back, from the edge as from the middle of a page.
+- An item held, or swiped to the left, is moved to another collection or to the trash; swiped all
+  the way, it goes to the trash at once. Both can be undone. *Trash* and *Duplicate Items* are in
+  the panel with the collections; from the trash an item is restored or deleted for good.
 - New papers: *+* takes a DOI, an arXiv ID, an ISBN or a PDF, as does *Share → OurNotes* from a
   browser or a file manager. An item's title, authors and other fields, its tags and its
   collections are changed on its page.
 - Notes, written there too: headings, lists, quotes, pictures, links and formulas, which are
   drawn as they are typed (`$…$`), saved as the desktop saves them (with its tables).
-- PDFs: scroll, pinch to zoom, find, contents, all pages at a glance, links, dark pages, the
+- PDFs: scroll, pinch to zoom, find (with which place it is of how many), contents, all pages at a glance, links, dark pages, the
   paper as bright as you like it, a selected sentence translated. Two taps make the column under them as wide as the screen, and
   *Fit to Text* leaves out the margins of every page. Each opens at the page it was left at, on the computer as well,
   and the time read counts together with the computer's. *Share…* sends a PDF with its

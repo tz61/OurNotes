@@ -3,7 +3,8 @@ import QtQuick.Templates as T
 import QtQuick.Layouts
 import OurNotesMobile
 
-// An item in the library's list.
+// An item in the library's list. Moved to the left by a finger (`aside`, below 0) it shows two
+// buttons at its end; moved on (`far`), the last of them takes all the room.
 T.AbstractButton {
     id: row
     required property string key
@@ -15,6 +16,16 @@ T.AbstractButton {
     required property string cover
     required property string found
     required property var foundAt
+    required property string added  // when, "2026-12-23 19:12"
+    required property string web    // a web page's address: a touch opens it
+    property bool trashed: false  // in the trash: to be restored, or deleted for good
+    readonly property bool more_: !trashed && (hasPdf && kind !== "attachment" || web !== "")  // a touch leads elsewhere than to its details
+    property real aside: 0
+    property bool held: false  // the menu that is open is about it
+    property bool far: false
+    readonly property real buttonsWidth: 156
+    signal move()
+    signal remove()
     signal more()
     signal place()  // what was found, where it is
     implicitHeight: Math.max(76, content.implicitHeight + 20)
@@ -26,7 +37,7 @@ T.AbstractButton {
             anchors.rightMargin: 6
             radius: 14
             color: Theme.ink
-            opacity: row.down ? 0.06 : 0
+            opacity: row.held ? 0.08 : row.down && row.aside === 0 ? 0.06 : 0
             Behavior on opacity { NumberAnimation { duration: Theme.quick } }
         }
         Rectangle {
@@ -37,8 +48,55 @@ T.AbstractButton {
             color: Theme.line
         }
     }
+    Item {
+        id: buttons
+        z: 1
+        visible: row.aside < 0
+        x: row.width + row.aside
+        width: Math.max(row.buttonsWidth, -row.aside)
+        height: row.height - 1
+        component Side: T.AbstractButton {
+            id: side
+            property color ground
+            property string icon_
+            height: parent.height
+            Accessible.name: text
+            clip: true
+            background: Rectangle { color: side.ground; Rectangle { anchors.fill: parent; color: "black"; opacity: side.down ? 0.15 : 0 } }
+            contentItem: Item {
+                Column {
+                    anchors.verticalCenter: parent.verticalCenter
+                    x: (row.buttonsWidth / 2 - width) / 2
+                    spacing: 4
+                    Icon { anchors.horizontalCenter: parent.horizontalCenter; name: side.icon_; size: 22; color: Theme.overAccent }
+                    Text { anchors.horizontalCenter: parent.horizontalCenter; text: side.text; color: Theme.overAccent; font.pixelSize: 12; font.weight: Font.DemiBold }
+                }
+            }
+        }
+        Side {
+            objectName: "sideMove"
+            width: buttons.width - away.width
+            ground: Theme.accent
+            icon_: row.trashed ? "undo" : "folder"
+            text: row.trashed ? qsTr("Restore") : qsTr("Move")
+            onClicked: row.move()
+        }
+        Side {
+            id: away
+            objectName: "sideDelete"
+            anchors.right: parent.right
+            width: buttons.width * part
+            property real part: row.far ? 1 : 0.5
+            Behavior on part { NumberAnimation { duration: 160; easing.type: Easing.OutCubic } }
+            ground: Theme.danger
+            icon_: "trash"
+            text: qsTr("Delete")
+            onClicked: row.remove()
+        }
+    }
     contentItem: RowLayout {
         id: content
+        transform: Translate { x: row.aside }
         spacing: 0
         Cover {
             Layout.leftMargin: Theme.pad
@@ -54,6 +112,7 @@ T.AbstractButton {
             Layout.alignment: Qt.AlignVCenter
             spacing: 4
             Text {
+                id: heading
                 Layout.fillWidth: true
                 text: row.title
                 textFormat: Text.PlainText
@@ -80,6 +139,16 @@ T.AbstractButton {
                     font.pixelSize: 13
                     elide: Text.ElideRight
                 }
+                Text {  // to the row's end, under the button there: no line more for it
+                    objectName: "added"
+                    Layout.leftMargin: 5
+                    Layout.rightMargin: row.more_ ? -33 : 0
+                    text: row.added
+                    textFormat: Text.PlainText
+                    color: Theme.faint
+                    font.pixelSize: 12
+                    font.features: { "tnum": 1 }
+                }
             }
             T.AbstractButton {  // why it is among them; a note and a mark open there
                 id: why
@@ -87,7 +156,7 @@ T.AbstractButton {
                 readonly property bool leads: row.foundAt.note !== undefined || row.foundAt.mark !== undefined || row.foundAt.words !== undefined
                 Layout.fillWidth: true
                 visible: row.found !== ""
-                enabled: leads
+                enabled: leads && !row.trashed
                 Accessible.name: row.found
                 topInset: -6
                 bottomInset: -12
@@ -111,7 +180,10 @@ T.AbstractButton {
             }
         }
         IconButton {  // its notes, other files, fields
-            visible: row.hasPdf && row.kind !== "attachment"
+            visible: row.more_
+            Layout.alignment: Qt.AlignTop
+            Layout.topMargin: heading.lineCount === 1 && row.found !== "" ? -3 : 7  // beside the title, clear of the date under it
+            objectName: "rowInfo"
             name: "info"
             label: qsTr("Details")
             iconSize: 21
@@ -119,6 +191,6 @@ T.AbstractButton {
             Layout.rightMargin: 6
             onClicked: row.more()
         }
-        Item { visible: !(row.hasPdf && row.kind !== "attachment"); implicitWidth: Theme.pad }
+        Item { visible: !row.more_; implicitWidth: Theme.pad }
     }
 }

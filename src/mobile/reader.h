@@ -1,5 +1,6 @@
 #pragma once
 
+#include <QElapsedTimer>
 #include <QAbstractListModel>
 #include <QColor>
 #include <QImage>
@@ -302,7 +303,12 @@ private:
     QTimer findTimer_;
     QString findText_, findStatus_;
     bool findBackwards_ = false;
-    int findPage_ = -1, findHit_ = -1, findLeft_ = 0;
+    int findPage_ = -1, findHit_ = -1;
+    int findLeft_ = -1;              // pages still to look at for the next place; -1: it is found
+    std::vector<int> findCounts_;    // places on each page; -1: not counted yet
+    int findCounted_ = 0;            // (all before this page are)
+    QElapsedTimer findSince_;
+    void sayFound();
     QRectF foundPlace_;
 };
 

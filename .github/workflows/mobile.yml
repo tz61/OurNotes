@@ -43,6 +43,12 @@ jobs:
         with:
           path: .deps/mobile
           key: mobile-deps-android-${{ hashFiles('scripts/mobile-deps.sh') }}
+      - uses: actions/cache@v4  # what Gradle gets from the network
+        with:
+          path: |
+            ~/.gradle/caches
+            ~/.gradle/wrapper
+          key: gradle-${{ env.QT_VERSION }}-1
       - name: Dependencies
         run: |
           sudo apt-get update

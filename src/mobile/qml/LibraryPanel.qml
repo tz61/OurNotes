@@ -6,17 +6,33 @@ import OurNotesMobile
 Item {
     id: panel
     property real above: window.safeTop
+    property bool moves: false  // once one is opened or closed: not as the list comes
     signal chosen()
+
+    // The collections as a tree: what is in one is shown once it is opened. `seen`: those with
+    // all above them open; `holds`: those closed over the one looked at.
+    readonly property var tree: {
+        const open = new Set(App.openCollections), seen = {}, parents = {}, holds = {}
+        for (const c of App.collections) {
+            parents[c.key] = c.parent
+            seen[c.key] = c.parent === "" || (seen[c.parent] === true && open.has(c.parent))
+        }
+        for (let k = parents[App.collection], n = 0; k && n < 40; k = parents[k], ++n)
+            holds[k] = !open.has(k)
+        return { open: open, seen: seen, holds: holds }
+    }
 
     component Entry: T.AbstractButton {
         id: entry
         property string icon_
         property bool on: false
         property color hue: Theme.soft
+        property real end: 22  // kept free, for a button there
         width: parent ? parent.width : 0
         implicitHeight: 46
         Accessible.name: text
         property int depth: 0
+        readonly property real indent: Math.min(entry.depth, 6) * (panel.width < 300 ? 13 : 18)
         background: Rectangle {
             x: 10
             width: parent.width - 20
@@ -27,23 +43,22 @@ Item {
         }
         contentItem: Item {
             Icon {
-                x: 22 + Math.min(entry.depth, 6) * 18
+                x: 22 + entry.indent
                 anchors.verticalCenter: parent.verticalCenter
                 name: entry.icon_
                 size: 21
                 color: entry.on ? Theme.accent : entry.hue
             }
-            Text {
+            Name {
                 anchors.fill: parent
-                anchors.leftMargin: 54 + Math.min(entry.depth, 6) * 18
-                anchors.rightMargin: 22
+                anchors.leftMargin: 54 + entry.indent
+                anchors.rightMargin: entry.end
+                anchors.bottomMargin: 2
                 verticalAlignment: Text.AlignVCenter
                 text: entry.text
-                textFormat: Text.PlainText
                 color: entry.on ? Theme.accent : Theme.ink
-                font.pixelSize: Theme.body
+                small: 13
                 font.weight: entry.on ? Font.DemiBold : Font.Normal
-                elide: Text.ElideRight
             }
         }
     }
@@ -64,16 +79,15 @@ Item {
             Accessible.name: App.libraryName
             onClicked: libraries.open()
             contentItem: Item {
-                Text {
+                Name {
                     x: 22
-                    width: Math.min(implicitWidth, parent.width - 72)
+                    room: parent.width - 72
+                    width: Math.min(implicitWidth, room)
                     anchors.verticalCenter: parent.verticalCenter
                     text: App.libraryName
-                    textFormat: Text.PlainText
-                    color: Theme.ink
-                    font.pixelSize: 22
+                    usual: 22
+                    small: 17
                     font.weight: Font.Bold
-                    elide: Text.ElideRight
                     Icon {
                         visible: head.several
                         x: parent.width + 6
@@ -117,8 +131,21 @@ Item {
                 Entry {
                     icon_: "library"
                     text: qsTr("All Items")
-                    on: App.collection === ""
+                    on: App.collection === "" && !App.inTrash
                     onClicked: { App.collection = ""; panel.chosen() }
+                }
+                Entry {
+                    objectName: "duplicatesItem"
+                    icon_: "copy"
+                    text: qsTr("Duplicate Items")
+                    onClicked: { panel.chosen(); window.openTool("DuplicatesPage") }
+                }
+                Entry {
+                    objectName: "trashItem"
+                    icon_: "trash"
+                    text: qsTr("Trash")
+                    on: App.inTrash
+                    onClicked: { App.inTrash = true; panel.chosen() }
                 }
                 Text {
                     visible: list.count > 0
@@ -170,14 +197,62 @@ Item {
                 }
                 Item { width: 1; height: 16 }
             }
-            delegate: Entry {
+            delegate: Item {
+                id: branch
                 required property var modelData
-                icon_: "folder"
+                readonly property bool seen: panel.tree.seen[modelData.key] === true
+                readonly property bool opened: panel.tree.open.has(modelData.key)
                 width: list.width
-                depth: modelData.depth
-                text: modelData.name
-                on: App.collection === modelData.key
-                onClicked: { App.collection = modelData.key; panel.chosen() }
+                height: seen ? 46 : 0
+                visible: height > 0
+                clip: height < 46
+                opacity: seen ? 1 : 0
+                Behavior on height { enabled: panel.moves; NumberAnimation { duration: 190; easing.type: Easing.OutCubic } }
+                Behavior on opacity { enabled: panel.moves; NumberAnimation { duration: 150 } }
+                Entry {  // its name: what is in it is listed
+                    objectName: "collectionEntry"
+                    icon_: "folder"
+                    hue: panel.tree.holds[branch.modelData.key] ? Theme.accent : Theme.soft
+                    end: branch.modelData.children > 0 ? 66 : 22
+                    depth: branch.modelData.depth
+                    text: branch.modelData.name
+                    on: App.collection === branch.modelData.key
+                    onClicked: { App.collection = branch.modelData.key; panel.chosen() }
+                }
+                T.AbstractButton {  // at the other end, a button of its own: the collections in it
+                    id: opener
+                    objectName: "opener"
+                    visible: branch.modelData.children > 0
+                    anchors.right: parent.right
+                    width: 60
+                    height: 46
+                    Accessible.name: branch.opened ? qsTr("Close %1").arg(branch.modelData.name) : qsTr("Collections in %1").arg(branch.modelData.name)
+                    onClicked: { panel.moves = true; App.openCollection(branch.modelData.key, !branch.opened) }
+                    background: Item {
+                        Rectangle {
+                            x: 8
+                            anchors.verticalCenter: parent.verticalCenter
+                            anchors.verticalCenterOffset: -1
+                            width: 36
+                            height: 32
+                            radius: 10
+                            color: opener.down ? Theme.tint : Theme.fill
+                            border.color: Theme.line
+                        }
+                    }
+                    contentItem: Item {
+                        Icon {
+                            x: 17
+                            anchors.verticalCenter: parent.verticalCenter
+                            anchors.verticalCenterOffset: -1
+                            name: "next"
+                            size: 18
+                            color: opener.down || panel.tree.holds[branch.modelData.key] ? Theme.accent : Theme.soft
+                            rotation: branch.opened ? 90 : 0
+                            Behavior on rotation { enabled: panel.moves; NumberAnimation { duration: 190; easing.type: Easing.OutCubic } }
+                        }
+                    }
+                }
             }
         }
         Item {

@@ -1,52 +1,23 @@
+## Merry Christmas!
+
 ## What's new
-
-**Everywhere**
-
-- One look and one set of colours on Linux, macOS, Windows, the phone and the tablet: thin
-  lines, slim scroll bars, room between the rows, a short line under a button that opens a menu
-- A new theme, *HUD*: near black, with mint, a little yellow and red. In *Preferences → General
-  → Colours* on the computer, in *Settings → Appearance* on the phone
 
 **On the phone and the tablet**
 
-- A new look, and a swipe back that follows the finger, from the edge or the
-  middle of a page
-- Notes are written there: headings, lists, quotes, pictures, links and formulas, with an undo
-  that goes back word by word
-- New papers: by DOI, arXiv ID or ISBN, from a PDF, or shared from another app; an item's
-  title, authors and other fields, its tags and its collections are changed on its page
-- What was read last, how far, and the time read today, together with the computer's
-- A search shows the words it found, in an abstract, a note, a highlight or the text of a PDF,
-  and opens them there
-- *Tools*, as on the computer: sync history and conflicts, storage and sync status, reading
-  time, duplicates to merge, the full-text index
-- Several servers, each with a library of its own on the device: add them in *Settings*, touch
-  one to go to its library
-- How bright the paper is, of light pages and of dark ones, in a PDF's menu and in *Settings*
-- Two taps make a column as wide as the screen; *Fit to Text* leaves out the margins of every
-  page; all pages of a PDF at a glance; a selection translated; a PDF shared with its annotations
-- On a tablet the contents stay beside the page, and a keyboard's keys work
-- Smoother: 120 pictures a second are asked for on iPhones whose screen shows as many; the first flick on a
-  page just opened moves it, and so does a quick one in a list that came up from the bottom
+- An item held, or swiped to the left: move it to another collection, or to the trash. Swiped
+  all the way, it is deleted at once. *Undo* takes either back
+- *Trash* and *Duplicate Items* are in the panel, under *All Items*. What is in the trash is
+  restored, or deleted for good after a question
+- Each item says when it was added, to the minute
+- Collections are closed until you open them, with a button at the other end of the row, apart
+  from the collection itself
+- A web page opens in the browser at a touch; ⓘ at the end of its row shows its details
+- Details of the paper you read are a button at the right end of the bar, not a line in the menu
+- *Find* in a PDF says which place it is of how many, such as 3/17
+- Long titles and names of libraries and collections go into two smaller lines before they are
+  cut short; on a small phone the bar over a PDF keeps room for the title
 
-**On the computer**
-
-- `[` and `]`, the panels beside a PDF: shown or hidden is one choice for every PDF, and is
-  kept for the next start
-- Formulas are drawn in the list of annotations; the info beside a PDF fits its pane; the
-  list of an item's notes shows whole rows, the last edited first
-- *Help → Keyboard Shortcuts* (F1) lists every key; the preferences are in groups, with
-  reading and notes on a page of their own
-
-**Sync**
-
-- A first sync broken off goes on where it was, and nothing written is lost over a connection
-  that comes and goes, or when several devices change the same item at once
-- What is deleted stays deleted; a note that another device changed or deleted while you write
-  in it is kept, both versions; so are two PDFs that replaced the same one on two computers
-- One file that cannot be read, or that the server refuses, no longer keeps the others from
-  being synced
-- The server needs no update; update all your computers and phones
+The programs for the computer are as in 0.3.2. The server needs no update.
 
 ## Downloads
 

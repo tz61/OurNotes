@@ -3,7 +3,7 @@ import QtQuick.Templates as T
 import OurNotesMobile
 
 // An item's tags and the collections it is in: found by a few letters, set with a tap; one
-// that is not there yet is made.
+// that is not there yet is made. Or a collection to move it to.
 Sheet {
     id: filing
     objectName: "filing"
@@ -11,8 +11,17 @@ Sheet {
     property var item: ({ tags: [], collections: [] })
     share: 0.86
     property var first: []  // the item's own as the sheet opened: at the top, where they stay
-    readonly property bool ofTags: tabs.current === 0
+    readonly property bool ofTags: !moving && tabs.current === 0
+    property bool moving: false
+    property string from: ""  // moving: out of this one
+    function move() {
+        moving = true
+        from = App.movesFrom(key)
+        wanted.clear()
+        open()
+    }
     function show(collections) {
+        moving = false
         tabs.current = collections ? 1 : 0
         first = item.tags
         wanted.clear()
@@ -48,21 +57,48 @@ Sheet {
             first = [name].concat(first)
             App.setTag(key, name, true)
         } else {
-            App.setFiled(key, App.newCollection(name), true)
+            set({ key: App.newCollection(name) }, true)
         }
         wanted.clear()
         rows.again()
     }
     function has(it) { return ofTags ? item.tags.includes(it.name) : item.collections.some(c => c.key === it.key) }
     function set(it, on) {
-        if (ofTags)
+        if (moving) {
+            close()
+            window.moveTo(key, it.key)
+        } else if (ofTags)
             App.setTag(key, it.name, on)
         else
             App.setFiled(key, it.key, on)
     }
 
+    Column {
+        x: Theme.pad
+        width: tabs.width
+        height: tabs.height
+        visible: filing.moving
+        Text {
+            objectName: "movingTitle"
+            width: parent.width
+            text: qsTr("Move to Collection")
+            color: Theme.ink
+            font.pixelSize: 19
+            font.weight: Font.Bold
+            elide: Text.ElideRight
+        }
+        Text {
+            width: parent.width
+            text: filing.item.title ?? ""
+            textFormat: Text.PlainText
+            color: Theme.soft
+            font.pixelSize: 13
+            elide: Text.ElideRight
+        }
+    }
     Segments {
         id: tabs
+        visible: !filing.moving
         objectName: "filingTabs"
         x: Theme.pad
         width: done.x - x - 4
@@ -82,7 +118,7 @@ Sheet {
             Text {
                 id: said
                 anchors.centerIn: parent
-                text: qsTr("Done")
+                text: filing.moving ? qsTr("Cancel") : qsTr("Done")
                 color: Theme.accent
                 opacity: done.down ? 0.5 : 1
                 font.pixelSize: Theme.body
@@ -157,6 +193,7 @@ Sheet {
             id: row
             required property var modelData
             readonly property int depth: Math.min(modelData.depth ?? 0, 6)
+            readonly property real indent: depth * (rows.width < 360 ? 13 : 18)
             readonly property bool on: filing.has(modelData)
             objectName: "filingRow"
             text: modelData.name
@@ -165,6 +202,7 @@ Sheet {
             Accessible.role: Accessible.CheckBox
             Accessible.name: text
             Accessible.checked: on
+            enabled: !filing.moving || modelData.key !== filing.from
             onClicked: filing.set(modelData, !on)
             background: Rectangle { color: Theme.ink; opacity: row.down ? 0.06 : 0 }
             contentItem: Item {
@@ -179,25 +217,25 @@ Sheet {
                 }
                 Icon {
                     visible: !filing.ofTags || !row.modelData.color
-                    x: 22 + row.depth * 18
+                    x: 22 + row.indent
                     anchors.verticalCenter: parent.verticalCenter
                     name: filing.ofTags ? "tag" : "folder"
                     size: 21
                     color: row.on ? Theme.accent : Theme.soft
                 }
-                Text {
+                Name {
                     anchors.fill: parent
-                    anchors.leftMargin: 56 + row.depth * 18
+                    anchors.leftMargin: 56 + row.indent
                     anchors.rightMargin: 60
                     verticalAlignment: Text.AlignVCenter
                     text: row.text
-                    textFormat: Text.PlainText
-                    elide: Text.ElideRight
-                    color: Theme.ink
-                    font.pixelSize: Theme.body
+                    small: 13
+                    color: row.enabled ? Theme.ink : Theme.faint
                     font.weight: row.on ? Font.DemiBold : Font.Normal
                 }
                 Rectangle {
+                    visible: row.on || !filing.moving
+                    opacity: row.enabled ? 1 : 0.5
                     anchors.right: parent.right
                     anchors.rightMargin: 22
                     anchors.verticalCenter: parent.verticalCenter

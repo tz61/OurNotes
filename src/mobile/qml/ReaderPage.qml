@@ -124,6 +124,9 @@ AppPage {
     property bool bars: true
     readonly property bool needed: !pdf.ready || pdf.tool !== Reader.Select || pdf.hasSelection || pdf.selectedKey !== "" || finding
     property bool finding: false
+    // the bar on a small phone with something to undo: first Find, then the lists go into the menu,
+    // so that the title keeps some room
+    readonly property bool scarce: width < 390 && pdf.editable && pdf.canUndo
     property real travel: 0
     onNeededChanged: if (needed) bars = true
     function travelled(dy) {
@@ -297,6 +300,11 @@ AppPage {
         return true
     }
     function find() { finding = true; findText.forceActiveFocus() }
+    function seek(backwards) {  // the words in the field, also those the keyboard still holds (pinyin)
+        const seen = findText.typed
+        Qt.inputMethod.commit()
+        pdf.find(findText.text !== "" ? findText.text : seen, backwards)
+    }
     function scrollBy(dy) {
         glide.stop()
         const from = raise.running ? raise.to : flick.contentY  // (a key held: on from where it goes)
@@ -692,13 +700,14 @@ AppPage {
         IconButton {
             id: findButton
             objectName: "findButton"
-            visible: pdf.ready && !view.finding && (window.wide || !pdf.canRedo)
+            visible: pdf.ready && !view.finding && (window.wide || !pdf.canRedo && !view.scarce)
             name: "search"; label: qsTr("Find")
             onClicked: view.find()
         }
         IconButton {
+            id: listsButton
             objectName: "listsButton"
-            visible: pdf.ready && !view.finding
+            visible: pdf.ready && !view.finding && !(view.width < 390 && pdf.editable && pdf.canRedo)
             name: "contents"; label: qsTr("Contents and Annotations")
             onClicked: lists.open()
         }
@@ -709,17 +718,23 @@ AppPage {
             onClicked: menu.open()
             PopMenu {
                 id: menu
-                x: parent.width - width - 4
+                x: parent.width - width + (pdf.item !== "" ? 40 : -4)  // (at the window's side, as the button there is another)
                 y: parent.height + 4
                 MenuRow { menu: menu; objectName: "findRow"; visible: pdf.ready && !findButton.visible; icon_: "search"; text: qsTr("Find"); onClicked: view.find() }
+                MenuRow { menu: menu; objectName: "listsRow"; visible: pdf.ready && !listsButton.visible; icon_: "contents"; text: qsTr("Contents and Annotations"); onClicked: lists.open() }
                 MenuRow { menu: menu; icon_: "moon"; text: qsTr("Dark Pages"); chosen: pdf.dark; onClicked: pdf.dark = !pdf.dark }
                 Brightness { objectName: "brightness"; width: parent.width; dark: pdf.dark }
                 MenuRow { menu: menu; icon_: "goto"; text: qsTr("Go to Page…"); onClicked: { pageNumber.text = ""; pageAsk.open(); pageNumber.forceActiveFocus() } }
                 MenuRow { menu: menu; objectName: "fitText"; visible: pdf.ready; icon_: "fit"; text: qsTr("Fit to Text"); chosen: App.fitsText; onClicked: view.fitText(!App.fitsText) }
                 MenuRow { menu: menu; visible: !view.fits; icon_: "contents"; text: qsTr("Fit the Width"); onClicked: view.zoomTo(view.width / 2, view.height / 2, view.fitZoom) }
                 MenuRow { menu: menu; objectName: "sharePdf"; visible: pdf.ready; icon_: "share"; text: qsTr("Share…"); onClicked: pdf.share() }
-                MenuRow { menu: menu; visible: pdf.item !== ""; icon_: "info"; text: qsTr("Details"); onClicked: window.openDetails(pdf.item) }
             }
+        }
+        IconButton {
+            objectName: "detailsButton"
+            visible: pdf.item !== "" && !view.finding
+            name: "info"; label: qsTr("Details")
+            onClicked: window.openDetails(pdf.item)
         }
     }
     Item {  // to find words, in its place
@@ -744,7 +759,7 @@ AppPage {
             hint: qsTr("Find in this PDF")
             rightPadding: 42 + (foundWords.text === "" ? 0 : foundWords.width + 10)
             onTypedChanged: if (typed === "") pdf.clearFind()
-            onAccepted: pdf.find(text, false)
+            onAccepted: view.seek(false)
         }
         Text {
             id: foundWords
@@ -761,8 +776,8 @@ AppPage {
         Row {
             anchors.right: parent.right
             anchors.verticalCenter: parent.verticalCenter
-            IconButton { name: "up"; label: qsTr("Previous"); onClicked: pdf.find(findText.text, true) }
-            IconButton { name: "down"; label: qsTr("Next"); onClicked: pdf.find(findText.text, false) }
+            IconButton { objectName: "findPrevious"; name: "up"; label: qsTr("Previous"); onClicked: view.seek(true) }
+            IconButton { objectName: "findNext"; name: "down"; label: qsTr("Next"); onClicked: view.seek(false) }
             IconButton { objectName: "findDone"; name: "check"; label: qsTr("Done"); color: Theme.accent; onClicked: view.finding = false }
         }
     }

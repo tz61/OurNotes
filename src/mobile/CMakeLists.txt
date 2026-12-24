@@ -50,7 +50,7 @@ qt_add_qml_module(ournotes_mobile
         qml/ItemPage.qml
         qml/EditPage.qml
         qml/FormulaDialog.qml
-        qml/NotePage.qml
+        qml/Name.qml qml/NotePage.qml
         qml/ReaderPage.qml
         qml/ReaderLists.qml
         qml/SettingsPage.qml

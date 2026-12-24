@@ -32,8 +32,10 @@ class App : public QObject {
     Q_PROPERTY(bool editable READ editable NOTIFY libraryChanged)  // (a group's may be read only)
     Q_PROPERTY(QString libraryName READ libraryName NOTIFY libraryChanged)
     Q_PROPERTY(QVariantList collections READ collections NOTIFY libraryChanged)
+    Q_PROPERTY(QStringList openCollections READ openCollections NOTIFY openCollectionsChanged)  // whose own are shown under them
     Q_PROPERTY(QString collection READ collection WRITE setCollection NOTIFY scopeChanged)
     Q_PROPERTY(QString collectionName READ collectionName NOTIFY scopeChanged)
+    Q_PROPERTY(bool inTrash READ inTrash WRITE setInTrash NOTIFY scopeChanged)  // what is listed: the trash
     Q_PROPERTY(QVariantList tags READ tags NOTIFY libraryChanged)  // {name, color}: those with one first, then the most used
     Q_PROPERTY(QStringList tagged READ tagged WRITE setTagged NOTIFY scopeChanged)  // only what has these
     Q_PROPERTY(QString query READ query WRITE setQuery NOTIFY scopeChanged)
@@ -80,6 +82,8 @@ public:
     QString collection() const { return collection_; }
     void setCollection(const QString& key);
     QString collectionName() const;
+    bool inTrash() const { return inTrash_; }
+    void setInTrash(bool on);
     QVariantList tags() const;
     QStringList tagged() const { return tagged_; }
     void setTagged(const QStringList& tags);
@@ -93,6 +97,7 @@ public:
     Q_INVOKABLE QVariantMap item(const QString& key) const;
     // The PDF an item opens with a tap; empty if none.
     Q_INVOKABLE QString pdfOf(const QString& key) const;
+    Q_INVOKABLE QString webOf(const QString& key) const;  // of a web page: its address (webAddress())
     Q_INVOKABLE bool fileHere(const QString& key) const;
     Q_INVOKABLE QString cover(const QString& pdf) const;  // its first page, small; empty: not here
     // A PDF is read: at `page` of `pages`. {key, title, subtitle, cover, progress} of each in `recent`.
@@ -113,6 +118,8 @@ public:
     // Android: behind what was before it, still there when it is called again. False: elsewhere.
     Q_INVOKABLE bool stepBack();
     Q_INVOKABLE void trash(const QString& key, bool trashed = true);  // an item or a note, or back from there
+    Q_INVOKABLE void erase(const QString& key);  // for good, what is in the trash; nothing else
+    Q_INVOKABLE void emptyTrash();
     // An item's fields to write in: {name, label, value, tall, main}, the creators as lines of one
     // of them. Set: what went wrong, or nothing.
     Q_INVOKABLE QVariantList fields(const QString& key) const;
@@ -120,6 +127,12 @@ public:
     // An item's tag, or a collection it is in: set or taken away
     Q_INVOKABLE void setTag(const QString& key, const QString& tag, bool on);
     Q_INVOKABLE void setFiled(const QString& key, const QString& collection, bool on);
+    // To another collection: out of the one shown, or of the only one it is in. {from, to: their
+    // keys, name: of `to`, was: it was there too}; from is empty where it is not clear which one
+    // it should leave. moveBack() takes that and undoes it.
+    Q_INVOKABLE QVariantMap move(const QString& key, const QString& to);
+    Q_INVOKABLE void moveBack(const QString& key, const QVariantMap& moved);
+    Q_INVOKABLE QString movesFrom(const QString& key) const;
     Q_INVOKABLE QString newCollection(const QString& name);  // its key; empty: not made
     Q_INVOKABLE void fetchFile(const QString& key);  // then fileReady or fileFailed
     Q_INVOKABLE QString noteTitle(const QString& key) const;
@@ -156,6 +169,8 @@ public:
     void setDownloadAll(bool all);
     bool fitsText() const;  // a PDF's words are as wide as the screen, not its page
     void setFitsText(bool on);
+    QStringList openCollections() const;
+    Q_INVOKABLE void openCollection(const QString& key, bool open);  // kept
     int lightBrightness() const;
     int darkBrightness() const;
     void setLightBrightness(int brightness);
@@ -175,6 +190,7 @@ public:
 
 signals:
     void indexChanged();
+    void openCollectionsChanged();
     void brightnessChanged();
     void libraryChanged();
     void scopeChanged();
@@ -204,6 +220,7 @@ private:
     QTimer refreshTimer_, searchTimer_;
     qint64 libraryId_ = 0;
     QString collection_, query_;
+    bool inTrash_ = false;
     QStringList tagged_;
     int sort_ = 0, revision_ = 0;
     bool signingIn_ = false, syncFailed_ = false;

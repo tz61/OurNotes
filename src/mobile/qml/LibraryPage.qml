@@ -9,7 +9,7 @@ AppPage {
     reach: 0
     ground: Theme.paper
 
-    readonly property string scope: App.collection === "" ? qsTr("All Items") : App.collectionName
+    readonly property string scope: App.inTrash ? qsTr("Trash") : App.collection === "" ? qsTr("All Items") : App.collectionName
     readonly property var orders: [qsTr("Newest First"), qsTr("By Title"), qsTr("By Author"), qsTr("By Year")]
     readonly property string state_: !App.signedIn ? "" : App.syncing ? qsTr("Syncing…") : App.syncFailed ? qsTr("Sync failed")
         : window.synced
@@ -31,7 +31,7 @@ AppPage {
     function keyed(event) {  // a keyboard's
         if (event.matches(StandardKey.Find))
             seek()
-        else if (event.matches(StandardKey.New) && App.editable)
+        else if (event.matches(StandardKey.New) && App.editable && !App.inTrash)
             window.newNote("")
         else
             return false
@@ -42,7 +42,7 @@ AppPage {
             clearSearch()
         } else if (App.tagged.length > 0) {
             App.tagged = []
-        } else if (App.collection !== "") {
+        } else if (App.collection !== "" || App.inTrash) {
             App.collection = ""
         } else {
             return false
@@ -62,7 +62,7 @@ AppPage {
             target: window
             function onWideChanged() { if (window.wide) drawer.close() }
         }
-        interactive: !window.wide && page.visible && page.x === 0
+        interactive: !window.wide && page.visible && page.x === 0 && !aside_.row
         dragMargin: interactive ? window.width : 0  // from anywhere on this page
         T.Overlay.modal: Rectangle {
             color: Theme.shade
@@ -95,6 +95,76 @@ AppPage {
             width: parent.width - aside.width
             height: parent.height
 
+            // A row moved to the left by a finger: Move and Delete; all the way: deleted
+            SwipeBack {
+                id: aside_
+                objectName: "rowSwipe"
+                anchors.fill: parent
+                property Item row: null
+                property real from: 0
+                active: App.editable && !settling.running
+                reach: width
+                ways: row ? SwipeBack.Either : SwipeBack.Leftwards
+                onSwipingChanged: {
+                    if (!swiping)
+                        return
+                    const at = mapToItem(list, start.x, start.y)
+                    const one = at.y < bar.height ? null : list.itemAt(list.contentX + at.x, list.contentY + at.y)
+                    if (row && row !== one)
+                        close()
+                    row = one
+                    from = one ? one.aside : 0
+                }
+                onMoved: dx => {
+                    if (!row)
+                        return
+                    row.aside = Math.min(0, from + dx)
+                    row.far = !App.inTrash && -row.aside > Math.max(row.buttonsWidth + 70, Math.min(row.width * 0.6, 400))
+                }
+                onEnded: (back, velocity) => {
+                    if (!row)
+                        return
+                    if (row.far)
+                        settle(-row.width)
+                    else
+                        settle(velocity < -300 || (velocity < 250 && row.aside < -row.buttonsWidth * 0.45) ? -row.buttonsWidth : 0)
+                }
+                function settle(to) {
+                    settling.to = to
+                    settling.restart()
+                }
+                function close() {  // at once
+                    settling.stop()
+                    if (row) {
+                        row.aside = 0
+                        row.far = false
+                    }
+                    row = null
+                }
+                NumberAnimation {
+                    id: settling
+                    target: aside_.row
+                    property: "aside"
+                    duration: 200
+                    easing.type: Easing.OutCubic
+                    onFinished: {
+                        const row = aside_.row
+                        if (!row)
+                            return
+                        if (row.far) {
+                            const key = row.key
+                            aside_.close()
+                            window.trash(key)
+                        } else if (row.aside === 0) {
+                            aside_.close()
+                        }
+                    }
+                }
+                Connections {
+                    target: list
+                    function onMovementStarted() { if (aside_.row) aside_.settle(0) }
+                }
+
             TopList {
                 id: list
                 objectName: "items"
@@ -113,6 +183,7 @@ AppPage {
                 onGoneChanged: if (dragging) pulls = gone < -84
 
                 header: Column {
+                    readonly property bool movesSideways: true  // (what was read last; the search's text)
                     width: list.width
                     topPadding: 2
                     property alias search: search
@@ -125,16 +196,15 @@ AppPage {
                         onClicked: drawer.open()
                         Accessible.name: heading.text
                         contentItem: Item {
-                            Text {
+                            Name {
                                 id: heading
                                 objectName: "scopeTitle"
-                                width: Math.min(implicitWidth, parent.width - 30)
+                                room: parent.width - 30
+                                width: Math.min(implicitWidth, room)
                                 text: page.scope
-                                textFormat: Text.PlainText
-                                color: Theme.ink
-                                font.pixelSize: Theme.large
+                                usual: Theme.large
+                                small: 21
                                 font.weight: Font.Bold
-                                elide: Text.ElideRight
                                 Icon {
                                     visible: !window.wide
                                     x: parent.width + 6
@@ -155,7 +225,7 @@ AppPage {
                         property real less: cancel.shown ? cancel.width - Theme.pad : 0
                         Behavior on less { NumberAnimation { duration: 180; easing.type: Easing.OutCubic } }
                         width: parent.width - 2 * Theme.pad - less
-                        hint: App.collection === "" ? qsTr("Titles, authors, notes…") : qsTr("Search %1").arg(App.collectionName)
+                        hint: App.inTrash ? qsTr("Search the trash") : App.collection === "" ? qsTr("Titles, authors, notes…") : qsTr("Search %1").arg(App.collectionName)
                         onTypedChanged: App.query = typed
                         Component.onCompleted: page.searches = search
                         T.AbstractButton {
@@ -213,7 +283,7 @@ AppPage {
                     Column {
                         objectName: "recent"
                         width: parent.width
-                        visible: App.collection === "" && App.tagged.length === 0 && search.typed === "" && App.recent.length > 0
+                        visible: App.collection === "" && !App.inTrash && App.tagged.length === 0 && search.typed === "" && App.recent.length > 0
                         Text {
                             leftPadding: Theme.pad
                             topPadding: 12
@@ -299,6 +369,21 @@ AppPage {
 
                     Item {
                         width: parent.width
+                        height: 58
+                        visible: App.inTrash && App.editable && list.count > 0 && search.typed === ""
+                        PillButton {
+                            objectName: "emptyTrash"
+                            x: Theme.pad
+                            y: 8
+                            width: parent.width - 2 * Theme.pad
+                            kind: "danger"
+                            icon_: "trash"
+                            text: qsTr("Empty Trash…")
+                            onClicked: { erase.key = ""; erase.open() }
+                        }
+                    }
+                    Item {
+                        width: parent.width
                         height: 42
                         visible: list.count > 0
                         Text {
@@ -370,7 +455,7 @@ AppPage {
                             color: Theme.tint
                             Icon {
                                 anchors.centerIn: parent
-                                name: App.query !== "" ? "search" : App.signedIn ? App.syncing ? "sync" : "folder" : "cloud"
+                                name: App.query !== "" ? "search" : App.inTrash ? "trash" : App.signedIn ? App.syncing ? "sync" : "folder" : "cloud"
                                 size: 38
                                 color: Theme.accent
                                 property real turn: 0
@@ -387,7 +472,7 @@ AppPage {
                             topPadding: 6
                             horizontalAlignment: Text.AlignHCenter
                             wrapMode: Text.Wrap
-                            text: App.query !== "" ? qsTr("Nothing Found") : App.syncing ? qsTr("Getting Your Library…")
+                            text: App.query !== "" ? qsTr("Nothing Found") : App.inTrash ? qsTr("The Trash Is Empty") : App.syncing ? qsTr("Getting Your Library…")
                                 : App.signedIn ? qsTr("Nothing Here Yet") : qsTr("Your Library, Here Too")
                             color: Theme.ink
                             font.pixelSize: Theme.title
@@ -398,7 +483,8 @@ AppPage {
                             horizontalAlignment: Text.AlignHCenter
                             wrapMode: Text.Wrap
                             lineHeight: 1.2
-                            text: App.query !== "" ? qsTr("No title, author, note or comment has these words.") : App.syncing ? App.syncStatus
+                            text: App.query !== "" ? qsTr("No title, author, note or comment has these words.")
+                                : App.inTrash ? qsTr("What you delete comes here first, and can be restored.") : App.syncing ? App.syncStatus
                                 : App.signedIn ? qsTr("What you add on a computer appears here after a sync.")
                                 : qsTr("Sign in to the server your computers sync with, and your papers, notes and highlights come here. Or start with a PDF of this device.")
                             textFormat: Text.PlainText
@@ -409,7 +495,7 @@ AppPage {
                         PillButton {
                             objectName: "signInButton"
                             anchors.horizontalCenter: parent.horizontalCenter
-                            visible: !App.signedIn && App.query === ""
+                            visible: !App.signedIn && App.query === "" && !App.inTrash
                             width: 200
                             text: qsTr("Sign In")
                             onClicked: window.openSettings()
@@ -417,7 +503,7 @@ AppPage {
                         PillButton {
                             objectName: "firstPdf"
                             anchors.horizontalCenter: parent.horizontalCenter
-                            visible: !App.syncing && App.query === "" && App.editable
+                            visible: !App.syncing && App.query === "" && App.editable && !App.inTrash
                             width: 200
                             kind: "quiet"
                             text: qsTr("Add a PDF")
@@ -428,8 +514,40 @@ AppPage {
 
                 delegate: ListRow {
                     width: list.width
-                    onClicked: window.openItem(key)
-                    onPressAndHold: window.openDetails(key)
+                    id: line
+                    held: menu.visible && menu.key === key
+                    // (a touch while the buttons of one are out puts them away)
+                    trashed: App.inTrash
+                    onClicked: aside_.row ? aside_.settle(0) : !App.inTrash ? window.openItem(key)
+                        : App.editable ? menu.about(line, pressX, pressY) : undefined
+                    onPressAndHold: {
+                        if (aside_.row)
+                            aside_.settle(0)
+                        else if (App.editable)
+                            menu.about(line, pressX, pressY)
+                        else if (!App.inTrash)
+                            window.openDetails(key)
+                    }
+                    onRemove: {
+                        const it = key
+                        if (App.inTrash) {
+                            aside_.settle(0)
+                            erase.about(it, title)
+                        } else {
+                            aside_.close()
+                            window.trash(it)
+                        }
+                    }
+                    onMove: {
+                        const it = key
+                        if (App.inTrash) {
+                            aside_.close()
+                            window.restore(it)
+                        } else {
+                            aside_.settle(0)
+                            filing.about(it)
+                        }
+                    }
                     onMore: window.openDetails(key)
                     onPlace: foundAt.note !== undefined ? window.openNote(foundAt.note)
                            : foundAt.words !== undefined ? window.openWords(foundAt.file, foundAt.words, foundAt.page)
@@ -437,6 +555,55 @@ AppPage {
                 }
 
                 T.ScrollIndicator.vertical: Slim {}
+            }
+            }
+
+            PopMenu {  // of a row that was held
+                id: menu
+                objectName: "rowMenu"
+                property string key
+                property string title
+                property bool note
+                function about(row, x_, y_) {
+                    key = row.key
+                    title = row.title
+                    note = row.kind === "note"
+                    const at = row.mapToItem(parent, x_, y_)
+                    // beside the finger, not under it
+                    const above = at.y + 14 + implicitHeight > parent.height - window.safeBottom - 10
+                    x = Math.max(10, Math.min(at.x - width / 2, parent.width - width - 10))
+                    y = above ? at.y - 14 - implicitHeight : at.y + 14
+                    transformOrigin = above ? T.Popup.Bottom : T.Popup.Top
+                    open()
+                }
+                implicitHeight: height
+                MenuRow { menu: menu; objectName: "rowDetails"; visible: !menu.note && !App.inTrash; icon_: "info"; text: qsTr("Details"); onClicked: window.openDetails(menu.key) }
+                MenuRow { menu: menu; objectName: "rowMove"; visible: !App.inTrash; icon_: "folder"; text: qsTr("Move to Collection…"); onClicked: filing.about(menu.key) }
+                MenuRow { menu: menu; objectName: "rowTrash"; visible: !App.inTrash; icon_: "trash"; danger: true; text: qsTr("Move to Trash"); onClicked: window.trash(menu.key) }
+                MenuRow { menu: menu; objectName: "rowRestore"; visible: App.inTrash; icon_: "undo"; text: qsTr("Restore"); onClicked: window.restore(menu.key) }
+                MenuRow { menu: menu; objectName: "rowErase"; visible: App.inTrash; icon_: "trash"; danger: true; text: qsTr("Delete Permanently…"); onClicked: erase.about(menu.key, menu.title) }
+            }
+            AskDialog {
+                id: erase
+                objectName: "askErase"
+                property string key  // empty: all there is in the trash
+                property string named
+                function about(key_, title_) { key = key_; named = title_; open() }
+                title: key === "" ? qsTr("Empty the Trash?") : qsTr("Delete Permanently?")
+                words: (key === "" ? qsTr("All that is in the trash is deleted, with its notes and files.") : qsTr("\"%1\" is deleted, with its notes and files.").arg(named))
+                    + " " + (App.signedIn ? qsTr("From your other devices too, once they sync. This cannot be undone.") : qsTr("This cannot be undone."))
+                yes: qsTr("Delete")
+                danger: true
+                onAccepted: key === "" ? App.emptyTrash() : App.erase(key)
+            }
+            FilingSheet {
+                id: filing
+                key: ""
+                function about(key_) {
+                    key = key_
+                    item = App.item(key_)
+                    move()
+                }
             }
 
             // pulled down: let go to sync
@@ -483,7 +650,7 @@ AppPage {
                 }
                 IconButton {
                     objectName: "addButton"
-                    visible: App.editable
+                    visible: App.editable && !App.inTrash
                     name: "plus"
                     label: qsTr("Add")
                     onClicked: adds.open()
