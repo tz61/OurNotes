@@ -82,6 +82,10 @@ App::App(QObject* parent) : QObject(parent), items_(this)
         }
         emit syncChanged();
     });
+    connect(&sync_, &gui::SyncController::filesDownloaded, this, [this] {
+        items_.fileChanged({});
+        refreshTimer_.start();  // (what shows an item says whether its files are here)
+    });
     connect(&sync_, &gui::SyncController::fileDownloaded, this,
             [this](qint64, const QString& key, bool ok, const QString& error) {
                 items_.fileChanged(key);
@@ -95,8 +99,11 @@ App::App(QObject* parent) : QObject(parent), items_(this)
     // lets it run.
     if (auto* app = qobject_cast<QGuiApplication*>(QCoreApplication::instance()))
         connect(app, &QGuiApplication::applicationStateChanged, this, [this](Qt::ApplicationState state) {
-            if (signedIn() && (state == Qt::ApplicationActive || (unsent_ && !sync_.isRunning())))
-                sync_.syncNow();
+            // (once what else hears of it has saved what it had: a note, the page read, its time)
+            QMetaObject::invokeMethod(this, [this, state] {
+                if (signedIn() && (state == Qt::ApplicationActive || (unsent_ && !sync_.isRunning())))
+                    sync_.syncNow();
+            }, Qt::QueuedConnection);
         });
     // the time PDFs are read, with the user's other computers'
 #ifdef Q_OS_ANDROID
@@ -170,6 +177,7 @@ void App::setLibraryId(qint64 id)
     loadItems();
     emit libraryChanged();
     emit scopeChanged();
+    emit recentChanged();
 }
 
 QString App::libraryName() const
@@ -340,6 +348,7 @@ QVariantMap App::item(const QString& key) const
             {"tags", tags},
             {"collections", in},
             {"child", !jstr(*d, "parentItem").empty()},
+            {"trashed", jbool(*d, "deleted") || jint(*d, "deleted") != 0},
             {"kind", qs(type)},
             {"fields", fields},
             {"pdf", pdf},

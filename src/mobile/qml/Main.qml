@@ -190,7 +190,7 @@ ApplicationWindow {
                 swipe.over = null
                 swipe.under = null
                 if (back && stack.currentItem === over) {
-                    stack.pop(null, StackView.Immediate)
+                    stack.popCurrentItem(StackView.Immediate)
                     under.x = 0
                     under.dim = 0
                 } else if (stack.currentItem === over) {

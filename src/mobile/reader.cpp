@@ -130,6 +130,11 @@ Reader::Reader(QObject* parent) : QObject(parent), model_(this)
     placeTimer_.setSingleShot(true);
     placeTimer_.setInterval(1500);
     connect(&placeTimer_, &QTimer::timeout, this, &Reader::sharePlace);
+    if (auto* app = qobject_cast<QGuiApplication*>(QCoreApplication::instance()))
+        connect(app, &QGuiApplication::applicationStateChanged, this, [this](Qt::ApplicationState state) {
+            if (state != Qt::ApplicationActive && placeTimer_.isActive())
+                sharePlace();  // (the system may end it while it is away)
+        });
     dark_ = gui::darkPdfPages();
     // a sync brought changes, or another part of the app made them
     reloadTimer_.setSingleShot(true);

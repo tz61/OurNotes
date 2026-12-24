@@ -1143,10 +1143,13 @@ Json modsToItem(const std::string& xml, const std::string& isbn)
                 name = unpunctuated(xmlText(part.inner));
         if (name.empty())
             continue;
-        auto role = toLower(xmlChildText(n.inner, "roleTerm"));
-        auto type = startsWith(role, "edit") || role == "edt" ? "editor"
-                    : startsWith(role, "transl") || role == "trl" ? "translator"
-                    : role.empty() || role == "author" || role == "aut" || role == "creator" ? "author" : "contributor";
+        auto role = trim(toLower(xmlChildText(n.inner, "roleTerm")));  // ("joint author.", "ed.")
+        while (endsWith(role, ".") || endsWith(role, ","))
+            role.pop_back();
+        auto type = startsWith(role, "edit") || endsWith(role, " editor") || role == "ed" || role == "edt" ? "editor"
+                    : startsWith(role, "transl") || role == "tr" || role == "trl" ? "translator"
+                    : role.empty() || role == "aut" || role == "creator" || endsWith(role, "author") ? "author"
+                                                                                                    : "contributor";
         auto comma = name.find(',');
         if (xmlAttr(n.attrs, "type") != "personal" || comma == std::string::npos)
             addCreator(item, type, literalName(name));

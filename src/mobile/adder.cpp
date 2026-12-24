@@ -9,7 +9,6 @@
 #include <QThreadPool>
 
 #include <memory>
-#include <utility>
 
 #include "core/hash.h"
 #include "gui/app_context.h"
@@ -25,11 +24,22 @@ using gui::ss;
 
 namespace {
 
+// What waits for the network has threads of its own: the others open PDFs
+QThreadPool* pool()
+{
+    static QThreadPool* p = [] {
+        auto* p = new QThreadPool(QCoreApplication::instance());
+        p->setMaxThreadCount(3);
+        return p;
+    }();
+    return p;
+}
+
 // `work` on another thread, then `done` with what it gave here
 template <class T>
 void apart(Adder* self, std::function<T()> work, std::function<void(T)> done)
 {
-    QThreadPool::globalInstance()->start([self = QPointer<Adder>(self), work, done] {
+    pool()->start([self = QPointer<Adder>(self), work, done] {
         auto result = std::make_shared<T>(work());
         QMetaObject::invokeMethod(QCoreApplication::instance(), [self, result, done] {
             if (self)
@@ -71,10 +81,16 @@ Copied copyIn(const QUrl& url, bool remove)
         for (QByteArray part; c.error.isEmpty() && !(part = in.read(1 << 20)).isEmpty();)
             if (out.write(part) != part.size())
                 c.error = out.errorString();
+        if (c.error.isEmpty() && in.error() != QFileDevice::NoError)  // (a cloud's, cut off: not the file's end)
+            c.error = in.errorString();
+        if (c.error.isEmpty() && !out.flush())
+            c.error = out.errorString();
     }
     in.close();
-    if (remove && c.error.isEmpty())
+    if (remove) {  // whatever came of it: the app it is from has it, and it would fail each time
         QFile::remove(in.fileName());
+        QDir().rmdir(QFileInfo(in).path());
+    }
     return c;
 }
 
@@ -108,27 +124,43 @@ void Adder::setBusy(int by)
     emit changed();
 }
 
-// Android: the app's ShareActivity puts them there; iOS: the system.
-QStringList Adder::inboxes()
+// Android: the app's ShareActivity puts them there, each in a folder of its own; iOS: the system.
+QStringList& Adder::inboxes()
 {
-    return {QStandardPaths::writableLocation(QStandardPaths::AppDataLocation) + "/inbox",
-            QStandardPaths::writableLocation(QStandardPaths::DocumentsLocation) + "/Inbox"};
+    static QStringList boxes{
+#if defined(Q_OS_ANDROID) || defined(Q_OS_IOS)
+        QStandardPaths::writableLocation(QStandardPaths::AppDataLocation) + "/inbox",
+        QStandardPaths::writableLocation(QStandardPaths::DocumentsLocation) + "/Inbox",
+#endif
+    };
+    return boxes;
 }
 
 void Adder::takeIn()
 {
     if (!library_ || !AppContext::get().editable(library_))
         return;
-#if defined(Q_OS_ANDROID) || defined(Q_OS_IOS)
-    auto boxes = inboxes();
-    static bool first = true;
-    if (std::exchange(first, false))  // (what was being taken when the app ended)
-        for (auto& box : inboxes())
-            boxes << box + "/taken";
-    for (auto& box : boxes)
-        for (auto& f : QDir(box).entryInfoList({"*.pdf"}, QDir::Files))
-            take(QUrl::fromLocalFile(f.absoluteFilePath()), true);
-#endif
+    auto taken = inboxes().isEmpty() ? QString() : inboxes().front() + "/taken";  // (in iOS's own nothing can be made)
+    for (auto& box : inboxes()) {
+        QStringList folders{box};
+        for (auto& d : QDir(box).entryInfoList(QDir::Dirs | QDir::NoDotAndDotDot))
+            if (d.fileName() != "taken")
+                folders << d.absoluteFilePath();
+        if (!began_)  // (what was being taken when the app ended)
+            for (auto& d : QDir(box + "/taken").entryInfoList(QDir::Dirs | QDir::NoDotAndDotDot))
+                folders << d.absoluteFilePath();
+        for (auto& folder : folders)
+            for (auto& f : QDir(folder).entryInfoList({"*.pdf"}, QDir::Files)) {
+                // out of the box at once: it is not taken twice
+                QDir aside(taken + '/' + qs(randomToken(6)));
+                auto to = aside.filePath(f.fileName());
+                bool moved = aside.mkpath(".") && QFile::rename(f.absoluteFilePath(), to);
+                take(QUrl::fromLocalFile(moved ? to : f.absoluteFilePath()), true);
+                if (folder != box)
+                    QDir().rmdir(folder);  // (if it is empty now)
+            }
+    }
+    began_ = true;
 }
 
 void Adder::addPdf(const QUrl& file) { take(file, false); }
@@ -140,19 +172,7 @@ void Adder::take(const QUrl& file, bool remove)
     setBusy(1);
     auto library = library_;
     auto collection = ss(collection_);
-    // (taken out of the box at once: it is not taken twice)
-    auto from = file;
-    if (remove) {
-        QFileInfo f(file.toLocalFile());
-        QDir box = f.dir();
-        if (box.dirName() != "taken" && (box.exists("taken") || box.mkdir("taken"))) {
-            auto aside = box.filePath("taken/" + f.fileName());
-            QFile::remove(aside);
-            if (QFile::rename(f.filePath(), aside))
-                from = QUrl::fromLocalFile(aside);
-        }
-    }
-    apart<Copied>(this, [from, remove] { return copyIn(from, remove); }, [this, library, collection](Copied copied) {
+    apart<Copied>(this, [file, remove] { return copyIn(file, remove); }, [this, library, collection](Copied copied) {
         std::string key;
         if (copied.error.isEmpty()) {
             try {

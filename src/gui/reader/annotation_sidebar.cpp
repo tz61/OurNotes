@@ -210,10 +210,12 @@ void AnnotationCard::focusComment()
 
 bool AnnotationCard::eventFilter(QObject* watched, QEvent* e)
 {
-    if (watched == comment_ && e->type() == QEvent::FocusOut &&
-        static_cast<QFocusEvent*>(e)->reason() != Qt::PopupFocusReason) {
-        editing_ = false;
-        QMetaObject::invokeMethod(this, &AnnotationCard::refresh, Qt::QueuedConnection);  // once it is saved
+    if (watched == comment_ && e->type() == QEvent::FocusOut) {
+        auto reason = static_cast<QFocusEvent*>(e)->reason();
+        if (reason != Qt::PopupFocusReason && reason != Qt::ActiveWindowFocusReason) {  // (it comes back from these)
+            editing_ = false;
+            QMetaObject::invokeMethod(this, &AnnotationCard::refresh, Qt::QueuedConnection);  // once it is saved
+        }
     }
     if (watched == formulas_ && e->type() == QEvent::MouseButtonRelease && !comment_->isReadOnly())
         focusComment();

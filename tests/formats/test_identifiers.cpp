@@ -160,6 +160,8 @@ TEST_CASE("a book in a library catalogue's answer (MODS) as an item")
             <role><roleTerm type="text">author</roleTerm></role></name>
         <name type="personal"><namePart>Roe, Jane</namePart><role><roleTerm type="text">editor.</roleTerm></role></name>
         <name type="corporate"><namePart>Institute of Things</namePart></name>
+        <name type="personal"><namePart>Doe, John</namePart><role><roleTerm type="text">joint author.</roleTerm></role></name>
+        <name type="personal"><namePart>Poe, Ann</namePart><role><roleTerm type="text">author of introduction</roleTerm></role></name>
         <originInfo><place><placeTerm type="code">mau</placeTerm></place><dateIssued encoding="marc">2016</dateIssued></originInfo>
         <originInfo eventType="publication"><place><placeTerm type="text">Cambridge, Massachusetts :</placeTerm></place>
             <agent><namePart>The MIT Press,</namePart></agent><dateIssued>[2016]</dateIssued><edition>2nd ed.</edition></originInfo>
@@ -170,10 +172,12 @@ TEST_CASE("a book in a library catalogue's answer (MODS) as an item")
     CAPTURE(item.dump(2));
     CHECK(item["itemType"] == "book");
     CHECK(item["title"] == "The art of theory: an & introduction");
-    REQUIRE(item["creators"].size() == 3);
+    REQUIRE(item["creators"].size() == 5);
     CHECK(item["creators"][0] == Json{{"creatorType", "author"}, {"firstName", "Ian"}, {"lastName", "Goodfellow"}});
     CHECK(item["creators"][1]["creatorType"] == "editor");
     CHECK(item["creators"][2]["name"] == "Institute of Things");
+    CHECK(item["creators"][3] == Json{{"creatorType", "author"}, {"firstName", "John"}, {"lastName", "Doe"}});
+    CHECK(item["creators"][4]["creatorType"] == "contributor");
     CHECK(item["publisher"] == "The MIT Press");
     CHECK(item["place"] == "Cambridge, Massachusetts");
     CHECK(item["date"] == "2016");

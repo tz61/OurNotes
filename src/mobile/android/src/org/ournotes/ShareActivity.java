@@ -18,6 +18,7 @@ import java.io.InputStream;
 import java.io.OutputStream;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.UUID;
 
 /**
  * PDFs that other apps share, or open, with OurNotes: into its inbox (see Adder), then the app.
@@ -71,7 +72,8 @@ public class ShareActivity extends Activity {
     }
 
     private void take(Uri uri) {
-        File box = new File(getFilesDir(), "inbox");
+        // (a folder for each: two may have one name)
+        File box = new File(getFilesDir(), "inbox/" + UUID.randomUUID());
         box.mkdirs();
         String name = nameOf(uri).replaceAll("[\\\\/:*?\"<>|\\p{Cntrl}]", "_");
         if (!name.toLowerCase().endsWith(".pdf"))
@@ -85,6 +87,7 @@ public class ShareActivity extends Activity {
                 out.write(buffer, 0, n);
         } catch (Exception e) {
             part.delete();
+            box.delete();
             return;
         }
         part.renameTo(new File(box, name));

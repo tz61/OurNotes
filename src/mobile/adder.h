@@ -38,7 +38,7 @@ public:
     Q_INVOKABLE bool addByIdentifier(const QString& text);
     // What other apps have handed over (Share, Open With) waits in a folder: into the library
     Q_INVOKABLE void takeIn();
-    static QStringList inboxes();
+    static QStringList& inboxes();  // (none on a computer; tests put their own)
 
 signals:
     void changed();
@@ -52,6 +52,7 @@ private:
     qint64 library_ = 0;
     QString collection_;
     int busy_ = 0;
+    bool began_ = false;  // taken in once since the app began
 };
 
 } // namespace on::mobile

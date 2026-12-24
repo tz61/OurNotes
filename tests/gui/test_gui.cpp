@@ -9233,6 +9233,12 @@ TEST_CASE("reader: a comment's formulas are drawn in the list of annotations, it
     QTest::mouseClick(drawn, Qt::LeftButton);
     CHECK(QTest::qWaitFor([&] { return source->isVisible() && source->hasFocus(); }));
     CHECK_FALSE(drawn->isVisible());
+    // another window in front for a while: it is still being written
+    QFocusEvent away(QEvent::FocusOut, Qt::ActiveWindowFocusReason), back(QEvent::FocusIn, Qt::ActiveWindowFocusReason);
+    QApplication::sendEvent(source, &away);
+    QTest::qWait(30);
+    CHECK(source->isVisible());
+    QApplication::sendEvent(source, &back);
     QTest::keyClicks(source, " yes");
     bar.findChild<QLineEdit*>()->setFocus();
     REQUIRE(changed.size() == 1);

@@ -11,7 +11,7 @@ AppPage {
     readonly property string address: item.doi ? "https://doi.org/" + item.doi : /^https?:/.test(item.url ?? "") ? item.url : ""
     function load() {
         const it = App.item(key)
-        if (it.key === undefined)
+        if (it.key === undefined || it.trashed)
             window.gone(page)
         else
             item = it

@@ -17,6 +17,7 @@
 #include <QQuickWindow>
 #include <QRegularExpression>
 #include <QStyleHints>
+#include <QSignalSpy>
 #include <QTest>
 #include <QTextBlock>
 #include <QTextDocument>
@@ -922,6 +923,35 @@ TEST_CASE("a note: formulas by the dialog, what is pasted, pictures, links")
     note->setLink("example.org");
     note->save();
     CHECK(noteOf(rig, key).find("<a href=\"https://example.org\">example.org</a>") != std::string::npos);
+    CHECK(noteOf(rig, key).find("example.org</a> </p>") != std::string::npos);  // (and no second formula)
+    // words made a link: what is written after them is none, what is written in them is
+    REQUIRE(QTest::qWaitFor([&] { return text->hasActiveFocus(); }));
+    enter(rig);
+    commit(rig, "see paper");
+    int end = text->property("cursorPosition").toInt();
+    QMetaObject::invokeMethod(text, "select", Q_ARG(int, end - 5), Q_ARG(int, end));
+    note->setLink("example.com");
+    commit(rig, " for");
+    commit(rig, " details");
+    text->setProperty("cursorPosition", end - 2);
+    commit(rig, "p");
+    note->save();
+    CAPTURE(noteOf(rig, key));
+    CHECK(noteOf(rig, key).find("<p>see <a href=\"https://example.com\">papper</a> for details</p>") != std::string::npos);
+    text->setProperty("cursorPosition", end + 1 + 12);
+    // a formula or a list made of what was typed, and undone: it stays what was typed
+    enter(rig);
+    commit(rig, "from $5-$");
+    note->save();
+    REQUIRE(noteOf(rig, key).find("<span class=\"math\">$5-$</span>") != std::string::npos);
+    QMetaObject::invokeMethod(text, "undo");
+    QTest::qWait(50);
+    note->save();
+    CHECK(noteOf(rig, key).find("<p>from $5-$</p>") != std::string::npos);
+    CHECK(text->property("canRedo").toBool());
+    commit(rig, " to");
+    note->save();
+    CHECK(noteOf(rig, key).find("<p>from $5-$ to</p>") != std::string::npos);
     // a picture: stored beside the note
     QImage big(3000, 1500, QImage::Format_RGB32);
     big.fill(QColor(120, 160, 210));
@@ -999,6 +1029,32 @@ TEST_CASE("papers added on the phone: a PDF, looked up, and by its DOI")
         REQUIRE(QTest::qWaitFor([&] { return adder->busy() == 0; }));
         CHECK(rows(3));
         CHECK_FALSE(adder->addByIdentifier("nothing"));
+
+        // handed over by other apps: two of one name, one that is no PDF (it does not come again)
+        auto box = rig.dir / "inbox";
+        for (auto* d : {"a", "b", "c"})
+            fs::create_directories(box / d);
+        writeSamplePdf(box / "a" / "paper.pdf");
+        writeSamplePdf(box / "b" / "paper.pdf");
+        writeSamplePdf(box / "third.pdf");
+        writeFileAtomic(box / "c" / "page.pdf", "<html>");
+        writeFileAtomic(box / "c" / "coming.pdf.part", "%PDF");
+        Adder::inboxes() = {qpath(box)};
+        QStringList failures;
+        QObject::connect(adder, &Adder::failed, [&](const QString& why) { failures << why; });
+        adder->takeIn();
+        adder->takeIn();
+        REQUIRE(QTest::qWaitFor([&] { return adder->busy() == 0; }));
+        CHECK(rows(6));
+        CHECK(failures.size() == 1);
+        adder->takeIn();
+        CHECK(adder->busy() == 0);
+        int left = 0;
+        for (auto& e : fs::recursive_directory_iterator(box))
+            left += e.is_regular_file();
+        CHECK(left == 1);  // (what is still being written)
+        CHECK_FALSE(fs::exists(box / "a"));
+        Adder::inboxes().clear();
     }
     Adder::services() = before;
 }
@@ -1125,6 +1181,17 @@ TEST_CASE("an item's tags and collections, changed on its page")
     // the collection shown by its name on the page
     QMetaObject::invokeMethod(rig.find("collection"), "clicked");
     CHECK(QTest::qWaitFor([&] { return rig.app->collectionName() == "Waves"; }));
+    // into the trash: its page is left, and comes with Undo to the list again
+    QTest::qWait(500);
+    QMetaObject::invokeMethod(rig.window, "openDetails", Q_ARG(QVariant, qs(key)));
+    QTest::qWait(500);
+    REQUIRE(rig.find("itemPage"));
+    QMetaObject::invokeMethod(rig.window, "trash", Q_ARG(QVariant, qs(key)));
+    REQUIRE(QTest::qWaitFor([&] { return rig.find("itemPage") == nullptr; }));
+    CHECK(rig.app->items()->rowCount() == 0);
+    QTest::qWait(400);
+    rig.touch("toastAction");
+    CHECK(QTest::qWaitFor([&] { return rig.app->items()->rowCount() == 1; }));
 }
 
 TEST_CASE("reader: the PDF for another app, with what was marked in it")
@@ -1211,6 +1278,14 @@ TEST_CASE("the page read and the time of it are shared with the user's computers
     rig.openPdf(a);
     REQUIRE(QTest::qWaitFor([&] { return rig.view()->property("page").toInt() == 3; }));
     // scrolled here: told the others, once it stays
+    QMetaObject::invokeMethod(rig.view(), "goTo", Q_ARG(QVariant, rig.reader->pageTop(1)));
+    REQUIRE(QTest::qWaitFor([&] { return rig.lib.setting(rig.library, "lastPageIndex_" + a) == Json(1); }));
+    // or at once when the app is left, which may be its end
+    QMetaObject::invokeMethod(rig.view(), "goTo", Q_ARG(QVariant, rig.reader->pageTop(3)));
+    REQUIRE(QTest::qWaitFor([&] { return rig.lib.readerState(a).value("pageIndex", Json()) == Json(3); }));
+    CHECK(rig.lib.setting(rig.library, "lastPageIndex_" + a) == Json(1));
+    emit qApp->applicationStateChanged(Qt::ApplicationSuspended);
+    CHECK(rig.lib.setting(rig.library, "lastPageIndex_" + a) == Json(3));
     QMetaObject::invokeMethod(rig.view(), "goTo", Q_ARG(QVariant, rig.reader->pageTop(1)));
     REQUIRE(QTest::qWaitFor([&] { return rig.lib.setting(rig.library, "lastPageIndex_" + a) == Json(1); }));
     // and the time, once it is left
@@ -1367,6 +1442,22 @@ TEST_CASE("a finger from the left side takes a page back, and is followed by it"
     CHECK(under->x() == 0);
     CHECK(under->property("dim").toReal() == 0);
 
+    // three deep: to the page under it, no further
+    QMetaObject::invokeMethod(rig.window, "openDetails", Q_ARG(QVariant, qs(item)));
+    QTest::qWait(500);
+    rig.openPdf(pdf);
+    press({8, 500});
+    slide({8, 500}, {330, 500}, 16);
+    release({330, 500});
+    REQUIRE(QTest::qWaitFor([&] { auto* p = rig.find("readerPage"); return !p || !p->isVisible(); }));
+    REQUIRE(settled());
+    REQUIRE(rig.find("itemPage"));
+    CHECK(rig.find("itemPage")->isVisible());
+    CHECK(rig.find("itemPage")->x() == 0);
+    CHECK(rig.find("stack")->property("depth").toInt() == 2);
+    QMetaObject::invokeMethod(rig.window, "back");
+    QTest::qWait(500);
+
     // in the reader from its side only: elsewhere a finger draws
     rig.openPdf(pdf);
     rig.reader->setTool(Reader::Ink);
@@ -1413,6 +1504,18 @@ TEST_CASE("what was read last, at its place; light and dark by choice")
     CHECK(recent[1].toMap()["progress"].toReal() == doctest::Approx(0.5).epsilon(0.1));
     CHECK(rig.find("recent")->isVisible());
     rig.shot("recent");
+    // another library has its own
+    auto group = rig.lib.createLibrary("Group", "group");
+    QSignalSpy others(rig.app, &App::recentChanged);
+    rig.app->setLibraryId(group);
+    CHECK(others.count() == 1);
+    CHECK(rig.app->recent().isEmpty());
+    rig.app->setLibraryId(rig.library);
+    CHECK(rig.app->recent().size() == 2);
+    // files brought by a sync: the rows are asked for them again
+    QSignalSpy again(rig.app->items(), &QAbstractItemModel::dataChanged);
+    emit rig.app->controller().filesDownloaded();
+    CHECK(again.count() == 1);
     // the covers are drawn, and kept
     REQUIRE(QTest::qWaitFor([&] {
         std::error_code ec;

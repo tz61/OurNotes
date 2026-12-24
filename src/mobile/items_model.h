@@ -23,7 +23,7 @@ public:
     QHash<int, QByteArray> roleNames() const override;
 
     void load(int64_t libraryId, const std::string& collection, const QStringList& tags, const QString& query, Sort sort);
-    void fileChanged(const QString& attachment);  // downloaded, or replaced
+    void fileChanged(const QString& attachment);  // downloaded, or replaced; empty: any may be
 
 private:
     struct Row {

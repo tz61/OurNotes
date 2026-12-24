@@ -54,7 +54,9 @@ fs::path ItemsModel::fileOf(const Row& r) const
 
 void ItemsModel::fileChanged(const QString& attachment)
 {
-    for (size_t i = 0; i < rows_.size(); ++i)
+    if (attachment.isEmpty() && !rows_.empty())
+        emit dataChanged(index(0), index((int)rows_.size() - 1), {HereRole, CoverRole});
+    for (size_t i = 0; i < rows_.size() && !attachment.isEmpty(); ++i)
         if (qs(rows_[i].file) == attachment)
             emit dataChanged(index((int)i), index((int)i), {HereRole, CoverRole});
 }

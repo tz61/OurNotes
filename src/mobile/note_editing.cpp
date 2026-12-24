@@ -354,17 +354,31 @@ void NoteEditing::settle()
     int length = doc->characterCount() - characters_;  // (typed: what the change says is the whole line)
     bool line = doc->blockCount() == blocks_ + 1;
     count();
-    if (typing_ && length > 0 && !c.hasSelection() && !c.atBlockStart()) {
-        auto f = *typing_;
+    if (doc->isRedoAvailable()) {  // undone: it is as it was, and no text to be made something of
+        emit moved();
+        return;
+    }
+    if (length > 0 && !c.hasSelection() && !c.atBlockStart()) {
         auto typed = c;
         typed.setPosition(std::max(c.position() - length, c.block().position()));  // (not the line's end before it)
+        bool linked = !typed.atBlockStart() && typed.charFormat().isAnchor();
+        auto before = typed.charFormat().anchorHref();
         typed.setPosition(c.position(), QTextCursor::KeepAnchor);
-        ++busy_;
-        typed.joinPreviousEditBlock();
-        typed.mergeCharFormat(f);
-        typed.endEditBlock();
-        --busy_;
-        typing_.reset();  // (what follows is as what is before it)
+        auto after = c;
+        bool inside = after.movePosition(QTextCursor::NextCharacter) && !c.atBlockEnd() && after.charFormat().isAnchor() &&
+                      after.charFormat().anchorHref() == before;
+        bool unlink = linked && !inside && c.charFormat().anchorHref() == before;  // (written after a link: no part of it)
+        if (typing_ || unlink) {
+            ++busy_;
+            typed.joinPreviousEditBlock();
+            if (unlink)
+                typed.setCharFormat(gui::withoutLink(c.charFormat()));
+            if (typing_)
+                typed.mergeCharFormat(*typing_);
+            typed.endEditBlock();
+            --busy_;
+            typing_.reset();  // (what follows is as what is before it)
+        }
     }
     if (length > 0 && !c.hasSelection()) {
         if (line && c.atBlockStart())
@@ -705,7 +719,7 @@ void NoteEditing::setLink(const QString& address)
             c.mergeCharFormat(f);
             c.setPosition(c.selectionEnd());
         } else {
-            auto plain = c.charFormat();
+            auto plain = gui::textFormatOf(c.charFormat());  // (after a formula or a picture: text)
             c.insertText(url, f);
             c.insertText(" ", gui::withoutLink(plain));
         }
