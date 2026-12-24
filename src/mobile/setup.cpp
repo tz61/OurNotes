@@ -2,12 +2,14 @@
 
 #include <QDirIterator>
 #include <QFile>
-#include <QIcon>
+#include <QFontDatabase>
+#include <QLocale>
 #include <QQmlEngine>
 #include <QQuickImageProvider>
 
 #include "gui/common.h"
-#include "gui/icons.h"
+#include "mobile/covers.h"
+#include "mobile/glyphs.h"
 #include "ournotes/version.h"
 
 namespace on::mobile {
@@ -16,16 +18,15 @@ namespace {
 
 class IconProvider : public QQuickImageProvider {
 public:
-    IconProvider() : QQuickImageProvider(Pixmap) {}
-    QPixmap requestPixmap(const QString& id, QSize* size, const QSize& requested) override
+    IconProvider() : QQuickImageProvider(Image) {}
+    QImage requestImage(const QString& id, QSize* size, const QSize& requested) override
     {
-        auto name = id.section('/', 0, 0);
-        auto icon = name.startsWith("type:") ? gui::itemTypeIcon(name.mid(5)) : gui::icon(name);
-        QSize s = requested.isValid() ? requested : QSize(24, 24);
-        auto pixmap = icon.pixmap(s, 1.0);
+        QColor color('#' + id.section('/', 1, 1));
+        auto image = glyph(id.section('/', 0, 0), color.isValid() ? color : QColor(Qt::black),
+                           requested.isValid() ? requested : QSize(24, 24));
         if (size)
-            *size = pixmap.size();
-        return pixmap;
+            *size = image.size();
+        return image;
     }
 };
 
@@ -59,6 +60,36 @@ void unpackResources(const fs::path& dir)
         qputenv("OURNOTES_CA_FILE", QByteArray::fromStdString(pathString(dir / "cacert.pem")));
 }
 
-void addIcons(QQmlEngine* engine) { engine->addImageProvider("icon", new IconProvider); }
+void addImages(QQmlEngine* engine, const fs::path& covers)
+{
+    engine->addImageProvider("icon", new IconProvider);
+    engine->addImageProvider("cover", new Covers(covers));
+}
+
+QString hanFont(const QStringList& languages)
+{
+    for (auto& l : languages) {
+        if (l.startsWith("ja"))
+            return "Noto Sans CJK JP";
+        if (l.startsWith("ko"))
+            return "Noto Sans CJK KR";
+        if (l.startsWith("zh") || l.startsWith("yue"))
+            return l.contains("Hant") || (!l.contains("Hans") && (l.endsWith("TW") || l.endsWith("HK") || l.endsWith("MO")))
+                       ? "Noto Sans CJK TC" : "Noto Sans CJK SC";
+    }
+    return "Noto Sans CJK SC";
+}
+
+void chooseFonts()
+{
+#ifdef Q_OS_ANDROID
+    auto font = hanFont(QLocale::system().uiLanguages());
+    if (!QFontDatabase::hasFamily(font))
+        return;
+    // (a Chinese comma or stop after a word of another script is of that script)
+    for (auto script : {QChar::Script_Han, QChar::Script_Latin, QChar::Script_Greek, QChar::Script_Common})
+        QFontDatabase::addApplicationFallbackFontFamily(script, font);
+#endif
+}
 
 } // namespace on::mobile

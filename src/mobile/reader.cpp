@@ -1,11 +1,16 @@
 #include "mobile/reader.h"
 
 #include <QClipboard>
+#include <QCoreApplication>
+#include <QDir>
 #include <QFile>
 #include <QGuiApplication>
 #include <QImageReader>
 #include <QPainter>
+#include <QPainterPath>
 #include <QPointer>
+#include <QStandardPaths>
+#include <QThreadPool>
 
 #include <algorithm>
 #include <cmath>
@@ -17,6 +22,7 @@
 #include "gui/math_text.h"
 #include "gui/sync_controller.h"
 #include "gui/theme.h"
+#include "mobile/share.h"
 #ifdef Q_OS_IOS
 #include "mobile/photo_picker.h"
 #endif
@@ -122,6 +128,14 @@ void PageModel::setRange(int first, int last)
 
 Reader::Reader(QObject* parent) : QObject(parent), model_(this)
 {
+    placeTimer_.setSingleShot(true);
+    placeTimer_.setInterval(1500);
+    connect(&placeTimer_, &QTimer::timeout, this, &Reader::sharePlace);
+    if (auto* app = qobject_cast<QGuiApplication*>(QCoreApplication::instance()))
+        connect(app, &QGuiApplication::applicationStateChanged, this, [this](Qt::ApplicationState state) {
+            if (state != Qt::ApplicationActive && placeTimer_.isActive())
+                sharePlace();  // (the system may end it while it is away)
+        });
     dark_ = gui::darkPdfPages();
     // a sync brought changes, or another part of the app made them
     reloadTimer_.setSingleShot(true);
@@ -167,11 +181,25 @@ Reader::Reader(QObject* parent) : QObject(parent), model_(this)
 
 Reader::~Reader() { close(); }
 
+// The page read, as the desktop's reader keeps it for the user's other computers
+void Reader::sharePlace()
+{
+    placeTimer_.stop();
+    if (placePage_ >= 0 && doc_)
+        AppContext::get().library().setSetting(libraryId_, "lastPageIndex_" + ss(key_), placePage_);
+    placePage_ = -1;
+}
+
 void Reader::close()
 {
+    ++opening_;  // (one on its way is not wanted any more)
+    if (placeTimer_.isActive())
+        sharePlace();
     findTimer_.stop();
     renderer_.reset();
+    smallRenderer_.reset();
     images_.clear();
+    small_.clear();
     model_.reset({});
     places_.clear();
     anns_.clear();
@@ -181,6 +209,8 @@ void Reader::close()
     doc_.reset();
 }
 
+// The file is opened, and its pages measured, on a thread: the page this is shown on slides in
+// meanwhile. Then `opened`.
 void Reader::open(qint64 libraryId, const QString& key)
 {
     close();
@@ -188,15 +218,54 @@ void Reader::open(qint64 libraryId, const QString& key)
     key_ = key;
     error_.clear();
     auto& lib = AppContext::get().library();
+    fs::path file;
     try {
         auto att = lib.item(libraryId, ss(key));
         if (!att)
             throw Error("This file is no longer in the library.");
         auto parent = lib.item(libraryId, jstr(*att, "parentItem"));
         title_ = parent ? jqs(*parent, "title") : jqs(*att, "title");
-        doc_ = pdf::Document::open(lib.attachmentFile(libraryId, *att));
-        if (doc_->needsPassword())
-            throw Error("This PDF needs a password; open it on a computer.");
+        item_ = parent ? jqs(*parent, "key") : QString();
+        file = lib.attachmentFile(libraryId, *att);
+    } catch (const std::exception& e) {
+        error_ = qs(e.what());
+        emit opened();
+        return;
+    }
+    struct Opening {
+        std::unique_ptr<pdf::Document> doc;
+        std::vector<QSizeF> sizes;
+        QString error;
+    };
+    auto o = std::make_shared<Opening>();
+    QThreadPool::globalInstance()->start([self = QPointer<Reader>(this), o, file, turn = ++opening_] {
+        try {
+            o->doc = pdf::Document::open(file);
+            if (o->doc->needsPassword())
+                throw Error("This PDF needs a password; open it on a computer.");
+            if (o->doc->pageCount() < 1)
+                throw Error("This PDF has no pages: the file is damaged.");
+            for (int i = 0; i < o->doc->pageCount(); ++i) {
+                auto s = o->doc->pageSize(i);
+                o->sizes.emplace_back(s.width, s.height);
+            }
+        } catch (const std::exception& e) {
+            o->doc.reset();
+            o->error = qs(e.what());
+        }
+        QMetaObject::invokeMethod(QCoreApplication::instance(), [self, o, turn] {
+            if (self && self->opening_ == turn)
+                self->receive(std::move(o->doc), o->sizes, o->error);
+        }, Qt::QueuedConnection);
+    });
+}
+
+void Reader::receive(std::unique_ptr<pdf::Document> doc, const std::vector<QSizeF>& sizes, const QString& error)
+{
+    try {
+        if (!doc)
+            throw Error(ss(error));
+        doc_ = std::move(doc);
         renderer_ = std::make_unique<PageRenderer>(doc_->path());
         connect(renderer_.get(), &PageRenderer::rendered, this,
                 [this](const PageRenderer::Request& r, const QImage& image) {
@@ -216,14 +285,10 @@ void Reader::open(qint64 libraryId, const QString& key)
                     }
                     emit pageChanged(r.page);
                 });
-        editable_ = AppContext::get().editable(libraryId);
+        editable_ = AppContext::get().editable(libraryId_);
         qreal width = 0, y = 0;
-        std::vector<QSizeF> sizes;
-        for (int i = 0; i < doc_->pageCount(); ++i) {
-            auto s = doc_->pageSize(i);
-            sizes.emplace_back(s.width, s.height);
-            width = std::max<qreal>(width, s.width);
-        }
+        for (auto& s : sizes)
+            width = std::max<qreal>(width, s.width());
         for (auto& s : sizes) {
             places_.emplace_back(QPointF((width - s.width()) / 2, y), s);
             y += s.height() + kGap;
@@ -274,22 +339,26 @@ void Reader::importEmbedded()
 
 QVariantMap Reader::lastPlace() const
 {
-    if (!doc_)
+    if (!doc_ || places_.empty())
         return {};
-    auto state = AppContext::get().library().readerState(ss(key_));
+    auto& lib = AppContext::get().library();
+    auto state = lib.readerState(ss(key_));
+    // (read further on another computer: the page there)
+    auto shared = lib.setting(libraryId_, "lastPageIndex_" + ss(key_));
+    if (shared.is_number_integer() && state.value("pageIndex", Json()) != shared)
+        state = Json{{"pageIndex", shared}};
     auto index = state.value("pageIndex", Json()), top = state.value("top", Json());
     int page = index.is_number_integer() ? std::clamp(index.get<int>(), 0, pageCount() - 1) : 0;
     qreal y = 0;
     if (top.is_number())
-        y = std::clamp<qreal>(doc_->pdfToPage(page, pdf::Point{0, top.get<float>()}).y, 0, places_[page].height());
-    return {{"page", page}, {"y", places_[page].top() + y}};
+        y = std::clamp<qreal>(doc_->pdfToPage(page, pdf::Point{0, top.get<float>()}).y, -places_[page].height(), places_[page].height());
+    return {{"page", page}, {"y", std::max<qreal>(0, places_[page].top() + y)}};
 }
 
-void Reader::savePlace(qreal y)
+void Reader::savePlace(qreal y, int page)
 {
-    if (!doc_ || places_.empty())
+    if (!doc_ || page < 0 || page >= pageCount())
         return;
-    int page = pageAt(y);
     auto& lib = AppContext::get().library();
     // (the zoom is left as it is: a computer's, whose screen is another)
     auto state = lib.readerState(ss(key_));
@@ -300,6 +369,10 @@ void Reader::savePlace(qreal y)
     if (!state.contains("scale"))
         state["scale"] = "page-width";
     lib.setReaderState(ss(key_), state);
+    if (page != placePage_) {
+        placePage_ = page;
+        placeTimer_.start();
+    }
 }
 
 void Reader::setDark(bool dark)
@@ -309,9 +382,11 @@ void Reader::setDark(bool dark)
     dark_ = dark;
     gui::setDarkPdfPages(dark);
     images_.clear();
+    small_.clear();
     requestPages();
     emit darkChanged();
     emit pageChanged(-1);
+    emit smallChanged(-1);
 }
 
 void Reader::setTool(Tool tool)
@@ -335,11 +410,13 @@ QStringList Reader::colors() const
     return out;
 }
 
-QString Reader::color() const
+QString Reader::color() const { return colorOf(tool_); }
+
+QString Reader::colorOf(Tool tool) const
 {
     // (what is read by itself, a line or words, not in yellow)
-    const char* first = tool_ == Text || tool_ == Underline ? "#ff6666" : tool_ == Ink ? "#2ea8e5" : "#ffd400";
-    return qs(AppContext::get().config().get(std::string("/mobile/colors/") + kToolNames[tool_], first).get<std::string>());
+    const char* first = tool == Text || tool == Underline ? "#ff6666" : tool == Ink ? "#2ea8e5" : "#ffd400";
+    return qs(AppContext::get().config().get(std::string("/mobile/colors/") + kToolNames[tool], first).get<std::string>());
 }
 
 void Reader::setColor(const QString& color)
@@ -348,6 +425,22 @@ void Reader::setColor(const QString& color)
         return;
     auto& config = AppContext::get().config();
     config.set(std::string("/mobile/colors/") + kToolNames[tool_], ss(color));
+    config.save();
+    emit colorChanged();
+}
+
+qreal Reader::strokeWidth() const
+{
+    auto w = AppContext::get().config().get("/mobile/penWidth", 2.0);
+    return w.is_number() ? std::clamp(w.get<double>(), 0.5, 20.0) : 2;
+}
+
+void Reader::setStrokeWidth(qreal width)
+{
+    if (width == strokeWidth())
+        return;
+    auto& config = AppContext::get().config();
+    config.set("/mobile/penWidth", width);
     config.save();
     emit colorChanged();
 }
@@ -368,6 +461,18 @@ qreal Reader::pageTop(int page) const
 QString Reader::pageLabel(int page) const
 {
     return doc_ && page >= 0 && page < pageCount() ? qs(doc_->pageLabel(page)) : QString();
+}
+
+int Reader::pageOf(const QString& label) const
+{
+    if (!doc_ || label.isEmpty())
+        return -1;
+    for (int i = 0; i < pageCount(); ++i)
+        if (pageLabel(i).compare(label, Qt::CaseInsensitive) == 0)
+            return i;
+    bool ok = false;
+    int n = label.toInt(&ok);
+    return ok && n >= 1 && n <= pageCount() ? n - 1 : -1;
 }
 
 void Reader::show(const QRectF& view, qreal scale, bool settled)
@@ -441,6 +546,52 @@ QImage Reader::pageImage(int page)
     return p.drawn;
 }
 
+void Reader::showSmall(int first, int last, int width)
+{
+    if (!doc_ || places_.empty() || width <= 0)
+        return;
+    first = std::clamp(first, 0, pageCount() - 1);
+    last = std::clamp(last, first, pageCount() - 1);
+    if (!smallRenderer_) {  // (its own thread: it does not hold up the pages read)
+        smallRenderer_ = std::make_unique<PageRenderer>(doc_->path());
+        connect(smallRenderer_.get(), &PageRenderer::rendered, this, [this](const PageRenderer::Request& r, const QImage& image) {
+            if (r.dark != dark_)
+                return;
+            small_[r.page] = image;
+            emit smallChanged(r.page);
+        });
+    }
+    // Those a few screens away are kept, no more (a book has a thousand)
+    for (auto it = small_.begin(); it != small_.end();)
+        it = it->first < first - 60 || it->first > last + 60 ? small_.erase(it) : std::next(it);
+    std::deque<PageRenderer::Request> wanted;
+    auto want = [&](int page) {
+        if (page < 0 || page >= pageCount())
+            return;
+        auto it = small_.find(page);  // (one of another width: before the device was turned)
+        if (it == small_.end() || std::abs(it->second.width() - width) > 2)
+            wanted.push_back({page, width / places_[page].width(), {}, dark_});
+    };
+    for (int i = first; i <= last; ++i)
+        want(i);
+    for (int i = 1; i <= 12; ++i) {
+        want(last + i);
+        want(first - i);
+    }
+    smallRenderer_->setQueue(std::move(wanted));
+}
+
+QImage Reader::smallImage(int page)
+{
+    auto it = small_.find(page);
+    if (it == small_.end() || !marked(page))
+        return it == small_.end() ? QImage() : it->second;
+    auto drawn = it->second;
+    QPainter painter(&drawn);
+    paint(painter, page, drawn.width() / places_[page].width());
+    return drawn;
+}
+
 QImage Reader::detailImage(int page, QRectF* place)
 {
     auto it = images_.find(page);
@@ -466,6 +617,7 @@ void Reader::redraw(int page)
         if (page < 0 || n == page)
             p.drawn = p.detailDrawn = {};
     emit pageChanged(page);
+    emit smallChanged(page);
 }
 
 QPointF Reader::onPage(int page, QPointF at) const
@@ -550,14 +702,122 @@ void Reader::paint(QPainter& p, int page, qreal scale)
                 p.drawPolyline(line);
             }
         }
-        // a comment on it: a small mark at its corner (a note is its own)
-        if (!onNext && !a.comment.isEmpty() && a.type != "note" && a.type != "text") {
-            QRectF b(at(a.bounds).topRight() + QPointF(-4, -5) * scale, QSizeF(9, 8) * scale);
-            p.setPen(QPen(c.darker(150), std::max(1.0, scale / 2)));
-            p.setBrush(c);
-            p.drawRoundedRect(b, 2 * scale, 2 * scale);
+        if (QRectF b = onNext ? QRectF() : badge(a); !b.isNull()) {
+            b = at(b);
+            const qreal u = b.width() / 9;
+            QPainterPath bubble;
+            bubble.addRoundedRect(b.adjusted(0, 0, 0, -1.6 * u), 2 * u, 2 * u);
+            QPainterPath tail;
+            tail.addPolygon(QPolygonF{{b.left() + 1.8 * u, b.bottom() - 2.4 * u}, {b.left() + 1.8 * u, b.bottom()},
+                                      {b.left() + 4.4 * u, b.bottom() - 2.4 * u}});
+            const bool bright = qGray(c.rgb()) > 150;
+            p.fillPath(bubble.united(tail), bright ? c.darker(112) : c);
+            p.setPen(QPen(bright ? QColor(0, 0, 0, 170) : QColor(255, 255, 255, 230), 0.8 * u, Qt::SolidLine, Qt::RoundCap));
+            for (qreal y : {2.2, 4.2})
+                p.drawLine(QPointF(b.left() + 2 * u, b.top() + y * u), QPointF(b.left() + (y < 3 ? 7 : 5.4) * u, b.top() + y * u));
         }
     }
+}
+
+// Beside the text the comment is about, past the end of its line: over no words. Of a drawing or
+// a picture at its upper right. (A note is its own sign, a text on the page its own comment.)
+QRectF Reader::badge(const Ann& a) const
+{
+    if (a.comment.isEmpty() || a.type == "note" || a.type == "text" || a.page < 0 || a.page >= pageCount())
+        return {};
+    if (auto it = badges_.find(a.key); it != badges_.end())
+        return it->second;
+    const QSizeF size(9, 8);
+    QPointF at = a.bounds.topRight() + QPointF(-3, -6);
+    if (!a.rects.empty() && doc_) {
+        auto& line = a.rects.front();
+        qreal end = line.right();
+        try {
+            for (auto& l : doc_->text(a.page).lines) {
+                QRectF r = toQ(l.box);
+                qreal shared = std::min(r.bottom(), line.bottom()) - std::max(r.top(), line.top());
+                // (the rest of its line, also when that is cut in pieces; not the next column's)
+                if (!l.vertical && shared > line.height() / 2 && r.left() < end + 9 && r.right() > end)
+                    end = r.right();
+            }
+        } catch (const std::exception&) {
+        }
+        at = {end + 2.5, line.center().y() - size.height() / 2};
+    }
+    at.setX(std::min(at.x(), places_[a.page].width() - size.width() - 1));
+    at.setY(std::max(at.y(), 1.0));
+    QRectF b(at, size);
+    for (auto& other : anns_)  // (two about one line: under each other)
+        if (auto it = badges_.find(other.key); it != badges_.end() && other.page == a.page && it->second.intersects(b))
+            b.moveTop(it->second.bottom() + 1);
+    return badges_[a.key] = b;
+}
+
+QRectF Reader::columnAt(qreal x, qreal y) const
+{
+    if (!doc_ || places_.empty())
+        return {};
+    const int page = pageAt(y);
+    const QPointF pt = onPage(page, {x, y});
+    std::vector<QRectF> near;
+    try {
+        for (auto& l : doc_->text(page).lines) {
+            QRectF r = toQ(l.box);
+            if (!l.vertical && r.width() > 20 && r.left() - 6 <= pt.x() && r.right() + 6 >= pt.x() && std::abs(r.center().y() - pt.y()) < 240)
+                near.push_back(r);
+        }
+    } catch (const std::exception&) {
+    }
+    if (near.empty())
+        return {};
+    // Where most of them begin (the more of it, the longer it is); a title over two columns is one of few
+    std::map<int, qreal> begins;
+    for (auto& r : near)
+        begins[int(std::lround(r.left() / 4))] += r.width();
+    const auto most = std::max_element(begins.begin(), begins.end(), [](auto& a, auto& b) { return a.second < b.second; });
+    const qreal left = most->first * 4.0 - 2;
+    std::vector<qreal> ends;
+    for (auto& r : near)
+        if (std::abs(r.left() - left) < 24)
+            ends.push_back(r.right());
+    std::sort(ends.begin(), ends.end());
+    const qreal right = ends[(ends.size() - 1) * 9 / 10];
+    return onDocument(page, {left, pt.y(), right - left, 0});
+}
+
+QRectF Reader::textSpan() const
+{
+    if (!doc_ || places_.empty())
+        return {};
+    const int pages = pageCount(), looked = std::min(pages, 8);
+    std::vector<std::pair<qreal, qreal>> spans;
+    for (int n = 0; n < looked; ++n) {
+        const int page = looked < 2 ? 0 : int(qint64(n) * (pages - 1) / (looked - 1));
+        qreal left = 1e9, right = -1e9;
+        try {
+            for (auto& l : doc_->text(page).lines)
+                if (QRectF r = toQ(l.box); !l.vertical && r.width() > 60) {
+                    left = std::min(left, r.left() + places_[page].left());
+                    right = std::max(right, r.right() + places_[page].left());
+                }
+        } catch (const std::exception&) {
+        }
+        if (right - left > 100)
+            spans.emplace_back(left, right);
+    }
+    if (spans.empty())
+        return {};
+    // (odd and even pages have their text at other places: both; a page that is unlike all others: not that)
+    std::vector<qreal> lefts, rights;
+    for (auto& [l, r] : spans) {
+        lefts.push_back(l);
+        rights.push_back(r);
+    }
+    std::sort(lefts.begin(), lefts.end());
+    std::sort(rights.begin(), rights.end());
+    const size_t odd = spans.size() > 4 ? 1 : 0;
+    const qreal left = lefts[odd], right = rights[rights.size() - 1 - odd];
+    return {left, 0, right - left, 0};
 }
 
 QImage Reader::pictureOf(const Ann& a)
@@ -656,6 +916,7 @@ void Reader::reload()
         std::equal(now.begin(), now.end(), anns_.begin(), [](const Json& a, const Ann& b) { return a == b.data; }))
         return;
     anns_.clear();
+    badges_.clear();
     for (auto& a : now)
         anns_.push_back(view(a));
     if (!selected_.isEmpty() && !ann(selected_))
@@ -675,6 +936,10 @@ const Reader::Ann* Reader::ann(const QString& key) const
 
 const Reader::Ann* Reader::annotationAt(int page, QPointF pt, qreal reach) const
 {
+    for (auto& a : anns_)
+        if (a.page == page)
+            if (QRectF b = badge(a); !b.isNull() && b.adjusted(-reach / 2, -reach / 3, reach / 2, reach / 3).contains(pt))
+                return &a;
     const Ann* text = nullptr;
     for (auto it = anns_.rbegin(); it != anns_.rend(); ++it) {
         auto& a = *it;
@@ -1059,34 +1324,34 @@ void Reader::eraseAt(QPointF at)
         redraw(dragPage_);
 }
 
-void Reader::tap(qreal x, qreal y, qreal reach)
+bool Reader::tap(qreal x, qreal y, qreal reach)
 {
     if (!doc_ || places_.empty())
-        return;
+        return false;
     int page = pageAt(y);
     QPointF pt = onPage(page, {x, y});
     if (tool_ == Text || tool_ == Note || tool_ == Picture) {
         if (!editable_)
-            return;
+            return false;
         if (tool_ == Text)
             emit textWanted(x, y);
         else if (tool_ == Note)
             emit noteWanted(x, y);
         else
             emit pictureWanted(x, y);
-        return;
+        return true;
     }
     if (hasSelection()) {
         clearSelection();
-        return;
+        return true;
     }
     if (auto* a = annotationAt(page, pt, reach)) {
         select(a->key);
-        return;
+        return true;
     }
     if (!selected_.isEmpty()) {
         select({});
-        return;
+        return true;
     }
     for (auto& link : doc_->links(page)) {
         if (!toQ(link.rect).adjusted(-3, -3, 3, 3).contains(pt))
@@ -1095,8 +1360,9 @@ void Reader::tap(qreal x, qreal y, qreal reach)
             emit goTo(pageTop(link.page) + (std::isfinite(link.y) ? link.y : 0));
         else
             emit linkTapped(qs(link.uri));
-        return;
+        return true;
     }
+    return false;
 }
 
 void Reader::selectWord(qreal x, qreal y)
@@ -1142,7 +1408,7 @@ QVariantList Reader::marks() const
     return out;
 }
 
-void Reader::mark(const Selection& s, bool underline)
+void Reader::mark(const Selection& s, bool underline, const QString& color)
 {
     if (s.from < 0 || !editable_)
         return;
@@ -1156,17 +1422,19 @@ void Reader::mark(const Selection& s, bool underline)
     if (rects.empty())
         return;
     auto data = newAnnotation(underline ? "underline" : "highlight", s.page, s.from, top);
+    if (QColor(color).isValid())
+        data["annotationColor"] = ss(color);
     data["annotationText"] = text.textOf(s.from, s.to);
     data["annotationPosition"] = position(s.page, rects);
     edit(std::nullopt, data);
 }
 
-void Reader::markSelection(bool underline)
+void Reader::markSelection(bool underline, const QString& color)
 {
     auto s = selection_;
     clearSelection();
     ++group_;
-    mark(s, underline);
+    mark(s, underline, color);
 }
 
 void Reader::copySelection()
@@ -1415,15 +1683,52 @@ QVariantList Reader::outline() const
     return out;
 }
 
-void Reader::find(const QString& text, bool backwards)
+void Reader::share()
+{
+    if (!doc_ || sharing_)
+        return;
+    auto& lib = AppContext::get().library();
+    auto from = doc_->path();
+    // one at a time is kept: the other app has read the last one by then
+    auto folder = QStandardPaths::writableLocation(QStandardPaths::AppDataLocation) + "/shared";
+    QDir(folder).removeRecursively();
+    QDir().mkpath(folder);
+    auto file = folder + '/' + gui::qpath(from.filename());
+    sharing_ = true;
+    QThreadPool::globalInstance()->start([self = QPointer<Reader>(this), from, file,
+                                          marked = lib.annotationsToDraw(libraryId_, ss(key_))] {
+        QString error;
+        try {
+            if (marked.empty())
+                fs::copy_file(from, gui::fspath(file), fs::copy_options::overwrite_existing);
+            else
+                pdf::Document::open(from)->exportWithAnnotations(gui::fspath(file), marked);
+        } catch (const std::exception& e) {
+            error = qs(e.what());
+        }
+        QMetaObject::invokeMethod(QCoreApplication::instance(), [self, file, error] {
+            if (!self)
+                return;
+            self->sharing_ = false;
+            if (!error.isEmpty()) {
+                emit self->failed(tr("This PDF cannot be shared: %1").arg(error));
+                return;
+            }
+            emit self->shared(file);
+            shareFile(file);
+        }, Qt::QueuedConnection);
+    });
+}
+
+void Reader::find(const QString& text, bool backwards, int from)
 {
     if (!doc_ || text.isEmpty() || places_.empty()) {
         clearFind();
         return;
     }
-    if (text != findText_) {
+    if (text != findText_ || from >= 0) {
         findText_ = text;
-        findPage_ = pageAt(view_.center().y());
+        findPage_ = from >= 0 && from < pageCount() ? from : pageAt(view_.center().y());
         findHit_ = -1;
     }
     findBackwards_ = backwards;

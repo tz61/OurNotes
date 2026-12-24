@@ -6,6 +6,8 @@
 #include <sys/stat.h>
 #endif
 
+#include "core/hash.h"
+
 namespace on {
 
 static std::string env(const char* name)
@@ -126,7 +128,7 @@ static Json defaults()
         {"dataDir", nullptr},
         {"sync", {{"targets", Json::array()}, {"active", nullptr}, {"auto", true}, {"intervalMinutes", 15},
                   {"files", "on_sync"}}},
-        {"ui", {{"openPdfIn", "tab"}, {"citationStyle", "apa"}, {"readerZoom", "fit_width"}, {"scale", 150}}},
+        {"ui", {{"openPdfIn", "tab"}, {"citationStyle", "apa"}, {"readerZoom", "fit_width"}}},
         {"fulltext", {{"enabled", true}}},
     };
 }
@@ -220,6 +222,19 @@ std::optional<SyncTarget> Config::activeTarget() const
     return std::nullopt;
 }
 
+std::string Config::accountId(const std::string& url, const std::string& username) const
+{
+    auto plain = [](std::string u) {
+        while (!u.empty() && u.back() == '/')
+            u.pop_back();
+        return toLower(u);
+    };
+    for (auto& t : targets())
+        if (t.kind == "remote" && plain(t.url) == plain(url) && t.username == username)
+            return t.id;
+    return md5Hex(plain(url) + '\n' + username).substr(0, 8);
+}
+
 void Config::upsertTarget(const SyncTarget& t)
 {
     std::lock_guard<std::mutex> lock(mutex_);
@@ -241,8 +256,9 @@ void Config::removeTarget(const std::string& id)
         if (jstr(t, "id") != id)
             kept.push_back(t);
     arr = kept;
+    // the one used instead (activeTarget()) is said to be it: else one added later took its place
     if (data_["sync"]["active"] == id)
-        data_["sync"]["active"] = nullptr;
+        data_["sync"]["active"] = kept.empty() ? Json(nullptr) : Json(jstr(kept.front(), "id"));
 }
 
 void Config::setActiveTarget(const std::string& id)

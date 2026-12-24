@@ -1,26 +1,42 @@
 #include "mobile/app.h"
 
-#include <QDateTime>
 #include <QApplication>
+#include <QClipboard>
+#include <QCollator>
 #include <QCoreApplication>
 #include <QPalette>
 #include <QGuiApplication>
 #include <QPointer>
+#include <QRegularExpression>
+#include <QScreen>
+#include <QStyleHints>
 #include <QSysInfo>
 #include <QTextDocument>
 #include <QUrl>
 
+#ifdef Q_OS_ANDROID
+#include <QJniObject>
+#endif
+
+#include <algorithm>
 #include <functional>
 #include <map>
+#include <set>
 #include <thread>
+#include <utility>
 
+#include "core/fulltext.h"
 #include "core/hash.h"
+#include "core/reading_log.h"
 #include "core/schema.h"
+#include "formats/citation.h"
 #include "gui/app_context.h"
 #include "gui/common.h"
 #include "gui/note_html.h"
 #include "gui/rich_text_images.h"
 #include "gui/theme.h"
+#include "mobile/accounts.h"
+#include "mobile/covers.h"
 #include "ournotes/version.h"
 #include "sync/http_transport.h"
 
@@ -30,6 +46,8 @@ using gui::AppContext;
 using gui::jqs;
 using gui::qs;
 using gui::ss;
+
+static bool g_arrived = false;  // the window is a new one, for another server's library
 
 App* App::create(QQmlEngine*, QJSEngine*) { return new App; }
 
@@ -43,11 +61,17 @@ App::App(QObject* parent) : QObject(parent), items_(this)
     searchTimer_.setSingleShot(true);
     searchTimer_.setInterval(200);
     connect(&searchTimer_, &QTimer::timeout, this, &App::loadItems);
-    connect(&ctx, &AppContext::changed, this, [this] {
-        refreshTimer_.start();
+    connect(&ctx, &AppContext::changed, this, [this](qint64, const QString& type, const QString&, const QStringList& keys) {
+        // (a page read or the time of it changes nothing that is listed)
+        if (type != "setting" || keys.contains("tagColors"))
+            refreshTimer_.start();
         if (!sync_.isRunning())
             unsent_ = true;
     });
+
+    // (black paper smears as it scrolls on a phone's screen, and is hard on the eyes beside it)
+    gui::setDefaultPageTones(0, 45);
+    connect(&ctx, &AppContext::pageToneChanged, this, &App::brightnessChanged);
 
     connect(&sync_, &gui::SyncController::started, this, [this] {
         syncStatus_ = tr("Syncing…");
@@ -59,14 +83,49 @@ App::App(QObject* parent) : QObject(parent), items_(this)
         emit syncChanged();
     });
     connect(&sync_, &gui::SyncController::finished, this, [this](bool ok, const QString& summary) {
+        if (!next_.empty() || !signedIn()) {  // (ended for another server's sake, or signed out of it)
+            QMetaObject::invokeMethod(this, &App::goOver, Qt::QueuedConnection);
+            return;
+        }
         syncStatus_ = summary;
         syncFailed_ = !ok;
-        if (ok)
+        if (ok) {
             unsent_ = false;
+            auto& config = AppContext::get().config();
+            config.set("/mobile/lastSync", (int64_t)QDateTime::currentSecsSinceEpoch());
+            config.save();
+        }
         emit syncChanged();
+    });
+    // The text of the PDFs here, for searches
+    auto indexed = [this] {
+        int files = 0;
+        for (auto& l : AppContext::get().library().libraries())
+            files += AppContext::get().library().fulltext().count(l.id);
+        indexStatus_ = files == 1 ? tr("1 file can be searched") : tr("%1 files can be searched").arg(files);
+        emit indexChanged();
+    };
+    connect(&indexer_, &gui::FulltextIndexer::progress, this, [this](int done, int total) {
+        indexStatus_ = tr("Reading %1 of %2…").arg(done).arg(total);
+        emit indexChanged();
+    });
+    connect(&indexer_, &gui::FulltextIndexer::finished, this, [this, indexed](int read) {
+        indexed();
+        if (read > 0 && !query_.trimmed().isEmpty())
+            refreshTimer_.start();
+    });
+    indexed();
+    indexer_.schedule(8000);
+    connect(&sync_, &gui::SyncController::filesDownloaded, this, [this] {
+        indexer_.schedule(5000);
+        items_.fileChanged({});
+        refreshTimer_.start();  // (what shows an item says whether its files are here)
     });
     connect(&sync_, &gui::SyncController::fileDownloaded, this,
             [this](qint64, const QString& key, bool ok, const QString& error) {
+                items_.fileChanged(key);
+                if (ok)
+                    indexer_.schedule(5000);
                 if (ok && fileHere(key))
                     emit fileReady(key);
                 else
@@ -77,11 +136,32 @@ App::App(QObject* parent) : QObject(parent), items_(this)
     // lets it run.
     if (auto* app = qobject_cast<QGuiApplication*>(QCoreApplication::instance()))
         connect(app, &QGuiApplication::applicationStateChanged, this, [this](Qt::ApplicationState state) {
-            if (signedIn() && (state == Qt::ApplicationActive || (unsent_ && !sync_.isRunning())))
-                sync_.syncNow();
+            // (once what else hears of it has saved what it had: a note, the page read, its time)
+            QMetaObject::invokeMethod(this, [this, state] {
+                if (signedIn() && (state == Qt::ApplicationActive || (unsent_ && !sync_.isRunning())))
+                    sync_.syncNow();
+            }, Qt::QueuedConnection);
         });
+    // the time PDFs are read, with the user's other computers'
+#ifdef Q_OS_ANDROID
+    gui::ReadingTimer::setDeviceName(QJniObject::getStaticObjectField<jstring>("android/os/Build", "MODEL").toString());
+#elif defined(Q_OS_IOS)
+    auto* screen = QGuiApplication::primaryScreen();
+    gui::ReadingTimer::setDeviceName(screen && std::min(screen->size().width(), screen->size().height()) >= 700 ? "iPad" : "iPhone");
+#endif
+    reading_.target = [this]() -> std::optional<gui::ReadingTimer::Target> {
+        if (readNow_.attachmentKey.isEmpty() || QGuiApplication::applicationState() != Qt::ApplicationActive)
+            return std::nullopt;
+        return readNow_;
+    };
+    if (auto* app = qobject_cast<QGuiApplication*>(QCoreApplication::instance()))
+        connect(app, &QGuiApplication::applicationStateChanged, &reading_, &gui::ReadingTimer::activity);
+    connect(&reading_, &gui::ReadingTimer::changed, this, &App::readingChanged);
+    applyAppearance();
     chooseLibrary();
     loadItems();
+    if (g_arrived && signedIn())
+        QTimer::singleShot(0, this, [this] { sync_.syncNow(); });
 }
 
 void App::refresh()
@@ -91,6 +171,8 @@ void App::refresh()
     ++revision_;
     emit libraryChanged();
     emit revisionChanged();
+    emit recentChanged();
+    emit readingChanged();
 }
 
 // The one looked at, as long as it is there (a first sync replaces the empty one the app began with).
@@ -104,12 +186,13 @@ void App::chooseLibrary()
     auto all = ctx.library().libraries();
     libraryId_ = all.empty() ? ctx.library().defaultLibrary() : all.front().id;
     collection_.clear();
+    tagged_.clear();
     emit scopeChanged();
 }
 
 void App::loadItems()
 {
-    items_.load(libraryId_, ss(collection_), query_, (ItemsModel::Sort)std::clamp(sort_, 0, 3));
+    items_.load(libraryId_, ss(collection_), tagged_, query_, (ItemsModel::Sort)std::clamp(sort_, 0, 3));
 }
 
 QVariantList App::libraries() const
@@ -126,12 +209,14 @@ void App::setLibraryId(qint64 id)
         return;
     libraryId_ = id;
     collection_.clear();
+    tagged_.clear();
     auto& config = AppContext::get().config();
     config.set("/mobile/library", (int64_t)id);
     config.save();
     loadItems();
     emit libraryChanged();
     emit scopeChanged();
+    emit recentChanged();
 }
 
 QString App::libraryName() const
@@ -151,14 +236,15 @@ QVariantList App::collections() const
         auto parent = jstr(c, "parentCollection");
         under.emplace(keys.count(parent) ? parent : std::string(), &c);
     }
+    QCollator names;
+    names.setNumericMode(true);  // ("Lecture 9" before "Lecture 10")
+    names.setCaseSensitivity(Qt::CaseInsensitive);
     QVariantList out;
     std::function<void(const std::string&, int)> add = [&](const std::string& parent, int depth) {
         std::vector<const Json*> here;
         for (auto [i, end] = under.equal_range(parent); i != end; ++i)
             here.push_back(i->second);
-        std::sort(here.begin(), here.end(), [](auto* a, auto* b) {
-            return jqs(*a, "name").localeAwareCompare(jqs(*b, "name")) < 0;
-        });
+        std::sort(here.begin(), here.end(), [&](auto* a, auto* b) { return names.compare(jqs(*a, "name"), jqs(*b, "name")) < 0; });
         for (auto* c : here) {
             if (depth > 30)
                 return;  // (two inside each other)
@@ -185,6 +271,30 @@ QString App::collectionName() const
     return c ? jqs(*c, "name") : QString();
 }
 
+QVariantList App::tags() const
+{
+    auto all = AppContext::get().library().tags(libraryId_);
+    std::stable_sort(all.begin(), all.end(), [](const TagInfo& a, const TagInfo& b) {
+        if ((a.position >= 0) != (b.position >= 0))
+            return a.position >= 0;
+        return a.position >= 0 ? a.position < b.position : a.count > b.count;
+    });
+    QVariantList out;
+    for (auto& t : all)
+        if (t.count > 0 || tagged_.contains(qs(t.name)))
+            out << QVariantMap{{"name", qs(t.name)}, {"color", qs(t.color)}};
+    return out;
+}
+
+void App::setTagged(const QStringList& tags)
+{
+    if (tags == tagged_)
+        return;
+    tagged_ = tags;
+    loadItems();
+    emit scopeChanged();
+}
+
 void App::setQuery(const QString& query)
 {
     if (query == query_)
@@ -208,6 +318,18 @@ void App::setSort(int sort)
 
 // --- items -----------------------------------------------------------------------------------------
 
+// "1905-06-30" as people write it; a date in words, or a year, as it is
+static QString dateInWords(const QString& date)
+{
+    static const QRegularExpression iso(R"(^(\d{4})-(\d\d?)(?:-(\d\d?))?$)");
+    auto m = iso.match(date.trimmed());
+    if (!m.hasMatch())
+        return date;
+    bool day = !m.captured(3).isEmpty();
+    QDate d(m.captured(1).toInt(), m.captured(2).toInt(), day ? m.captured(3).toInt() : 1);
+    return d.isValid() ? QLocale(QLocale::English).toString(d, day ? "d MMMM yyyy" : "MMMM yyyy") : date;
+}
+
 QVariantMap App::item(const QString& key) const
 {
     auto& lib = AppContext::get().library();
@@ -219,11 +341,22 @@ QVariantMap App::item(const QString& key) const
     for (auto& c : d->value("creators", Json::array()))
         creators << (jstr(c, "name").empty() ? (jqs(c, "firstName") + ' ' + jqs(c, "lastName")).trimmed() : jqs(c, "name"));
     QVariantList files, notes;
+    QMap<QString, std::pair<int, int>> readAt;  // where its PDFs are read (from 1), of how many pages
+    if (auto recent = AppContext::get().config().get("/mobile/recent", Json::array()); recent.is_array())
+        for (auto& r : recent)
+            if (r.is_object() && jint(r, "library") == libraryId_)
+                readAt[jqs(r, "key")] = {(int)jint(r, "page") + 1, (int)jint(r, "pages")};
     auto addFile = [&](const Json& a) {
         auto mode = jstr(a, "linkMode");
         if (mode == "embedded_image" || jbool(a, "deleted") || jint(a, "deleted"))
             return;
+        QStringList about;
+        if (auto it = readAt.constFind(jqs(a, "key")); it != readAt.constEnd() && it->second > 1)
+            about << tr("%1 pages").arg(it->second);
+        if (auto n = lib.children(libraryId_, jstr(a, "key"), "annotation").size())
+            about << (n == 1 ? tr("1 annotation") : tr("%1 annotations").arg(n));
         files << QVariantMap{{"key", jqs(a, "key")},
+                             {"about", about.join(" · ")},
                              {"title", jqs(a, "title").isEmpty() ? jqs(a, "filename") : jqs(a, "title")},
                              {"pdf", jstr(a, "contentType") == "application/pdf" && mode != "linked_url"},
                              {"url", mode == "linked_url" ? jqs(a, "url") : QString()},
@@ -249,16 +382,44 @@ QVariantMap App::item(const QString& key) const
     QStringList tags;
     for (auto& t : d->value("tags", Json::array()))
         tags << jqs(t, "tag");
+    QVariantList in;
+    for (auto& c : d->value("collections", Json::array()))
+        if (auto collection = c.is_string() ? lib.collection(libraryId_, c.get<std::string>()) : std::nullopt)
+            in << QVariantMap{{"key", jqs(*collection, "key")}, {"name", jqs(*collection, "name")}};
+
+    // what the item says of itself, beside what is at the head of its page
+    QVariantList fields;
+    static const std::set<std::string> elsewhere = {"title", "abstractNote", "DOI", "url", "date", "publicationTitle",
+                                                    "accessDate", "extra", "libraryCatalog", "shortTitle"};
+    auto base = schema::baseFieldMap(type);
+    for (auto& f : schema::fieldsFor(type)) {
+        auto b = base.count(f) ? base[f] : f;
+        auto value = jqs(*d, f.c_str());
+        if (!value.trimmed().isEmpty() && !elsewhere.count(f) && !elsewhere.count(b))
+            fields << QVariantMap{{"name", qs(schema::fieldLabel(f))}, {"value", value}};
+    }
+    QString pdf = pdfOf(key);
+    QVariant reading;
+    if (auto it = readAt.constFind(pdf); it != readAt.constEnd() && it->first > 1 && it->first <= it->second)
+        reading = QVariantMap{{"page", it->first}, {"pages", it->second}};
     return {{"key", key},
+            {"reading", reading},
             {"title", type == "note" ? qs(on::noteTitle(jstr(*d, "note"))) : jqs(*d, "title")},
             {"type", qs(schema::typeLabel(type))},
             {"creators", creators.join(", ")},
-            {"date", jqs(*d, "date")},
+            {"date", dateInWords(jqs(*d, "date"))},
             {"publication", qs(schema::getField(*d, "publicationTitle"))},
             {"abstract", jqs(*d, "abstractNote")},
             {"doi", jqs(*d, "DOI")},
             {"url", jqs(*d, "url")},
             {"tags", tags},
+            {"collections", in},
+            {"child", !jstr(*d, "parentItem").empty()},
+            {"trashed", jbool(*d, "deleted") || jint(*d, "deleted") != 0},
+            {"kind", qs(type)},
+            {"fields", fields},
+            {"pdf", pdf},
+            {"cover", pdf.isEmpty() ? QString() : cover(pdf)},
             {"files", files},
             {"notes", notes}};
 }
@@ -282,43 +443,207 @@ bool App::fileHere(const QString& key) const
     return d && lib.attachmentFileExists(libraryId_, *d);
 }
 
+QString App::cover(const QString& pdf) const
+{
+    auto& lib = AppContext::get().library();
+    auto d = lib.item(libraryId_, ss(pdf));
+    return d && jstr(*d, "contentType") == "application/pdf" ? Covers::url(pdf, lib.attachmentFile(libraryId_, *d)) : QString();
+}
+
+namespace {
+constexpr size_t kRecent = 12;
+constexpr int kRecentDays = 30;
+
+} // namespace
+
+void App::reading(const QString& pdf, int page, int pages)
+{
+    auto& config = AppContext::get().config();
+    auto all = config.get("/mobile/recent", Json::array());
+    Json now = Json::array({Json{{"library", libraryId_}, {"key", ss(pdf)}, {"page", page}, {"pages", pages},
+                                 {"time", (int64_t)QDateTime::currentSecsSinceEpoch()}}});
+    if (all.is_array())
+        for (auto& r : all)
+            if (now.size() < kRecent && r.is_object() && (jstr(r, "key") != ss(pdf) || jint(r, "library") != libraryId_))
+                now.push_back(r);
+    config.set("/mobile/recent", now);
+    config.save();
+    emit recentChanged();
+}
+
+// What was read here, and on the user's other computers (their reading time is synced), the
+// last first.
+QVariantList App::recent() const
+{
+    auto& lib = AppContext::get().library();
+    struct Read {
+        std::string key;
+        int64_t time = 0;
+        int page = -1, pages = 0;
+    };
+    std::vector<Read> read;
+    auto of = [&](const std::string& key) -> Read& {
+        for (auto& r : read)
+            if (r.key == key)
+                return r;
+        read.push_back({key});
+        return read.back();
+    };
+    auto here = AppContext::get().config().get("/mobile/recent", Json::array());
+    if (here.is_array())
+        for (auto& r : here)
+            if (r.is_object() && jint(r, "library") == libraryId_) {
+                auto& e = of(jstr(r, "key"));
+                e.time = jint(r, "time");
+                e.page = (int)jint(r, "page");
+                e.pages = (int)jint(r, "pages");
+            }
+    auto info = lib.library(libraryId_);
+    if (auto log = readingLogLibrary(lib); log && info) {
+        auto today = QDate::currentDate();
+        for (auto& s : readingSessions(lib, *log, gui::readingDay(today.addDays(-kRecentDays)), gui::readingDay(today)))
+            if (s.library == info->uid) {
+                auto& e = of(s.attachment);
+                e.time = std::max(e.time, s.end);
+            }
+    }
+    std::stable_sort(read.begin(), read.end(), [](const Read& a, const Read& b) { return a.time > b.time; });
+
+    QVariantList out;
+    for (auto& r : read) {
+        if (out.size() >= (int)kRecent)
+            break;
+        auto pdf = lib.item(libraryId_, r.key);
+        if (!pdf || jbool(*pdf, "deleted") || jint(*pdf, "deleted") || jstr(*pdf, "contentType") != "application/pdf")
+            continue;
+        auto parent = lib.item(libraryId_, jstr(*pdf, "parentItem"));
+        if (parent && (jbool(*parent, "deleted") || jint(*parent, "deleted")))
+            continue;
+        auto& d = parent ? *parent : *pdf;
+        QString by;
+        for (auto& c : d.value("creators", Json::array())) {
+            by = jqs(c, "name").isEmpty() ? jqs(c, "lastName") : jqs(c, "name");
+            break;
+        }
+        // (read further elsewhere: the page there)
+        if (auto shared = lib.setting(libraryId_, "lastPageIndex_" + r.key); shared.is_number_integer())
+            r.page = shared.get<int>();
+        out << QVariantMap{{"key", qs(r.key)},
+                           {"title", jqs(d, "title")},
+                           {"subtitle", by},
+                           {"cover", Covers::url(qs(r.key), lib.attachmentFile(libraryId_, *pdf))},
+                           // (-1: how many pages it has is not known here)
+                           {"progress", r.pages > 1 ? std::clamp(double(r.page) / (r.pages - 1), 0.0, 1.0) : r.pages == 1 ? 1.0 : -1.0}};
+    }
+    return out;
+}
+
+void App::readNow(const QString& pdf, const QString& title)
+{
+    readNow_ = {libraryId_, pdf, title};
+    reading_.activity();
+}
+
+QString App::readToday() const
+{
+    auto seconds = countsReading() ? reading_.secondsOn(QDate::currentDate()) : 0;
+    return seconds < 60 ? QString() : gui::readingDuration(seconds);
+}
+
+void App::setCountsReading(bool on)
+{
+    auto& config = AppContext::get().config();
+    config.set("/reading/enabled", on);
+    config.save();
+    reading_.activity();
+    emit settingsChanged();
+    emit readingChanged();
+}
+
+bool App::editable() const { return libraryId_ && AppContext::get().editable(libraryId_); }
+
+void App::trash(const QString& key, bool trashed)
+{
+    if (editable())
+        AppContext::get().library().trashItems(libraryId_, {ss(key)}, trashed);
+}
+
+void App::setTag(const QString& key, const QString& tag, bool on)
+{
+    auto name = ss(tag.trimmed());
+    if (!editable() || name.empty())
+        return;
+    auto& lib = AppContext::get().library();
+    on ? lib.addTag(libraryId_, {ss(key)}, name) : lib.removeTag(libraryId_, {ss(key)}, name);
+}
+
+void App::setFiled(const QString& key, const QString& collection, bool on)
+{
+    if (!editable() || collection.isEmpty())
+        return;
+    auto& lib = AppContext::get().library();
+    on ? lib.addToCollection(libraryId_, ss(collection), {ss(key)})
+       : lib.removeFromCollection(libraryId_, ss(collection), {ss(key)});
+}
+
+QString App::newCollection(const QString& name)
+{
+    if (!editable() || name.trimmed().isEmpty())
+        return {};
+    return jqs(AppContext::get().library().createCollection(libraryId_, ss(name.trimmed())), "key");
+}
+
+bool App::copyReference(const QString& key)
+{
+    auto& ctx = AppContext::get();
+    auto d = ctx.library().item(libraryId_, ss(key));
+    if (!d || !schema::isRegularType(jstr(*d, "itemType")))
+        return false;
+    auto style = ctx.config().get("/ui/citationStyle", "apa").get<std::string>();
+    try {
+        QGuiApplication::clipboard()->setText(qs(formats::formatBibliography({*d}, style)).trimmed());
+    } catch (const std::exception&) {  // (no such style)
+        return false;
+    }
+    return true;
+}
+
+void App::letScroll(QQuickItem* text) { text->setKeepMouseGrab(false); }
+
+bool App::stepBack()
+{
+#ifdef Q_OS_ANDROID
+    if (QNativeInterface::QAndroidApplication::isActivityContext()) {
+        QJniObject activity = QNativeInterface::QAndroidApplication::context();
+        return activity.callMethod<jboolean>("moveTaskToBack", "(Z)Z", jboolean(true));
+    }
+#endif
+    return false;
+}
+void App::copy(const QString& text) { QGuiApplication::clipboard()->setText(text); }
+
+QDateTime App::lastSync() const
+{
+    auto at = AppContext::get().config().get("/mobile/lastSync", 0).get<int64_t>();
+    return at ? QDateTime::fromSecsSinceEpoch(at) : QDateTime();
+}
+
 void App::fetchFile(const QString& key)
 {
     if (fileHere(key))
         emit fileReady(key);
+    else if (!signedIn())
+        emit fileFailed(key, tr("This PDF is not on this device. It comes from your server, once you are signed in."));
     else
         sync_.downloadFile(libraryId_, key);
 }
 
-void App::showNote(QQuickTextDocument* document, const QString& key, const QColor& textColor)
+QString App::pdfTitle(const QString& key) const
 {
-    auto* doc = document ? document->textDocument() : nullptr;
-    if (!doc)
-        return;
     auto& lib = AppContext::get().library();
-    auto note = lib.item(libraryId_, ss(key));
-    // pictures not on this device yet: fetched, and the note shown again
-    std::vector<std::string> missing;
-    if (note)
-        for (auto& c : lib.children(libraryId_, ss(key), "attachment"))
-            if (jstr(c, "linkMode") == "embedded_image" && !lib.attachmentFileExists(libraryId_, c))
-                missing.push_back(jstr(c, "key"));
-    auto* images = doc->findChild<gui::FittedImageHandler*>();
-    if (!images)
-        images = gui::FittedImageHandler::install(doc, doc);
-    images->setColorSource([textColor] { return gui::formulaColor(textColor); });
-    auto html = note ? gui::noteHtmlForEditor(jqs(*note, "note"), libraryId_, doc) : QString();
-    doc->setHtml(html);
-    gui::styleNoteTables(doc);
-    gui::markCaptions(doc);
-    if (!missing.empty() && signedIn() && !property("fetched").toStringList().contains(key)) {
-        setProperty("fetched", property("fetched").toStringList() << key);  // (once: what the server lacks stays missing)
-        gui::SyncController::downloadFiles(libraryId_, missing, document,
-                                           [this](const std::map<std::string, std::string>&) {
-                                               ++revision_;
-                                               emit revisionChanged();
-                                           });
-    }
+    auto pdf = lib.item(libraryId_, ss(key));
+    auto parent = pdf ? lib.item(libraryId_, jstr(*pdf, "parentItem")) : std::nullopt;
+    return parent ? jqs(*parent, "title") : pdf ? jqs(*pdf, "title") : QString();
 }
 
 QString App::noteTitle(const QString& key) const
@@ -328,6 +653,89 @@ QString App::noteTitle(const QString& key) const
 }
 
 // --- the account ------------------------------------------------------------------------------------
+
+// An address as it is shown: without its scheme
+static QString shown(const std::string& url)
+{
+    static const QRegularExpression scheme("^https?://|/+$");
+    return qs(url).remove(scheme);
+}
+
+QVariantList App::accounts() const
+{
+    auto& config = AppContext::get().config();
+    auto active = config.activeTarget();
+    QVariantList out;
+    for (auto& t : config.targets())
+        out << QVariantMap{{"id", qs(t.id)}, {"server", shown(t.url)}, {"username", qs(t.username)},
+                           {"active", active && active->id == t.id}};
+    return out;
+}
+
+QString App::goingOver() const
+{
+    auto t = next_.empty() ? std::nullopt : AppContext::get().config().target(next_);
+    return t ? shown(t->url) : QString();
+}
+
+static std::function<void()>& reopening()
+{
+    static std::function<void()> reopen;
+    return reopen;
+}
+void App::setReopen(std::function<void()> reopen) { reopening() = std::move(reopen); }
+
+QString App::arrival() { return std::exchange(g_arrived, false) ? shown(ss(server())) : QString(); }
+
+bool App::anythingUnsent() const
+{
+    auto& lib = AppContext::get().library();
+    for (auto& l : lib.libraries())
+        if (!lib.dirtyObjects(l.id).empty() || !lib.tombstones(l.id).empty())
+            return true;
+    return false;
+}
+
+void App::useAccount(const QString& id)
+{
+    auto& config = AppContext::get().config();
+    auto active = config.activeTarget();
+    if (!config.target(ss(id)) || (next_.empty() && active && active->id == ss(id)))
+        return;
+    next_ = ss(id);
+    if (sync_.isRunning())
+        sync_.cancel();  // then finished()
+    else if (signedIn() && !syncFailed_ && anythingUnsent())
+        sync_.syncNow();  // (or it would wait here until one is back; so it does if this fails)
+    else
+        return goOver();
+    emit accountChanged();
+}
+
+void App::goOver()
+{
+    auto id = std::exchange(next_, {});
+    auto& config = AppContext::get().config();
+    bool another = false;
+    if (auto t = config.target(id)) {
+        config.setActiveTarget(id);
+        another = accounts::show(config, *t);
+        config.save();
+    }
+    if (another && reopening()) {
+        g_arrived = true;
+        sync_.stopWatching();
+        reopening()();  // (soon: this goes with it)
+        return;
+    }
+    syncStatus_.clear();
+    syncFailed_ = false;
+    sync_.reloadSettings();
+    emit accountChanged();
+    emit syncChanged();
+    if (signedIn())
+        sync_.syncNow();
+}
 
 QString App::server() const
 {
@@ -349,11 +757,13 @@ void App::signIn(const QString& server, const QString& user, const QString& pass
     if (!url.contains("://"))
         url = "https://" + url;
     SyncTarget t;
-    t.id = randomToken(4);
     t.kind = "remote";
     t.url = ss(url);
     t.name = ss(QUrl(url).host());
     t.username = ss(user.trimmed());
+    t.id = accounts::idBefore(AppContext::get().config(), t);
+    if (t.id.empty())
+        t.id = AppContext::get().config().accountId(t.url, t.username);
     t.verifyTls = verifyTls;
     signingIn_ = true;
     emit accountChanged();
@@ -372,43 +782,52 @@ void App::signIn(const QString& server, const QString& user, const QString& pass
                 if (!self)
                     return;
                 self->signingIn_ = false;
-                if (error.isEmpty()) {
-                    auto& config = AppContext::get().config();
-                    // the same account again: what was synced with it stays synced
-                    SyncTarget now = t;
-                    if (auto old = config.activeTarget(); old && old->url == t.url && old->username == t.username)
-                        now.id = old->id;
-                    for (auto& other : config.targets())
-                        if (other.id != now.id)
-                            config.removeTarget(other.id);
-                    config.upsertTarget(now);
-                    config.setActiveTarget(now.id);
-                    config.save();
-                    self->sync_.reloadSettings();
-                    self->sync_.syncNow();
-                }
-                emit self->accountChanged();
-                if (!error.isEmpty())
+                if (!error.isEmpty()) {
+                    emit self->accountChanged();
                     emit self->signInFailed(error);
+                    return;
+                }
+                auto& config = AppContext::get().config();
+                auto active = config.activeTarget();
+                const bool another = active && active->id != t.id;
+                config.upsertTarget(t);
+                if (another)
+                    config.setActiveTarget(active->id);  // (until its library is there)
+                config.save();
+                emit self->accountChanged();
+                emit self->signedInTo(shown(t.url));
+                if (another) {
+                    self->useAccount(qs(t.id));
+                } else {
+                    self->next_ = t.id;
+                    self->goOver();
+                }
             },
             Qt::QueuedConnection);
     }).detach();
 }
 
-void App::signOut()
+void App::signOut(const QString& id)
 {
     auto& config = AppContext::get().config();
-    auto t = config.activeTarget();
+    auto active = config.activeTarget();
+    auto t = id.isEmpty() ? active : config.target(ss(id));
     if (!t)
         return;
-    sync_.cancel();
-    config.removeTarget(t->id);
+    const bool used = active && active->id == t->id;
+    if (next_ == t->id)
+        next_.clear();
+    config.removeTarget(t->id);  // (the first of the others takes its place)
     config.save();
-    sync_.reloadSettings();
-    syncStatus_.clear();
-    syncFailed_ = false;
+    if (used) {
+        if (auto other = config.activeTarget(); other && next_.empty())
+            next_ = other->id;
+        if (sync_.isRunning())
+            sync_.cancel();  // then finished()
+        else
+            goOver();
+    }
     emit accountChanged();
-    emit syncChanged();
     std::thread([t = *t] {  // its token, no longer valid on the server
         try {
             sync::HttpTransport(t.url, t.token, t.verifyTls).logout();
@@ -434,6 +853,24 @@ void App::setDownloadAll(bool all)
         sync_.syncNow();
 }
 
+bool App::fitsText() const { return AppContext::get().config().get("/mobile/fitsText", false).get<bool>(); }
+
+void App::setFitsText(bool on)
+{
+    if (on == fitsText())
+        return;
+    auto& config = AppContext::get().config();
+    config.set("/mobile/fitsText", on);
+    config.save();
+    emit settingsChanged();
+}
+
+int App::lightBrightness() const { return 100 - gui::pageTone(false); }
+int App::darkBrightness() const { return gui::pageTone(true); }
+void App::setLightBrightness(int brightness) { gui::setPageTone(false, 100 - brightness); }
+void App::setDarkBrightness(int brightness) { gui::setPageTone(true, brightness); }
+void App::keepBrightness() { AppContext::get().config().save(); }
+
 bool App::penOnly() const { return AppContext::get().config().get("/mobile/penOnly", false).get<bool>(); }
 
 void App::setPenOnly(bool on)
@@ -446,23 +883,50 @@ void App::setPenOnly(bool on)
     emit settingsChanged();
 }
 
-void App::setDarkTheme(bool dark)
+static gui::Theme themeOf(int theme) { return theme == 2 ? gui::Theme::Hud : theme == 1 ? gui::Theme::Dark : gui::Theme::Light; }
+
+void App::useTheme(int theme)
 {
-    if (dark == gui::isDarkTheme())
+    auto wanted = themeOf(theme);
+    if (wanted == gui::currentTheme() && QGuiApplication::palette().color(QPalette::Base) == gui::colors().paper)
         return;
-    QPalette p = QGuiApplication::palette();
-    p.setColor(QPalette::Window, dark ? QColor(0x1c, 0x1b, 0x1f) : QColor(Qt::white));
-    p.setColor(QPalette::WindowText, dark ? QColor(0xe6, 0xe1, 0xe5) : QColor(0x1c, 0x1b, 0x1f));
-    p.setColor(QPalette::Base, p.color(QPalette::Window));
-    p.setColor(QPalette::Text, p.color(QPalette::WindowText));
-    p.setColor(QPalette::Button, p.color(QPalette::Window));
-    p.setColor(QPalette::ButtonText, p.color(QPalette::WindowText));
-    QApplication::setPalette(p);
+    gui::useTheme(wanted);
     emit AppContext::get().appearanceChanged();
-    emit themeChanged();
 }
 
-QString App::theme() const { return gui::isDarkTheme() ? "dark" : "light"; }
+QVariantMap App::colorsOf(int theme) const
+{
+    const auto& c = gui::themeColors(themeOf(theme));
+    return {{"paper", c.paper},   {"ground", c.ground},         {"surface", c.surface}, {"sheet", c.sheet},
+            {"raised", c.raised}, {"fill", c.fill},             {"ink", c.ink},         {"soft", c.soft},
+            {"faint", c.faint},   {"line", c.line},             {"border", c.border},   {"accent", c.accent},
+            {"overAccent", c.overAccent}, {"tint", c.tint},     {"danger", c.danger},   {"desk", c.desk},
+            {"shade", c.shade}};
+}
+
+int App::appearance() const
+{
+    return std::clamp(AppContext::get().config().get("/mobile/appearance", 0).get<int>(), 0, 3);
+}
+
+void App::setAppearance(int appearance)
+{
+    if (appearance == this->appearance())
+        return;
+    auto& config = AppContext::get().config();
+    config.set("/mobile/appearance", appearance);
+    config.save();
+    applyAppearance();
+    emit settingsChanged();
+}
+
+void App::applyAppearance()
+{
+    int a = appearance();
+    QGuiApplication::styleHints()->setColorScheme(a == 1   ? Qt::ColorScheme::Light
+                                                  : a >= 2 ? Qt::ColorScheme::Dark
+                                                           : Qt::ColorScheme::Unknown);
+}
 
 QString App::version() const { return OURNOTES_VERSION; }
 

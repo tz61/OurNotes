@@ -169,10 +169,11 @@ FittedImageHandler::Geometry FittedImageHandler::geometry(QTextDocument* doc, in
     auto img = format.toImageFormat();
     QString latex;
     bool display = false;
+    MathImage ink;
     if (parseMathResourceName(img.name(), &latex, &display)) {
         QFont font = formatFont(doc, format);
-        auto m = renderMath(latex, display, QFontInfo(font).pixelSize() * 1.2, color(format), dpr);
-        // Qt centres AlignMiddle objects on half the x-height; pad the box so that
+        const auto m = ink = renderMath(latex, display, QFontInfo(font).pixelSize() * 1.2, color(format), dpr);
+        // Qt centres AlignMiddle objects a quarter of the x-height above the line; pad the box so that
         // the formula's own baseline lands on the text baseline.
         QFontMetricsF metrics(font);
         qreal halfX = metrics.xHeight() / 2;
@@ -193,7 +194,7 @@ FittedImageHandler::Geometry FittedImageHandler::geometry(QTextDocument* doc, in
         if (table && img.verticalAlignment() == QTextCharFormat::AlignMiddle &&
             table->cellAt(pos).firstPosition() == block.position() &&
             !block.text().left(pos - block.position()).contains(QChar::LineSeparator)) {
-            qreal room = table->format().cellPadding();
+            qreal room = table->format().cellPadding() - (quick_ ? 3 : 0);  // (the phone's has more)
             qreal ascent = std::max(m.descent + halfX, m.ascent - room);
             // with no text in its paragraph to hold the line up, as high as text would be
             static const QRegularExpression text(QString("[^\\s") + QChar::ObjectReplacementCharacter + "]");
@@ -228,11 +229,39 @@ FittedImageHandler::Geometry FittedImageHandler::geometry(QTextDocument* doc, in
         g.size *= g.scale;
         g.top *= g.scale;
     }
+    if (quick_ && !latex.isEmpty()) {
+        auto block = doc->findBlock(pos);
+        // (not in a table: its columns are as wide as what is in them)
+        if (block.length() == 2 && (block.blockFormat().alignment() & Qt::AlignHCenter) && avail - 1 > g.size.width() &&
+            !qobject_cast<QTextTable*>(doc->frameAt(pos))) {
+            g.left = (avail - 1 - g.size.width()) / 2;
+            g.size.setWidth(avail - 1);
+        }
+        // Qt Quick puts the middle of it in the middle of its line, not where the layout did
+        // (a quarter of the x-height over what the words stand on): a little above them, more
+        // with Chinese characters in the line. And it shows nothing of it that is outside its
+        // size, such as what reaches into a table cell's room. So once it is laid out, its size
+        // is what puts it on the line, whole. (While it is, its line is none yet.)
+        auto line = block.layout() ? block.layout()->lineForTextPosition(pos - block.position()) : QTextLine();
+        if (line.isValid() && img.verticalAlignment() == QTextCharFormat::AlignMiddle) {
+            const qreal middle = (line.ascent() - line.descent()) / 2;  // over what the words stand on
+            const qreal over = ink.ascent * g.scale, under = ink.descent * g.scale;
+            // (in whole pixels of the screen, one more for the rounding: else it is blurred)
+            g.size.setHeight((std::ceil(2 * std::max(over - middle, under + middle) * dpr) + 1) / dpr);
+            g.top = std::round((middle + g.size.height() / 2 - over) * dpr) / dpr;
+        }
+    }
     return g;
 }
 
 QSizeF FittedImageHandler::intrinsicSize(QTextDocument* doc, int pos, const QTextFormat& format)
 {
+    // Qt Quick asks for a picture of this name before it lets a formula be drawn here: with
+    // none it goes to fetch it, and shows the sign of a missing file until that has failed,
+    // or for good. (A null picture is none missing. This is before anything is painted.)
+    if (quick_)
+        if (auto name = format.toImageFormat().name(); parseMathResourceName(name, nullptr, nullptr))
+            doc->addResource(QTextDocument::ImageResource, QUrl(name), QImage());
     return geometry(doc, pos, format, qApp->devicePixelRatio()).size;
 }
 
@@ -249,7 +278,7 @@ void FittedImageHandler::drawObject(QPainter* painter, const QRectF& rect, QText
     if (parseMathResourceName(img.name(), &latex, &display)) {
         QFont font = formatFont(doc, format);
         auto m = renderMath(latex, display, QFontInfo(font).pixelSize() * 1.2, color(format), dpr);
-        painter->drawImage(QRectF(rect.left(), rect.top() + g.top, m.width * g.scale,
+        painter->drawImage(QRectF(rect.left() + g.left, rect.top() + g.top, m.width * g.scale,
                                   (m.ascent + m.descent) * g.scale),
                            m.image);
     } else {

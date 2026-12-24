@@ -314,6 +314,7 @@ private:
 
 PdfView::PdfView(QWidget* parent) : QAbstractScrollArea(parent)
 {
+    setProperty("onDesk", true);  // (the ground its scroll bars are on)
     setFocusPolicy(Qt::StrongFocus);
     viewport()->setMouseTracking(true);
     viewport()->setAttribute(Qt::WA_OpaquePaintEvent);
@@ -363,7 +364,7 @@ PdfView::PdfView(QWidget* parent) : QAbstractScrollArea(parent)
             return;
         Json data = a->data;
         data["annotationComment"] = ss(comment);
-        emit annotationChanged(data);
+        emit annotationChanged(data, Json(a->data));
     });
     darkPages_ = darkPdfPages();
     tone_ = pageTone(darkPages_);
@@ -930,7 +931,7 @@ void PdfView::changeEvent(QEvent* e)
 void PdfView::paintEvent(QPaintEvent*)
 {
     QPainter p(viewport());
-    QColor bg = palette().color(QPalette::Window).lightness() > 128 ? QColor(0xd9, 0xd9, 0xdc) : QColor(0x2a, 0x2a, 0x2e);
+    QColor bg = colors().desk;
     p.fillRect(viewport()->rect(), bg);
     auto [first, last] = visiblePages();
     if (first < 0)
@@ -1495,7 +1496,7 @@ void PdfView::createInk()
         Json data = last->data;
         data["annotationPosition"]["paths"].push_back(path);
         lastInkTime_.restart();
-        emit annotationChanged(data);
+        emit annotationChanged(data, Json(last->data));
         return;
     }
     auto bounds = ink_.boundingRect();
@@ -1653,12 +1654,12 @@ void PdfView::commitMoved(Drag drag)
         QRectF b = a->bounds;
         if (std::max({std::abs(r.left() - b.left()), std::abs(r.top() - b.top()), std::abs(r.right() - b.right()),
                       std::abs(r.bottom() - b.bottom())}) >= 0.5)
-            emit annotationChanged(movedData(*a, {}, r));
+            emit annotationChanged(movedData(*a, {}, r), Json(a->data));
         return;
     }
     QPointF delta = dragNow_ - dragStart_;
     if (std::hypot(delta.x(), delta.y()) >= 0.5)
-        emit annotationChanged(movedData(*a, delta));
+        emit annotationChanged(movedData(*a, delta), Json(a->data));
 }
 
 // --- pictures put on a page ---------------------------------------------------------------------
@@ -1802,7 +1803,7 @@ void PdfView::setAnnotationColor(const QString& key, const QString& color)
         return;
     Json data = a->data;
     data["annotationColor"] = ss(color);
-    emit annotationChanged(data);
+    emit annotationChanged(data, Json(a->data));
 }
 
 QString PdfView::commentKeyAt(QPointF viewPos) const
@@ -1927,7 +1928,7 @@ void PdfView::closeTextEditor(bool commit)
         data["annotationPosition"]["rects"] = positionFromRects(a->page, {r})["rects"];
     }
     if (text != a->comment || h > (a->rects.empty() ? 0 : a->rects[0].height()) + 1)
-        emit annotationChanged(data);
+        emit annotationChanged(data, Json(a->data));
     viewport()->update();
 }
 
@@ -2680,7 +2681,7 @@ void PdfView::mouseReleaseEvent(QMouseEvent* e)
             }
             AnnView copy = *a;
             copy.paths = paths;
-            emit annotationChanged(movedData(copy, {}, {}));
+            emit annotationChanged(movedData(copy, {}, {}), Json(copy.data));
         }
         erased_.clear();
         erasedPaths_.clear();

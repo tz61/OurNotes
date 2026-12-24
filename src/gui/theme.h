@@ -6,23 +6,26 @@
 #include <QStringList>
 
 #include "core/config.h"
+#include "gui/colors.h"
 #include "pdf/document.h"
 
 #include <vector>
 
 namespace on::gui {
 
-enum class Appearance { System, Light, Dark };
+enum class Appearance { System, Light, Dark, Hud };
 
-Appearance appearanceFromConfig(const Config& config);  // "/ui/appearance": system | light | dark
+Appearance appearanceFromConfig(const Config& config);  // "/ui/appearance": system | light | dark | hud
 QString appearanceKey(Appearance appearance);
 
-// Applies the appearance to the running application; can be called again to switch.
-// System follows the platform theme (and its later changes); Light and Dark use the
-// Fusion style with fixed palettes, so they look the same on every platform. On Windows,
-// System is Light or Dark, whichever Windows is set to.
+// Applies the appearance to the running application; can be called again to switch. System
+// is Light or Dark, whichever the system is set to (and follows its later changes): the
+// application looks the same on every platform, in the colours of the phone's.
 void applyAppearance(Appearance appearance);
 bool isDarkTheme();
+Theme currentTheme();     // of the three
+const Colors& colors();   // its colours
+void useTheme(Theme theme);  // these colours in Qt's palette (the phone's app, which has no style, too)
 
 // Colour of formulas in notes: "/notes/formulaColor" if set, else the text colour.
 QColor formulaColor(const QColor& textColor);
@@ -38,6 +41,7 @@ void setHighlightPdfLinks(bool on);
 // The page colour, 0..100, for light pages (white .. gray) and dark ones (black .. gray),
 // shared by all PDFs: "/reader/pageTone/light" and "/reader/pageTone/dark".
 int pageTone(bool darkPages);
+void setDefaultPageTones(int light, int dark);  // where none is chosen yet (0 and 0)
 void setPageTone(bool darkPages, int tone);
 // The three colours of Q, W and E on a page (yellow, red and green to begin with), the
 // same for all PDFs: "/reader/palette", in this computer's settings only.

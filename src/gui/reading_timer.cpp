@@ -1,6 +1,6 @@
 #include "gui/reading_timer.h"
 
-#include <QApplication>
+#include <QCoreApplication>
 #include <QDateTime>
 #include <QEvent>
 #include <QSysInfo>
@@ -15,12 +15,14 @@ namespace on::gui {
 
 namespace {
 
+QString g_deviceName;
+
 // This computer in the reading log: an id of its own, and its name. A configuration
 // copied to another computer gets a new id there, so that two never write one record.
 std::pair<std::string, std::string> device()
 {
     auto& cfg = AppContext::get().config();
-    auto host = ss(QSysInfo::machineHostName());
+    auto host = ss(g_deviceName.isEmpty() ? QSysInfo::machineHostName() : g_deviceName);
     auto d = cfg.get("/reading/device");
     if (!d.is_object() || !isValidKey(jstr(d, "id")) || jstr(d, "host") != host) {
         d = Json{{"id", newKey()}, {"host", host}};
@@ -58,10 +60,12 @@ ReadingTimer::ReadingTimer(QObject* parent) : QObject(parent)
         if (current_)
             emit changed();  // (the minutes shown)
     });
-    qApp->installEventFilter(this);
+    QCoreApplication::instance()->installEventFilter(this);
 }
 
 ReadingTimer::~ReadingTimer() { stop(); }
+
+void ReadingTimer::setDeviceName(const QString& name) { g_deviceName = name; }
 
 bool ReadingTimer::enabled()
 {

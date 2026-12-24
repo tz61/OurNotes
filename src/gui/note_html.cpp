@@ -168,12 +168,14 @@ void styleNoteTable(QTextTable* table)
     QTextTableFormat want = f;
     want.setBorder(1);
     want.setBorderStyle(QTextFrameFormat::BorderStyle_Solid);
-    want.setBorderBrush(QColor(128, 128, 128));  // a grey that shows on light and dark
+    // a grey that shows on light and dark; on the phone there is more room, and a fainter line
+    auto line = table->document()->property(kTableLineProperty).value<QColor>();
+    want.setBorderBrush(line.isValid() ? line : QColor(128, 128, 128));
     want.setBorderCollapse(true);
     want.setCellSpacing(0);
-    want.setCellPadding(4);
-    want.setTopMargin(4);
-    want.setBottomMargin(4);
+    want.setCellPadding(line.isValid() ? 7 : 4);
+    want.setTopMargin(line.isValid() ? 8 : 4);
+    want.setBottomMargin(line.isValid() ? 14 : 4);
     if (want != f)
         table->setFormat(want);
     // each cell's content at the top of its row, as Zotero shows it (and as it is saved: a

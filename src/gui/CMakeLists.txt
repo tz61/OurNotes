@@ -5,6 +5,7 @@ set(OURNOTES_GUI_SOURCES
     app_context.cpp
     close_shortcut.cpp
     collection_tree.cpp
+    colors.cpp
     connector_server.cpp
     fancy_progress.cpp
     flow_layout.cpp
@@ -15,28 +16,34 @@ set(OURNOTES_GUI_SOURCES
     item_pane.cpp
     items_model.cpp
     library_view.cpp
+    look.cpp
     main_window.cpp
     math_dialog.cpp
     math_render.cpp
     math_text.cpp
     memory.cpp
     metadata_progress.cpp
+    new_items.cpp
     note_editor.cpp
     note_html.cpp
     note_pictures.cpp
     note_tab.cpp
+    note_text.cpp
     preferences.cpp
     reading_timer.cpp
     reading_window.cpp
     shift_wheel.cpp
+    shortcuts_window.cpp
     search_field.cpp
     side_pane.cpp
     sync_controller.cpp
     sync_history.cpp
+    sync_texts.cpp
     storage_window.cpp
     tab_widget.cpp
     tag_selector.cpp
     theme.cpp
+    translation.cpp
     ui_scale.cpp
     update_check.cpp
     wrap_toolbar.cpp
@@ -53,6 +60,7 @@ set(OURNOTES_GUI_SOURCES
 
 # Everything but main() is a library so tests can drive the widgets.
 add_library(ournotes_gui STATIC ${OURNOTES_GUI_SOURCES})
+on_embed_file(ournotes_gui "${PROJECT_SOURCE_DIR}/resources/shortcuts.json" on_shortcuts_json)
 set_target_properties(ournotes_gui PROPERTIES AUTOMOC ON AUTORCC ON)
 target_link_libraries(ournotes_gui PUBLIC ournotes_core ournotes_sync ournotes_pdf ournotes_formats Qt6::Widgets Qt6::Svg
     PRIVATE on_microtex)

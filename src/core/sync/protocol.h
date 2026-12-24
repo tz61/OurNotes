@@ -25,7 +25,8 @@ bool isObjectType(const std::string& type);
 class SyncError : public on::Error {
 public:
     explicit SyncError(const std::string& msg, int status = 0) : on::Error(msg), status(status) {}
-    int status;  // HTTP status, 0 for transport/IO errors
+    int status;  // HTTP status, 0 when the target is not reached, or
+    static constexpr int kFile = -1;  // one file that cannot be read or written, or is not whole
 };
 
 struct RemoteObject {

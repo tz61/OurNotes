@@ -1,7 +1,7 @@
 cmake_minimum_required(VERSION 3.21)
 
 project(OurNotes
-    VERSION 0.3.1
+    VERSION 0.3.2
     DESCRIPTION "Open-source reference manager with PDF annotation, notes and sync"
     HOMEPAGE_URL "https://github.com/ournotes/ournotes"
     LANGUAGES C CXX)
@@ -59,9 +59,7 @@ on_add_component(src/core)
 on_add_component(src/sync)
 if(OURNOTES_NEED_PDF)
     on_add_component(src/pdf)
-    if(OURNOTES_BUILD_GUI OR OURNOTES_BUILD_CLI)
-        on_add_component(src/formats)
-    endif()
+    on_add_component(src/formats)
 endif()
 if(OURNOTES_BUILD_SERVER)
     on_add_component(src/server)

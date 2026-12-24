@@ -53,6 +53,7 @@ class Reader : public QObject {
     Q_OBJECT
     QML_ELEMENT
     Q_PROPERTY(QString title READ title NOTIFY opened)
+    Q_PROPERTY(QString item READ item NOTIFY opened)  // it is a file of; empty: of none
     Q_PROPERTY(bool ready READ ready NOTIFY opened)
     Q_PROPERTY(QString error READ error NOTIFY opened)
     Q_PROPERTY(int pageCount READ pageCount NOTIFY opened)
@@ -64,6 +65,7 @@ class Reader : public QObject {
     Q_PROPERTY(Tool tool READ tool WRITE setTool NOTIFY toolChanged)
     Q_PROPERTY(QString color READ color WRITE setColor NOTIFY colorChanged)
     Q_PROPERTY(QStringList colors READ colors CONSTANT)
+    Q_PROPERTY(qreal strokeWidth READ strokeWidth WRITE setStrokeWidth NOTIFY colorChanged)  // of the pen
     Q_PROPERTY(bool canUndo READ canUndo NOTIFY undoChanged)
     Q_PROPERTY(bool canRedo READ canRedo NOTIFY undoChanged)
     Q_PROPERTY(QString selectedKey READ selectedKey NOTIFY selectedChanged)
@@ -87,9 +89,10 @@ public:
     Q_INVOKABLE void open(qint64 libraryId, const QString& key);
     // Where it was left: {page, y (of the document), zoomed (its width over the view's)}
     Q_INVOKABLE QVariantMap lastPlace() const;
-    Q_INVOKABLE void savePlace(qreal y);
+    Q_INVOKABLE void savePlace(qreal y, int page);  // page: the one read, which may begin below y
 
     QString title() const { return title_; }
+    QString item() const { return item_; }
     bool ready() const { return doc_ != nullptr; }
     QString error() const { return error_; }
     int pageCount() const { return (int)places_.size(); }
@@ -103,6 +106,9 @@ public:
     void setTool(Tool tool);
     QString color() const;  // of the tool in use: each keeps its own
     void setColor(const QString& color);
+    // The PDF, with what was marked in it, for another app: written, then the system's sheet
+    Q_INVOKABLE void share();
+    Q_INVOKABLE QString colorOf(Tool tool) const;
     QStringList colors() const;
 
     // What is shown now (the document's points), at `scale` device pixels per point: the pages
@@ -111,10 +117,19 @@ public:
     Q_INVOKABLE void show(const QRectF& view, qreal scale, bool settled);
     Q_INVOKABLE int pageAt(qreal y) const;
     Q_INVOKABLE qreal pageTop(int page) const;
+    Q_INVOKABLE QRectF pagePlace(int page) const { return page >= 0 && page < pageCount() ? places_[page] : QRectF(); }
+    // The words around a place, from side to side: a column, or the page's text. Null: none there.
+    Q_INVOKABLE QRectF columnAt(qreal x, qreal y) const;
+    // And those of the whole document (some of its pages looked at)
+    Q_INVOKABLE QRectF textSpan() const;
     Q_INVOKABLE QString pageLabel(int page) const;
+    Q_INVOKABLE int pageOf(const QString& label) const;  // or number; -1: none
     QImage pageImage(int page);     // with its annotations; null: not rendered yet
     QImage detailImage(int page, QRectF* place);  // a part of it, sharper; place in page points
     const std::vector<QRectF>& places() const { return places_; }
+    // Pages small, for an overview: those shown there, `width` device pixels wide.
+    Q_INVOKABLE void showSmall(int first, int last, int width);
+    QImage smallImage(int page);  // with its annotations; null: not rendered yet
 
     // --- a finger or pen on the document -----------------------------------------------------
     // Down with a drawing tool, or on the selected annotation (to move it, or by its lower
@@ -123,17 +138,18 @@ public:
     Q_INVOKABLE void move(qreal x, qreal y);
     Q_INVOKABLE void end();
     Q_INVOKABLE void cancel();
-    Q_INVOKABLE void tap(qreal x, qreal y, qreal reach);
+    Q_INVOKABLE bool tap(qreal x, qreal y, qreal reach);  // false: there was nothing there
     Q_INVOKABLE void selectWord(qreal x, qreal y);  // held
     Q_INVOKABLE void moveSelectionEnd(bool first, qreal x, qreal y);
     const QPolygonF& stroke() const { return stroke_; }
-    qreal strokeWidth() const { return 2; }
+    qreal strokeWidth() const;  // of a new line, in points
+    void setStrokeWidth(qreal width);
 
     // --- the selected text, the selected annotation -------------------------------------------
     bool hasSelection() const { return selection_.from >= 0; }
     QString selectedText() const;
     QVariantList marks() const;  // rectangles of the selected text
-    Q_INVOKABLE void markSelection(bool underline);
+    Q_INVOKABLE void markSelection(bool underline, const QString& color = {});  // empty: the tool's colour
     Q_INVOKABLE void copySelection();
     Q_INVOKABLE void clearSelection();
     QString selectedKey() const { return selected_; }
@@ -161,7 +177,7 @@ public:
 
     QVariantList annotationList() const;
     Q_INVOKABLE QVariantList outline() const;
-    Q_INVOKABLE void find(const QString& text, bool backwards);
+    Q_INVOKABLE void find(const QString& text, bool backwards, int from = -1);  // from a page; -1: the one in sight
     Q_INVOKABLE void clearFind();
     QRectF foundPlace() const { return foundPlace_; }
     QString findStatus() const { return findStatus_; }
@@ -169,6 +185,7 @@ public:
     pdf::Document* document() const { return doc_.get(); }
 
 signals:
+    void shared(const QString& file);
     void opened();
     void darkChanged();
     void toolChanged();
@@ -181,6 +198,7 @@ signals:
     void strokeChanged();
     void findChanged();
     void pageChanged(int page);  // its image; -1: all
+    void smallChanged(int page);  // -1: all
     void goTo(qreal y);
     void linkTapped(const QString& url);
     void textWanted(qreal x, qreal y);
@@ -220,10 +238,12 @@ private:
     enum class Drag { None, Marking, Ink, Erasing, Moving, Resizing };
 
     void close();
+    void receive(std::unique_ptr<pdf::Document> doc, const std::vector<QSizeF>& sizes, const QString& error);
     void importEmbedded();
     void reload();  // the annotations, from the library
     Ann view(const Json& data) const;
     const Ann* ann(const QString& key) const;
+    QRectF badge(const Ann& a) const;  // the sign of its comment, page points; null: it has none
     const Ann* annotationAt(int page, QPointF pt, qreal reach) const;
     QPointF onPage(int page, QPointF at) const;  // kept on it
     QRectF onDocument(int page, const QRectF& r) const;
@@ -232,19 +252,22 @@ private:
     bool marked(int page) const;
     void requestPages();
     void eraseAt(QPointF at);
+    void sharePlace();
     Json newAnnotation(const char* type, int page, int offset, qreal top) const;
     Json position(int page, const std::vector<QRectF>& rects) const;
     Json moved(const Ann& a, const QRectF& to) const;
-    void mark(const Selection& s, bool underline);
+    void mark(const Selection& s, bool underline, const QString& color = {});
     void edit(std::optional<Json> before, std::optional<Json> after, const gui::PictureFile& picture = {});
     void apply(const Edit& e, bool back);
     QImage pictureOf(const Ann& a);
 
     qint64 libraryId_ = 0;
-    QString key_, title_, error_;
+    QString key_, title_, error_, item_;
+    int opening_ = 0;
     bool editable_ = false, dark_ = false;
     std::unique_ptr<pdf::Document> doc_;
-    std::unique_ptr<PageRenderer> renderer_;
+    std::unique_ptr<PageRenderer> renderer_, smallRenderer_;
+    std::map<int, QImage> small_;
     std::vector<QRectF> places_;
     QSizeF size_;
     PageModel model_;
@@ -254,6 +277,7 @@ private:
     bool settled_ = false;
 
     std::vector<Ann> anns_;
+    mutable std::map<QString, QRectF> badges_;  // by key, as they are drawn
     std::map<QString, QImage> pictures_;
     std::set<QString> picturesAsked_;
     Tool tool_ = Select;
@@ -270,6 +294,9 @@ private:
     size_t undone_ = 0;
     int group_ = 0;
     QTimer reloadTimer_;
+    QTimer placeTimer_;  // the page read, told the other computers once it stays
+    int placePage_ = -1;
+    bool sharing_ = false;
     bool changing_ = false;
 
     QTimer findTimer_;

@@ -56,6 +56,10 @@ public:
     // Colour for formulas, queried when laying out and painting (follows theme changes).
     void setColorSource(std::function<QColor()> source) { colorSource_ = std::move(source); }
 
+    // Shown by Qt Quick. A formula alone on a centred line is as wide as the line then, in the
+    // middle of it: Qt Quick draws what is alone on a line at its left, however it is aligned.
+    void setQuick(bool quick) { quick_ = quick; }
+
     QSizeF intrinsicSize(QTextDocument* doc, int posInDocument, const QTextFormat& format) override;
     void drawObject(QPainter* painter, const QRectF& rect, QTextDocument* doc, int posInDocument,
                     const QTextFormat& format) override;
@@ -72,6 +76,7 @@ private:
         QSizeF size;     // laid-out size
         qreal top = 0;   // math: offset of the formula inside the box
         qreal scale = 1;
+        qreal left = 0;  // math: as top
         qreal gap = 0;  // a picture in a row: room on each side
     };
     Geometry geometry(QTextDocument* doc, int posInDocument, const QTextFormat& format, qreal dpr);
@@ -84,6 +89,7 @@ private:
         return colorSource_ ? colorSource_() : QColor(Qt::black);
     }
     std::function<QColor()> colorSource_;
+    bool quick_ = false;
     struct {
         int block = -1, pos = -1;
         qreal height = 0;

@@ -102,6 +102,7 @@
 #include "gui/note_tab.h"
 #include "gui/note_html.h"
 #include "gui/rich_text_images.h"
+#include "gui/shortcuts_window.h"
 #include "gui/search_field.h"
 #include "gui/storage_window.h"
 #include "gui/shift_wheel.h"
@@ -111,6 +112,7 @@
 #include "core/reading_log.h"
 #include "gui/sync_controller.h"
 #include "gui/sync_history.h"
+#include "gui/look.h"
 #include "gui/theme.h"
 #include "gui/ui_scale.h"
 #include "gui/wrap_toolbar.h"
@@ -233,6 +235,91 @@ TEST_CASE("reader: the paper's info is beside the PDF, next to its notes")
         ReaderTab tab(env.lib, key);
         CHECK(tabsOf(tab)->currentIndex() == 1);
     }
+}
+
+TEST_CASE("reader: the panels [ and ] show or hide are one choice for every PDF, kept")
+{
+    app();
+    Env env;
+    TempDir tmp;
+    writeSamplePdf(tmp.path / "paper.pdf");
+    auto open = [&] {
+        auto paper = env.library.createItem(env.lib, Json{{"itemType", "journalArticle"}, {"title", "Paper"}});
+        auto key = jstr(env.library.importAttachment(env.lib, tmp.path / "paper.pdf", jstr(paper, "key")), "key");
+        auto tab = std::make_unique<ReaderTab>(env.lib, qs(key));
+        tab->resize(1200, 900);
+        tab->show();
+        QApplication::processEvents();
+        return tab;
+    };
+    auto left = [](ReaderTab& t) { return t.findChild<AnnotationSidebar*>()->isVisible(); };
+    auto right = [](ReaderTab& t) { return t.findChild<QTabWidget*>("readerContextTabs")->isVisible(); };
+    auto first = open(), second = open();
+    CHECK(left(*first));
+    CHECK(right(*first));
+    QTest::keyClick(first->view(), Qt::Key_BracketLeft);
+    CHECK(!left(*first));
+    CHECK(!left(*second));  // the other PDF too
+    CHECK(right(*second));
+    QTest::keyClick(second->view(), Qt::Key_BracketRight);
+    CHECK(!right(*first));
+    CHECK(!right(*second));
+    auto third = open();  // and one opened now
+    CHECK(!left(*third));
+    CHECK(!right(*third));
+    CHECK(!third->findChild<QAction*>("sideToggle")->isChecked());
+    Config again(env.config.path());  // and the next time OurNotes is started
+    CHECK(again.get("/reader/leftPanel", true) == Json(false));
+    CHECK(again.get("/reader/rightPanel", true) == Json(false));
+    QTest::keyClick(third->view(), Qt::Key_BracketLeft);
+    CHECK(left(*first));
+    CHECK(left(*third));
+    CHECK(!right(*first));
+    CHECK(Config(env.config.path()).get("/reader/leftPanel", false) == Json(true));
+}
+
+TEST_CASE("library: a menu acts on what it was opened for, though a sync brings something while it is open")
+{
+    app();
+    Env env;
+    for (auto name : {"A", "B", "C", "D"})
+        env.library.createCollection(env.lib, name);
+    CollectionTree tree;
+    tree.resize(300, 500);
+    tree.show();
+    tree.reload();
+    tree.expandAll();
+    QApplication::processEvents();
+    auto* row = tree.topLevelItem(0)->child(1);
+    REQUIRE(row->text(0) == "B");
+    auto at = tree.visualItemRect(row).center();
+    bool asked = false;
+    QTimer::singleShot(100, [&] {
+        auto* menu = qobject_cast<QMenu*>(QApplication::activePopupWidget());
+        REQUIRE(menu);
+        env.library.createCollection(env.lib, "0 from another computer");  // (above all others)
+        env.library.notifyRefresh();
+        QApplication::processEvents();
+        QTimer::singleShot(100, [&] {
+            if (auto* box = qobject_cast<QMessageBox*>(QApplication::activeModalWidget())) {
+                asked = box->text().contains("\"B\"") || box->text().contains("B");
+                box->button(QMessageBox::Yes)->click();
+            }
+        });
+        for (auto* a : menu->actions())
+            if (a->text().startsWith("Delete Collection") && !a->text().contains("and Items")) {
+                menu->setActiveAction(a);
+                QTest::keyClick(menu, Qt::Key_Return);
+                break;
+            }
+    });
+    QContextMenuEvent e(QContextMenuEvent::Mouse, at, tree.viewport()->mapToGlobal(at));
+    QApplication::sendEvent(tree.viewport(), &e);
+    CHECK(asked);
+    std::set<std::string> left;
+    for (auto& c : env.library.collections(env.lib))
+        left.insert(jstr(c, "name"));
+    CHECK(left == std::set<std::string>{"0 from another computer", "A", "C", "D"});
 }
 
 TEST_CASE("reader: a PDF filed under no item has no Info or Notes beside it, until it is filed")
@@ -1413,6 +1500,33 @@ TEST_CASE("main window: open tabs and the library view come back after a restart
     CHECK(library->selectedKeys() == QStringList{paper});
 }
 
+TEST_CASE("the first start: the titles have most of the list, the list most of the window")
+{
+    app();
+    Env env;
+    env.library.createItem(env.lib, Json{{"itemType", "journalArticle"}, {"title", "A title of some length, as papers have"}});
+    for (int width : {1440, 1180}) {
+        INFO(width);
+        env.config.set("/ui/geometry", "");
+        env.config.set("/ui/libraryState", "");
+        env.config.set("/ui/sidePaneWidth", 0);
+        MainWindow window;
+        window.resize(width, 850);
+        window.show();
+        QApplication::processEvents();
+        auto* library = window.findChild<LibraryView*>();
+        QTreeView* list = nullptr;
+        for (auto* t : library->findChildren<QTreeView*>())
+            if (qobject_cast<ItemsModel*>(t->model()))
+                list = t;
+        REQUIRE(list);
+        CHECK(list->width() > width * 45 / 100);
+        CHECK(list->header()->sectionSize(ItemsModel::Title) > 160);
+        CHECK(list->header()->sectionSize(ItemsModel::Title) >= list->header()->sectionSize(ItemsModel::Creator));
+        CHECK(library->findChild<QLineEdit*>("librarySearch")->width() > 120);
+    }
+}
+
 TEST_CASE("reader: Ctrl+Z / Ctrl+Y undo and redo annotation changes, per tab")
 {
     app();
@@ -1494,6 +1608,112 @@ TEST_CASE("reader: Ctrl+Z / Ctrl+Y undo and redo annotation changes, per tab")
     QTest::keyClick(note, Qt::Key_Z, Qt::ControlModifier);
     QTest::keyClick(note, Qt::Key_Y, Qt::ControlModifier);
     CHECK(stack->index() == before);
+}
+
+TEST_CASE("reader: a mark changed here writes only what was changed of it, whatever a sync brought meanwhile")
+{
+    app();
+    Env env;
+    TempDir tmp;
+    auto file = tmp.path / "paper.pdf";
+    writeSamplePdf(file);
+    auto key = jstr(env.library.importAttachment(env.lib, file), "key");
+    auto mark = jstr(env.library.createItem(env.lib, Json{{"itemType", "annotation"}, {"annotationType", "highlight"},
+        {"parentItem", key}, {"annotationColor", "#ffd400"}, {"annotationText", "Hello"}, {"annotationPageLabel", "1"},
+        {"annotationSortIndex", "00000|000000|00000"}, {"annotationPosition", {{"pageIndex", 0}, {"rects", {{72, 700, 120, 712}}}}}}), "key");
+    ReaderTab tab(env.lib, qs(key));
+    tab.resize(1200, 900);
+    tab.show();
+    QApplication::processEvents();
+    Library sync(env.dir.path / "data");  // (as it writes: the window does not know yet)
+    sync.updateItem(env.lib, mark, [](Json& d) { d["annotationComment"] = "from the phone"; });
+    auto now = [&] { return *env.library.item(env.lib, mark); };
+    auto* card = tab.findChild<AnnotationCard*>();
+    REQUIRE(card);
+    for (auto* menu : card->findChildren<QMenu*>())
+        for (auto* a : menu->actions())
+            if (a->text() == "Red")
+                a->trigger();
+    CHECK(jstr(now(), "annotationColor") == "#ff6666");
+    CHECK(jstr(now(), "annotationComment") == "from the phone");
+    sync.addTag(env.lib, {mark}, "read");
+    auto* stack = tab.findChild<QUndoStack*>();
+    REQUIRE(stack);
+    stack->undo();
+    CHECK(jstr(now(), "annotationColor") == "#ffd400");
+    CHECK(jstr(now(), "annotationComment") == "from the phone");
+    CHECK(now()["tags"].size() == 1);
+    stack->redo();
+    CHECK(jstr(now(), "annotationColor") == "#ff6666");
+    CHECK(now()["tags"].size() == 1);
+}
+
+TEST_CASE("notes: one that a sync changed or deleted while it is typed in: nothing is lost")
+{
+    app();
+    Env env;
+    auto key = jstr(env.library.createNote(env.lib, "<p>one</p>"), "key");
+    NoteEditor editor;
+    editor.resize(500, 400);
+    editor.show();
+    editor.setNote(env.lib, qs(key));
+    auto* edit = editor.findChild<NoteTextEdit*>();
+    Library sync(env.dir.path / "data");  // (as it writes: the window does not know yet)
+    auto type = [&](const char* text) {
+        edit->moveCursor(QTextCursor::End);
+        QTest::keyClicks(edit, text);
+    };
+    auto stored = [&] { auto i = env.library.item(env.lib, key); return i ? jstr(*i, "note") : std::string("gone"); };
+    type(" here");
+    sync.updateItem(env.lib, key, [](Json& d) { d["note"] = "<p>one there</p>"; d["tags"] = Json::array({Json{{"tag", "new"}}}); });
+    editor.flush();
+    CHECK(stored().find("one here") != std::string::npos);
+    CHECK(env.library.item(env.lib, key)->at("tags").size() == 1);
+    auto conflicts = env.library.conflicts(env.lib);
+    REQUIRE(conflicts.size() == 1);
+    CHECK(conflicts[0].kept == "local");
+    CHECK(jstr(conflicts[0].remote, "note") == "<p>one there</p>");
+    // the same words go on: no conflict more
+    type(" again");
+    editor.flush();
+    CHECK(stored().find("one here again") != std::string::npos);
+    CHECK(env.library.conflicts(env.lib).size() == 1);
+    // nor where the note itself was not changed
+    sync.addTag(env.lib, {key}, "other");
+    type(".");
+    editor.flush();
+    CHECK(env.library.conflicts(env.lib).size() == 1);
+    CHECK(env.library.item(env.lib, key)->at("tags").size() == 2);
+    // deleted there: with what is written here it is there again
+    sync.eraseItems(env.lib, {key});
+    type(" Still here");
+    editor.flush();
+    CHECK(stored().find("one here again. Still here") != std::string::npos);
+    // deleted here: gone, whatever was typed
+    type(" no more");
+    env.library.eraseItems(env.lib, {key});
+    QApplication::processEvents();
+    editor.flush();
+    CHECK(stored() == "gone");
+}
+
+TEST_CASE("library: a collection whose parent another computer deleted is shown at the top")
+{
+    app();
+    Env env;
+    auto parent = jstr(env.library.createCollection(env.lib, "Parent"), "key");
+    auto child = jstr(env.library.createCollection(env.lib, "Child", parent), "key");
+    env.library.deleteRemoteObject(env.lib, "collection", parent);
+    REQUIRE(env.library.collection(env.lib, child));
+    LibraryView view;
+    view.show();
+    auto* tree = view.findChild<CollectionTree*>();
+    REQUIRE(tree);
+    tree->selectScope({env.lib, ScopeKind::Collection, child});
+    QApplication::processEvents();
+    REQUIRE(tree->currentItem());
+    CHECK(tree->currentItem()->text(0) == "Child");
+    CHECK(tree->currentItem()->parent() == tree->topLevelItem(0));
 }
 
 TEST_CASE("reader: a hidden tab gives back its memory and comes back when shown")
@@ -1612,11 +1832,15 @@ TEST_CASE("items model: scopes, search and trash")
     CHECK(model.rowCount() == 1);
 }
 
-TEST_CASE("interface scale: defaults to 150% and is editable in preferences")
+TEST_CASE("interface scale: 150% unless on a Mac, and editable in preferences")
 {
     app();
     Env env;
+#ifdef Q_OS_MACOS
+    CHECK(interfaceScale(env.config) == 100);
+#else
     CHECK(interfaceScale(env.config) == 150);
+#endif
     env.config.set("/ui/scale", 1000);
     CHECK(interfaceScale(env.config) == 300);  // clamped
     env.config.set("/ui/scale", 150);
@@ -1631,6 +1855,48 @@ TEST_CASE("interface scale: defaults to 150% and is editable in preferences")
     CHECK(interfaceScale(env.config) == 125);
     if (qEnvironmentVariableIsSet("OURNOTES_TEST_SNAPSHOT_DIR"))
         dlg.grab().save(qEnvironmentVariable("OURNOTES_TEST_SNAPSHOT_DIR") + "/preferences.png");
+}
+
+TEST_CASE("preferences: the sync targets: none yet, and what can be done with the one selected")
+{
+    app();
+    Env env;
+    SyncController sync;
+    {
+        PreferencesDialog dialog(&sync);
+        dialog.showPage(PreferencesDialog::Sync);
+        CHECK(!dialog.findChild<QLabel*>("noSyncTargets")->isHidden());
+        CHECK(!dialog.findChild<QPushButton*>("useForSync")->isEnabled());
+        CHECK(!dialog.findChild<QPushButton*>("removeSyncTarget")->isEnabled());
+    }
+    for (std::string id : {"a", "b"}) {
+        SyncTarget t;
+        t.id = id;
+        t.kind = "local";
+        t.name = id;
+        t.path = ss(qpath(env.dir.path / id));
+        env.config.upsertTarget(t);
+    }
+    env.config.setActiveTarget("a");
+    PreferencesDialog dialog(&sync);
+    dialog.showPage(PreferencesDialog::Sync);
+    CHECK(dialog.findChild<QLabel*>("noSyncTargets")->isHidden());
+    auto* targets = dialog.findChild<QListWidget*>("syncTargets");
+    REQUIRE(targets->count() == 2);
+    auto* use = dialog.findChild<QPushButton*>("useForSync");
+    CHECK(!use->isEnabled());
+    targets->setCurrentRow(0);
+    CHECK(!use->isEnabled());  // (it is used already)
+    CHECK(dialog.findChild<QPushButton*>("removeSyncTarget")->isEnabled());
+    targets->setCurrentRow(1);
+    CHECK(use->isEnabled());
+    use->click();
+    CHECK(env.config.activeTarget()->id == "b");
+    // the one used removed: the other is used from then on, also with a third one added
+    env.config.removeTarget("b");
+    CHECK(env.config.get("/sync/active") == "a");
+    env.config.removeTarget("a");
+    CHECK(env.config.get("/sync/active").is_null());
 }
 
 TEST_CASE("retrieve metadata window: progress, results and parent items")
@@ -7272,7 +7538,7 @@ TEST_CASE("appearance: dark mode, formula colour and readable note text")
                     ++found;
         return found;
     };
-    CHECK(brightest([](QColor c) { return c.lightness() > 200; }) > 3);
+    CHECK(brightest([](QColor c) { return c.lightness() > 160; }) > 3);  // (thin strokes, on Windows above all)
     env.config.set("/notes/formulaColor", "#ff0000");
     emit env.context.appearanceChanged();
     QApplication::processEvents();
@@ -7302,15 +7568,46 @@ TEST_CASE("appearance: dark mode, formula colour and readable note text")
     CHECK(dlg.palette().color(QPalette::Window) == QApplication::palette().color(QPalette::Window));
     if (auto dir = qEnvironmentVariable("OURNOTES_TEST_SNAPSHOT_DIR"); !dir.isEmpty())
         dlg.grab().save(dir + "/preferences-dark.png");
+    combo->setCurrentIndex(combo->findData("hud"));
+    CHECK(env.config.get("/ui/appearance").get<std::string>() == "hud");
+    CHECK(isDarkTheme());
+    CHECK(QApplication::palette().color(QPalette::Highlight) == themeColors(Theme::Hud).accent);
+    CHECK(dlg.palette().color(QPalette::Window) == themeColors(Theme::Hud).sheet);
     combo->setCurrentIndex(combo->findData("system"));
     CHECK(appearanceFromConfig(env.config) == Appearance::System);
+}
+
+TEST_CASE("appearance: words are readable on every ground of every theme")
+{
+    // (WCAG's contrast: 4.5 for text, 3 for what is large, an icon or not to be read closely)
+    auto light = [](const QColor& c) {
+        auto part = [](double v) { return v <= 0.04045 ? v / 12.92 : std::pow((v + 0.055) / 1.055, 2.4); };
+        return 0.2126 * part(c.redF()) + 0.7152 * part(c.greenF()) + 0.0722 * part(c.blueF());
+    };
+    auto contrast = [&](const QColor& a, const QColor& b) {
+        double x = light(a), y = light(b);
+        return (std::max(x, y) + 0.05) / (std::min(x, y) + 0.05);
+    };
+    for (auto theme : {Theme::Light, Theme::Dark, Theme::Hud}) {
+        const auto& c = themeColors(theme);
+        INFO("theme " << int(theme));
+        for (auto& ground : {c.paper, c.ground, c.surface, c.sheet, c.raised, c.fill, c.chosen}) {
+            INFO("on " << ground.name().toStdString());
+            CHECK(contrast(c.ink, ground) >= 7);
+            CHECK(contrast(c.soft, ground) >= 4.5);
+            CHECK(contrast(c.accent, ground) >= 4);
+            CHECK(contrast(c.danger, ground) >= 3.5);
+            CHECK(contrast(c.faint, ground) >= 2.5);
+        }
+        CHECK(contrast(c.overAccent, c.accent) >= 4.5);
+        CHECK((light(c.paper) < 0.2) == c.dark);
+    }
 }
 
 TEST_CASE("appearance: Follow system follows the system turning light or dark")
 {
     app();
     Env env;
-    auto styleBefore = QApplication::style()->name();
     int changes = 0;
     QObject::connect(&env.context, &AppContext::appearanceChanged, [&] { ++changes; });
     applyAppearance(Appearance::Dark);
@@ -7323,19 +7620,13 @@ TEST_CASE("appearance: Follow system follows the system turning light or dark")
     emit QGuiApplication::styleHints()->colorSchemeChanged(Qt::ColorScheme::Dark);
     QApplication::processEvents();
     CHECK(changes == 1);  // PDF pages, notes and the rest drawn again in the new colours
-#ifdef Q_OS_WIN
-    // Windows' own styles look unlike Light and Dark (windowsvista has no dark look) and
-    // cover the picture behind the item list: there Follow system is Light or Dark
+    // The same look and colours as Light or Dark, whichever the system is, on every platform
     bool dark = QGuiApplication::styleHints()->colorScheme() == Qt::ColorScheme::Dark;
     applyAppearance(dark ? Appearance::Dark : Appearance::Light);
     auto chosen = QApplication::palette().color(QPalette::Window);
     applyAppearance(Appearance::System);
-    CHECK(QApplication::style()->name().compare("fusion", Qt::CaseInsensitive) == 0);
+    CHECK(dynamic_cast<Look*>(QApplication::style()) != nullptr);
     CHECK(QApplication::palette().color(QPalette::Window) == chosen);
-    QApplication::setStyle(QStyleFactory::create(styleBefore));  // as for the other tests
-    QApplication::setPalette(QPalette());
-#endif
-    (void)styleBefore;
 }
 
 TEST_CASE("notes: the toolbar wraps instead of hiding buttons")
@@ -7778,7 +8069,7 @@ TEST_CASE("preferences: the formula colour's hint is one line, also on macOS")
         if (form->parentWidget())
             form->parentWidget()->setStyle(&style);
     dialog.show();
-    dialog.showPage(0);
+    dialog.showPage(PreferencesDialog::Reading);
     QApplication::processEvents();
     auto* hint = dialog.findChild<QLabel*>("formulaColorHint");
     REQUIRE(hint);
@@ -9147,6 +9438,145 @@ TEST_CASE("library: moving between items does not change the window's minimum si
     CHECK(view->findChild<LocationBox*>());
 }
 
+TEST_CASE("the notes of an item, beside its PDF and in the library: whole rows, the last edited first")
+{
+    app();
+    Env env;
+    std::string paper = jstr(env.library.createItem(env.lib, Json{{"itemType", "journalArticle"}, {"title", "Paper"}}), "key");
+    TempDir tmp;
+    auto file = tmp.path / "in.pdf";
+    writeSamplePdf(file);
+    auto key = qs(jstr(env.library.importAttachment(env.lib, file, paper), "key"));
+    QString longTitle = "A title that is much longer than the pane is wide, so that it cannot be shown whole <b>";
+    auto add = [&](const QString& title, const char* when) {
+        env.library.createItem(env.lib, Json{{"itemType", "note"}, {"parentItem", paper}, {"dateModified", when},
+                                             {"note", "<p>" + ss(title.toHtmlEscaped()) + "</p>"}});
+    };
+    add("Old", "2024-01-01T00:00:00Z");
+    add(longTitle, "2025-01-01T00:00:00Z");
+    ReaderTab tab(env.lib, key);
+    ItemNotesPanel pane;
+    pane.setItem(env.lib, qs(paper));
+    for (QWidget* w : {(QWidget*)&tab, (QWidget*)&pane}) {
+        w->resize(w == &tab ? 1100 : 320, 800);
+        w->show();
+        for (auto* tabs : w->findChildren<QTabWidget*>())
+            for (int i = 0; i < tabs->count(); ++i)
+                if (tabs->tabText(i).startsWith("Notes"))
+                    tabs->setCurrentIndex(i);
+        QApplication::processEvents();
+        auto* list = w->findChild<QListWidget*>("notesList");
+        REQUIRE(list);
+        REQUIRE(list->isVisible());
+        REQUIRE(list->count() == 2);
+        CHECK(list->item(0)->text().startsWith("A title"));
+        CHECK(list->visualItemRect(list->item(0)).width() <= list->viewport()->width());
+        CHECK(list->visualItemRect(list->item(0)).width() > list->viewport()->width() - 8);
+        CHECK(list->horizontalScrollBar()->maximum() == 0);
+        CHECK(list->item(0)->toolTip().contains("cannot be shown whole"));
+    }
+}
+
+TEST_CASE("item pane: the fields of every item type fit a narrow pane")
+{
+    app();
+    Env env;
+    auto item = jstr(env.library.createItem(env.lib, Json{{"itemType", "journalArticle"}, {"title", "Paper"}}), "key");
+    InfoEditor info;
+    // (the widest item type and creator type made the form wider than the pane beside a
+    // PDF, and its right edge was cut off)
+    // (macOS: its boxes have wider edges)
+    int most = 200 + info.fontMetrics().horizontalAdvance("Application Number:");
+    for (auto& type : schema::itemTypes()) {
+        CAPTURE(type);
+        env.library.updateItem(env.lib, item, [&](Json& d) {
+            d["itemType"] = type;
+            d["creators"] = Json::array({{{"creatorType", schema::creatorTypesFor(type).back()}, {"firstName", "A"}, {"lastName", "B"}}});
+        });
+        info.setItem(env.lib, qs(item));
+        CHECK(info.minimumSizeHint().width() <= most);
+    }
+}
+
+TEST_CASE("item pane: with nothing selected, how many items there are")
+{
+    app();
+    Env env;
+    auto collection = jstr(env.library.createCollection(env.lib, "Few"), "key");
+    for (int i = 0; i < 3; ++i) {
+        auto item = env.library.createItem(env.lib, Json{{"itemType", "book"}, {"title", "Book " + std::to_string(i)}});
+        if (i == 0)
+            env.library.addToCollection(env.lib, collection, {jstr(item, "key")});
+    }
+    LibraryView view;
+    view.show();
+    auto* tree = view.findChild<CollectionTree*>();
+    auto says = [&](const QString& what) {
+        auto labels = view.findChild<ItemPane*>()->findChildren<QLabel*>();
+        return std::any_of(labels.begin(), labels.end(), [&](auto* l) { return l->isVisible() && l->text() == what; });
+    };
+    tree->selectScope({env.lib, ScopeKind::Library, {}});
+    CHECK(QTest::qWaitFor([&] { return says("3 items in this view"); }));
+    tree->selectScope({env.lib, ScopeKind::Collection, collection});
+    CHECK(QTest::qWaitFor([&] { return says("1 item in this view"); }));
+    env.library.createItem(env.lib, Json{{"itemType", "book"}, {"title", "Another"}, {"collections", Json::array({collection})}});
+    CHECK(QTest::qWaitFor([&] { return says("2 items in this view"); }));
+}
+
+TEST_CASE("reader: a comment's formulas are drawn in the list of annotations, its source edited")
+{
+    app();
+    Env env;
+    AnnotationSidebar bar;
+    bar.resize(260, 500);
+    Json a{{"key", "AAAAAAAA"}, {"itemType", "annotation"}, {"annotationType", "note"}, {"annotationColor", "#ffd400"},
+           {"annotationComment", "Is $x^2$ it?"}, {"annotationPageLabel", "1"}, {"annotationSortIndex", "00000|000000|00000"},
+           {"annotationPosition", {{"pageIndex", 0}, {"rects", Json::array({Json::array({10, 10, 30, 30})})}}}};
+    bar.setAnnotations({a}, true);
+    bar.show();
+    bar.activateWindow();
+    REQUIRE(QTest::qWaitForWindowExposed(&bar));
+    auto* card = bar.findChild<AnnotationCard*>();
+    REQUIRE(card);
+    auto* drawn = card->findChild<QWidget*>("commentFormulas");
+    auto* source = card->findChild<AutoTextEdit*>();
+    REQUIRE(drawn);
+    CHECK(drawn->isVisible());
+    CHECK_FALSE(source->isVisible());
+    CHECK(drawn->height() > card->fontMetrics().height());
+    // the formula is there, not only the words: more of it is ink than without
+    auto ink = [&](QWidget* w) {
+        auto image = w->grab().toImage();
+        auto ground = image.pixelColor(0, 0);
+        int n = 0;
+        for (int y = 0; y < image.height(); ++y)
+            for (int x = 0; x < image.width(); ++x)
+                n += std::abs(image.pixelColor(x, y).lightness() - ground.lightness()) > 60;
+        return n;
+    };
+    int with = ink(drawn);
+    MathTextView words;
+    words.setText("Is  it?");
+    words.resize(drawn->size());
+    CHECK(with > ink(&words) + 5);
+    // clicked: its source
+    QSignalSpy changed(&bar, &AnnotationSidebar::changed);
+    QTest::mouseClick(drawn, Qt::LeftButton);
+    CHECK(QTest::qWaitFor([&] { return source->isVisible() && source->hasFocus(); }));
+    CHECK_FALSE(drawn->isVisible());
+    // another window in front for a while: it is still being written
+    QFocusEvent away(QEvent::FocusOut, Qt::ActiveWindowFocusReason), back(QEvent::FocusIn, Qt::ActiveWindowFocusReason);
+    QApplication::sendEvent(source, &away);
+    QTest::qWait(30);
+    CHECK(source->isVisible());
+    QApplication::sendEvent(source, &back);
+    QTest::keyClicks(source, " yes");
+    bar.findChild<QLineEdit*>()->setFocus();
+    REQUIRE(changed.size() == 1);
+    CHECK(jstr(changed[0][0].value<on::Json>(), "annotationComment") == "Is $x^2$ it? yes");
+    CHECK(QTest::qWaitFor([&] { return drawn->isVisible() && !source->isVisible(); }));
+}
+
 TEST_CASE("reader: [ and ] again and again never change the window's minimum size")
 {
     app();
@@ -9625,6 +10055,40 @@ TEST_CASE("main window: the tabs make room for the title bar macOS slides over a
     window.setTitleBarOverlap(0);
     QApplication::processEvents();
     CHECK(strip->mapTo(&window, QPoint(0, 0)).y() == top);
+}
+
+TEST_CASE("help: the window of shortcuts, with every one of the menus' in it")
+{
+    app();
+    Env env;
+    MainWindow window;
+    window.show();
+    QAction* help = nullptr;
+    QStringList menus;
+    for (auto* a : window.findChildren<QAction*>()) {
+        if (a->text() == "Keyboard Shortcuts")
+            help = a;
+        if (auto keys = a->shortcut().toString(QKeySequence::PortableText); keys.startsWith("Ctrl+Shift+") && a->shortcut().count() == 1)
+            menus << keys;
+    }
+    REQUIRE(help);
+    help->trigger();
+    auto* shortcuts = window.findChild<ShortcutsWindow*>();
+    REQUIRE(shortcuts);
+    CHECK(shortcuts->isVisible());
+    if (auto dir = qEnvironmentVariable("OURNOTES_TEST_SNAPSHOT_DIR"); !dir.isEmpty())
+        shortcuts->grab().save(dir + "/shortcuts.png");
+    QStringList listed;
+    for (auto* w : shortcuts->findChildren<QWidget*>())
+        listed << w->accessibleName().split(" / ");
+    CHECK(listed.contains("Ctrl+Shift+T"));
+    CHECK(menus.size() >= 8);
+    for (auto& keys : menus) {
+        if (keys == "Ctrl+Shift+Backtab" || keys == "Ctrl+Shift+,")  // (the platform's Previous Tab and Preferences)
+            continue;
+        CAPTURE(keys.toStdString());
+        CHECK(listed.contains(keys));
+    }
 }
 
 TEST_CASE("main window: no menu item is taken for Quit, Preferences or About because of its text")
@@ -11098,6 +11562,7 @@ TEST_CASE("docs: the README's screenshot" * doctest::skip(!std::getenv("OURNOTES
     lib.createNote(env.lib, "<p>Noise schedule: linear, 1000 steps</p>", ddpm);
     lib.createNote(env.lib, "<p>Clipped objective, ε = 0.2</p>", ppo);
     lib.createNote(env.lib, "<p>In-context learning, no gradient updates</p>", gpt3);
+    QTest::qWait(1100);  // (the note shown is the last one written, by the second)
     lib.createNote(env.lib,
                    "<h2>Scaled dot-product attention</h2>"
                    "<pre class=\"math\">$$\\mathrm{Attention}(Q,K,V)=\\mathrm{softmax}\\left(\\frac{QK^\\top}{\\sqrt{d_k}}\\right)V$$</pre>"

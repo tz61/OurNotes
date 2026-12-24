@@ -305,6 +305,11 @@ LibraryView::LibraryView(QWidget* parent) : QWidget(parent)
             relayoutWidths_.push_back(header->isSectionHidden(c) ? -1 : header->sectionSize(c));
         relayout_ = true;
     });
+    auto count = [this] { pane_->setInView(model_->rowCount()); };
+    for (auto changed : {&QAbstractItemModel::rowsInserted, &QAbstractItemModel::rowsRemoved})
+        connect(model_, changed, this, count);
+    connect(model_, &QAbstractItemModel::modelReset, this, count);
+    connect(model_, &QAbstractItemModel::layoutChanged, this, count);
     connect(model_, &QAbstractItemModel::layoutChanged, this, [this, header] {  // after the header's
         fitting_ = true;
         for (int c = 0; c < header->count() && c < (int)relayoutWidths_.size(); ++c)
@@ -674,6 +679,21 @@ QByteArray LibraryView::saveState() const
     return out;
 }
 
+// The first start: the list gets most of the width, and the title most of the list's.
+void LibraryView::firstLayout(int width)
+{
+    const int em = fontMetrics().averageCharWidth();
+    const int left = std::clamp(width / 6, 26 * em, 40 * em), right = std::clamp(width / 4, 40 * em, 56 * em);
+    splitter_->setSizes({left, std::max(1, width - left - right - 2 * splitter_->handleWidth()), right});
+    // the authors and the year as wide as they are, in this font
+    auto* header = items_->header();
+    fitting_ = true;
+    header->resizeSection(ItemsModel::Creator, 20 * em);
+    header->resizeSection(ItemsModel::Year, items_->fontMetrics().horizontalAdvance(QStringLiteral("Year")) + 24);
+    fitting_ = false;
+    fitColumns();
+}
+
 void LibraryView::restoreState(const QByteArray& state)
 {
     QDataStream ds(state);
@@ -761,10 +781,12 @@ void LibraryView::fitColumns()
 
 void LibraryView::openIndex(const QModelIndex& index)
 {
-    if (!index.isValid())
-        return;
-    auto key = model_->keyAt(index);
-    auto type = model_->typeAt(index);
+    if (index.isValid())
+        openKey(model_->keyAt(index), model_->typeAt(index));
+}
+
+void LibraryView::openKey(const QString& key, const QString& type)
+{
     auto& lib = AppContext::get().library();
     if (type == "note") {
         // filed under no item: in a tab of its own, as a PDF is; under an item, beside it
@@ -1096,7 +1118,8 @@ void LibraryView::showItemMenu(const QPoint& pos)
     bool regular = schema::isRegularType(ss(type));
 
     if (single && (type == "attachment" || regular || (type == "note" && isStandaloneNote(keys[0]))))
-        menu.addAction(icon("open"), regular ? tr("Open PDF") : tr("Open"), this, [this, index] { openIndex(index); });
+        menu.addAction(icon("open"), regular ? tr("Open PDF") : tr("Open"), this,
+                       [this, key = keys[0], type] { openKey(key, type); });  // (the row may be another by then)
     if (single && type == "attachment") {
         menu.addAction(tr("Show File"), this, [&, key = keys[0]] {
             if (auto d = lib.item(s.libraryId, ss(key))) {

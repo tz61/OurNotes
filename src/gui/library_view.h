@@ -39,6 +39,7 @@ public:
     CollectionTree* collectionTree() const { return tree_; }
     QByteArray saveState() const;  // layout: splitters and columns
     void restoreState(const QByteArray& state);
+    void firstLayout(int width);  // nothing to restore: the window is as wide as this
     // What is shown: collection, selected items, expanded rows and scroll position.
     Json viewState() const;
     void restoreViewState(const Json& state);
@@ -85,6 +86,7 @@ private:
     void onSelectionChanged();
     void reloadItems();
     void openIndex(const QModelIndex& index);
+    void openKey(const QString& key, const QString& type);
     void openSelected();
     bool isStandaloneNote(const QString& key) const;
     void showItemMenu(const QPoint& pos);

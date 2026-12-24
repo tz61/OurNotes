@@ -6,46 +6,95 @@ qt_standard_project_setup(REQUIRES 6.9)
 include(MicroTeX)
 
 # From the desktop's interface: what draws or syncs without its windows
-set(_shared app_context icons math_render math_text note_html rich_text_images sync_controller theme
-    reader/picture_source)
+set(_shared app_context colors fulltext_indexer icons look math_render math_text new_items note_html note_text reading_timer rich_text_images sync_controller sync_texts theme
+    translation reader/picture_source)
 list(TRANSFORM _shared PREPEND "${PROJECT_SOURCE_DIR}/src/gui/")
 list(TRANSFORM _shared APPEND ".cpp")
 add_library(ournotes_mobile_shared STATIC ${_shared})
 set_target_properties(ournotes_mobile_shared PROPERTIES AUTOMOC ON)
-target_link_libraries(ournotes_mobile_shared PUBLIC ournotes_core ournotes_sync ournotes_pdf Qt6::Widgets Qt6::Svg
+target_link_libraries(ournotes_mobile_shared PUBLIC ournotes_core ournotes_sync ournotes_pdf ournotes_formats Qt6::Widgets Qt6::Svg
     PRIVATE on_microtex)
 
 qt_add_library(ournotes_mobile STATIC)
+set_source_files_properties(qml/Theme.qml PROPERTIES QT_QML_SINGLETON_TYPE TRUE)
 qt_add_qml_module(ournotes_mobile
     URI OurNotesMobile
     VERSION 1.0
     OUTPUT_DIRECTORY "${CMAKE_CURRENT_BINARY_DIR}/OurNotesMobile"
     SOURCES
+        accounts.cpp accounts.h
+        adder.cpp adder.h
         app.cpp app.h
+        beside.cpp beside.h
+        covers.cpp covers.h
+        formula_text.cpp formula_text.h
+        glyphs.cpp glyphs.h
+        item_fields.cpp
         items_model.cpp items_model.h
+        keyboard.cpp keyboard.h
+        note_editing.cpp note_editing.h
         page_items.cpp page_items.h
         page_renderer.cpp page_renderer.h
         reader.cpp reader.h
+        session.cpp session.h
+        share.cpp share.h
         setup.cpp setup.h
+        swipe_back.cpp swipe_back.h
+        tools.cpp tools.h
         touch_area.cpp touch_area.h
+        translator.cpp translator.h
     QML_FILES
         qml/Main.qml
         qml/LibraryPage.qml
         qml/LibraryPanel.qml
         qml/ItemPage.qml
+        qml/EditPage.qml
+        qml/FormulaDialog.qml
         qml/NotePage.qml
         qml/ReaderPage.qml
+        qml/ReaderLists.qml
         qml/SettingsPage.qml
+        qml/ConflictsPage.qml
+        qml/DuplicatesPage.qml
+        qml/HistoryPage.qml
+        qml/Nothing.qml
+        qml/ReadingPage.qml
+        qml/RunPage.qml
+        qml/ScrollPage.qml
+        qml/StoragePage.qml
+        qml/ToolsPage.qml
+        qml/Slim.qml
+        qml/Theme.qml
+        qml/AppPage.qml
+        qml/AskDialog.qml
+        qml/Brightness.qml qml/Card.qml
+        qml/CardRow.qml qml/Chip.qml
+        qml/Cover.qml
+        qml/Dots.qml
+        qml/Field.qml
+        qml/FilingSheet.qml
+        qml/Float.qml
+        qml/Icon.qml
         qml/IconButton.qml
+        qml/ListRow.qml
+        qml/PillButton.qml
+        qml/PopMenu.qml
+        qml/MenuRow.qml
         qml/SearchField.qml
-        qml/TextDialog.qml)
+        qml/Segments.qml
+        qml/Sheet.qml
+        qml/TextDialog.qml
+        qml/Toggle.qml
+        qml/TopList.qml
+        qml/TranslationCard.qml
+        qml/TopBar.qml)
 if(IOS)
-    target_sources(ournotes_mobile PRIVATE ios/photo_picker.mm photo_picker.h)
-    set_source_files_properties(ios/photo_picker.mm PROPERTIES COMPILE_OPTIONS "-fobjc-arc" SKIP_PRECOMPILE_HEADERS ON)
+    target_sources(ournotes_mobile PRIVATE ios/keyboard.mm ios/photo_picker.mm ios/screen_rate.mm ios/share.mm ios/top_controller.h photo_picker.h)
+    set_source_files_properties(ios/keyboard.mm ios/photo_picker.mm ios/screen_rate.mm ios/share.mm PROPERTIES COMPILE_OPTIONS "-fobjc-arc" SKIP_PRECOMPILE_HEADERS ON)
     target_link_libraries(ournotes_mobile PUBLIC "-framework PhotosUI" "-framework UniformTypeIdentifiers" "-framework UIKit")
 endif()
 target_include_directories(ournotes_mobile PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}")
-target_link_libraries(ournotes_mobile PUBLIC ournotes_mobile_shared Qt6::Quick Qt6::QuickControls2)
+target_link_libraries(ournotes_mobile PUBLIC ournotes_mobile_shared ournotes_formats Qt6::Quick Qt6::QuickControls2)
 
 # Certificate authorities (Mozilla's, as curl publishes them): a phone has none OpenSSL finds
 set(_cacert "${CMAKE_BINARY_DIR}/mobile-files/cacert.pem")

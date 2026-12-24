@@ -8,6 +8,7 @@
 
 #include <cmath>
 
+#include "gui/app_context.h"
 #include "gui/theme.h"
 
 namespace on::mobile {
@@ -19,11 +20,14 @@ struct PageNode : QSGNode {
     QSGSimpleTextureNode* image = nullptr;
     QSGSimpleTextureNode* detail = nullptr;
     QRectF detailPlace;
+    QSGSimpleRectNode tone;  // over it all: light paper darker, dark paper lighter
 
     PageNode()
     {
         paper.setFlag(OwnedByParent, false);
         appendChildNode(&paper);
+        tone.setFlag(OwnedByParent, false);
+        appendChildNode(&tone);
     }
     ~PageNode() override { removeAllChildNodes(); delete image; delete detail; }
 
@@ -48,7 +52,7 @@ struct PageNode : QSGNode {
             if (node == image)
                 insertChildNodeAfter(node, &paper);
             else
-                appendChildNode(node);
+                insertChildNodeBefore(node, &tone);
         } else {
             node->setTexture(texture);
         }
@@ -57,7 +61,12 @@ struct PageNode : QSGNode {
 
 } // namespace
 
-PageItem::PageItem(QQuickItem* parent) : QQuickItem(parent) { setFlag(ItemHasContents); }
+PageItem::PageItem(QQuickItem* parent) : QQuickItem(parent)
+{
+    setFlag(ItemHasContents);
+    if (auto* ctx = gui::AppContext::tryGet())
+        connect(ctx, &gui::AppContext::pageToneChanged, this, &QQuickItem::update);
+}
 
 void PageItem::setReader(Reader* reader)
 {
@@ -66,13 +75,16 @@ void PageItem::setReader(Reader* reader)
     if (reader_)
         reader_->disconnect(this);
     reader_ = reader;
-    if (reader_)
-        connect(reader_, &Reader::pageChanged, this, [this](int page) {
-            if (page < 0 || page == page_) {
+    if (reader_) {
+        auto redraw = [this](bool small, int page) {
+            if (small == small_ && (page < 0 || page == page_)) {
                 changed_ = true;
                 update();
             }
-        });
+        };
+        connect(reader_, &Reader::pageChanged, this, [redraw](int page) { redraw(false, page); });
+        connect(reader_, &Reader::smallChanged, this, [redraw](int page) { redraw(true, page); });
+    }
     changed_ = true;
     update();
     emit readerChanged();
@@ -105,8 +117,9 @@ QSGNode* PageItem::updatePaintNode(QSGNode* old, UpdatePaintNodeData*)
     node->paper.setRect(boundingRect());
     node->paper.setColor(reader_ && reader_->dark() ? gui::darkPageColor() : QColor(Qt::white));
     if (changed_ && reader_ && page_ >= 0 && page_ < reader_->pageCount()) {
-        node->set(node->image, window(), reader_->pageImage(page_));
-        node->set(node->detail, window(), reader_->detailImage(page_, &node->detailPlace));
+        node->set(node->image, window(), small_ ? reader_->smallImage(page_) : reader_->pageImage(page_));
+        if (!small_)
+            node->set(node->detail, window(), reader_->detailImage(page_, &node->detailPlace));
         changed_ = false;
     }
     if (node->image)
@@ -115,6 +128,14 @@ QSGNode* PageItem::updatePaintNode(QSGNode* old, UpdatePaintNodeData*)
         qreal s = width() / reader_->places()[page_].width();
         node->detail->setRect(QRectF(node->detailPlace.topLeft() * s, node->detailPlace.size() * s));
     }
+    // What the desktop does by multiplying light pages with a gray, and by screening dark ones
+    // with it: black, or white, over them as thick as that
+    const bool dark = reader_ && reader_->dark();
+    const double gray = gui::pageToneColor(dark, gui::pageTone(dark)).redF();
+    QColor over(dark ? Qt::white : Qt::black);
+    over.setAlphaF(float(dark ? gray : 1 - gray));
+    node->tone.setRect(over.alpha() > 0 ? boundingRect() : QRectF());
+    node->tone.setColor(over);
     return node;
 }
 

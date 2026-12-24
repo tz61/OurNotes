@@ -1,6 +1,6 @@
 #pragma once
 
-#include <QString>
+#include <QStringList>
 
 #include "core/util.h"
 
@@ -13,7 +13,18 @@ namespace on::mobile {
 // once per version, and made known in the environment.
 void unpackResources(const fs::path& dir);
 
-// image://icon/<name>[/<anything>]: the app's icons (gui/icons.h); type:<item type> too.
-void addIcons(QQmlEngine* engine);
+// Which of Android's fonts writes Chinese characters: the one of the first of the device's
+// languages that has them, else simplified Chinese (as the system's own apps do; Qt takes any).
+QString hanFont(const QStringList& languages);
+void chooseFonts();
+
+// image://icon/<name>/<rrggbb or aarrggbb>: the app's icons (glyphs.h), in a colour;
+// image://cover/...: PDFs' first pages (App.cover), kept in `covers`.
+void addImages(QQmlEngine* engine, const fs::path& covers);
+
+#ifdef Q_OS_IOS
+// As many pictures a second as the screen shows; to be called before the QApplication is made
+void askForScreenRate();
+#endif
 
 } // namespace on::mobile

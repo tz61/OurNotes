@@ -15,7 +15,6 @@
 
 #include <algorithm>
 #include <functional>
-#include <map>
 #include <set>
 
 #include "core/library.h"
@@ -387,40 +386,19 @@ void ReadingWindow::reload()
                          .arg(readingDuration(readingSeconds(sessions_, startOf(today.addDays(1 - kPaperDays)), end))));
 
     // the papers read most: their time in these days, with the PDF last read of each
-    struct Paper {
-        int64_t seconds = 0;
-        int sessions = 0;
-        int64_t last = 0;
-        ReadingSession latest;
-    };
-    std::map<std::pair<std::string, std::string>, Paper> papers;
-    int64_t from = startOf(today.addDays(1 - kPaperDays));
-    for (auto& s : sessions_) {
-        auto& p = papers[{s.library, s.item}];
-        p.seconds += readingSeconds({s}, from, end);
-        ++p.sessions;
-        if (s.end >= p.last) {
-            p.last = s.end;
-            p.latest = s;
-        }
-    }
-    std::vector<const Paper*> order;
-    for (auto& [key, p] : papers)
-        if (p.seconds > 0)
-            order.push_back(&p);
-    std::stable_sort(order.begin(), order.end(), [](const Paper* a, const Paper* b) { return a->seconds > b->seconds; });
+    auto papers = papersRead(sessions_, startOf(today.addDays(1 - kPaperDays)), end);
     papers_->clear();
     auto& lib = AppContext::get().library();
-    for (auto* p : order) {
+    for (auto& p : papers) {
         auto* row = new QTreeWidgetItem(papers_);
-        row->setText(0, paperTitle(p->latest));
+        row->setText(0, paperTitle(p.latest));
         row->setToolTip(0, row->text(0));
-        row->setText(1, readingDuration(p->seconds));
-        row->setText(2, QString::number(p->sessions));
-        row->setText(3, QLocale().toString(QDateTime::fromSecsSinceEpoch(p->last).date(), QLocale::ShortFormat));
-        if (auto info = lib.libraryByUid(p->latest.library)) {
+        row->setText(1, readingDuration(p.seconds));
+        row->setText(2, QString::number(p.sessions));
+        row->setText(3, QLocale().toString(QDateTime::fromSecsSinceEpoch(p.last).date(), QLocale::ShortFormat));
+        if (auto info = lib.libraryByUid(p.latest.library)) {
             row->setData(0, LibraryRole, (qint64)info->id);
-            row->setData(0, KeyRole, qs(p->latest.attachment));
+            row->setData(0, KeyRole, qs(p.latest.attachment));
         }
     }
     showDay();

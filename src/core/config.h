@@ -9,6 +9,14 @@
 
 namespace on {
 
+// The interface's scale in percent, unless another is chosen. (A Mac's screen has a size of
+// its own chosen for all programs already.)
+#ifdef __APPLE__
+constexpr int kDefaultInterfaceScale = 100;
+#else
+constexpr int kDefaultInterfaceScale = 150;
+#endif
+
 fs::path homeDir();
 fs::path configDir();       // ~/.config/ournotes, ~/Library/Application Support/OurNotes, %APPDATA%\OurNotes
 fs::path defaultDataDir();  // $OURNOTES_DATA_DIR or ~/OurNotes
@@ -52,6 +60,9 @@ public:
     std::vector<SyncTarget> targets() const;
     std::optional<SyncTarget> target(const std::string& id) const;
     std::optional<SyncTarget> activeTarget() const;
+    // The id of a server's account: that of the target there is (signed in again, what was
+    // synced with it stays synced), else always the same one for the same account.
+    std::string accountId(const std::string& url, const std::string& username) const;
     void upsertTarget(const SyncTarget& t);
     void removeTarget(const std::string& id);
     void setActiveTarget(const std::string& id);

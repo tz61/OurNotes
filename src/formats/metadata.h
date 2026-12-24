@@ -57,6 +57,10 @@ std::string arxivPdfUrl(const std::string& arxivId);
 // subject, comments and journal reference. Throws MetadataError if it is not one.
 Json arxivAbsPageToItem(const std::string& html, const std::string& requestedId);
 
+// A book of a library's catalogue (the Library of Congress's answer, in MODS). Throws
+// MetadataError if there is none in it.
+Json modsToItem(const std::string& xml, const std::string& isbn);
+
 // Streams `url` to `dest` (via dest + ".part", renamed on success). With requirePdf the
 // body must start with the %PDF magic. Throws MetadataError.
 void downloadFile(const std::string& url, const fs::path& dest, bool requirePdf = false);

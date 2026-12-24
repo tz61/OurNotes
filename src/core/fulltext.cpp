@@ -7,6 +7,11 @@ FulltextIndex::FulltextIndex(const fs::path& dbPath)
     fs::create_directories(dbPath.parent_path());
     db_.open(dbPath);
     db_.exec("PRAGMA journal_mode=WAL; PRAGMA synchronous=NORMAL;");
+    createTables();
+}
+
+void FulltextIndex::createTables()
+{
     db_.exec(R"SQL(
         CREATE TABLE IF NOT EXISTS docs(
             id INTEGER PRIMARY KEY,
@@ -25,6 +30,19 @@ bool FulltextIndex::isIndexed(int64_t lib, const std::string& key, const std::st
 {
     auto stored = db_.scalarStr("SELECT md5 FROM docs WHERE library_id=? AND key=?", lib, key);
     return stored && *stored == md5;
+}
+
+bool FulltextIndex::begin(int64_t lib, const std::string& key, const std::string& md5)
+{
+    auto stored = db_.scalarStr("SELECT md5 FROM docs WHERE library_id=? AND key=?", lib, key).value_or("");
+    int times = 0;
+    for (int n = 1; n <= kBegins; ++n)
+        if (stored == "begun " + std::to_string(n) + ' ' + md5)
+            times = n;
+    if (times == kBegins)
+        return false;
+    store(lib, key, "begun " + std::to_string(times + 1) + ' ' + md5, {}, 0);
+    return true;
 }
 
 void FulltextIndex::store(int64_t lib, const std::string& key, const std::string& md5, const std::string& text,
@@ -58,7 +76,11 @@ void FulltextIndex::removeLibrary(int64_t lib)
 
 void FulltextIndex::clear()
 {
-    db_.exec("DELETE FROM content; DELETE FROM docs;");
+    // (made anew: to take its rows out one by one took seconds, and all others waited)
+    sql::Transaction tx(db_);
+    db_.exec("DROP TABLE content; DROP TABLE docs;");
+    createTables();
+    tx.commit();
 }
 
 std::string FulltextIndex::text(int64_t lib, const std::string& key)
@@ -71,7 +93,7 @@ std::string FulltextIndex::text(int64_t lib, const std::string& key)
 
 int FulltextIndex::count(int64_t lib)
 {
-    return (int)db_.scalarInt("SELECT COUNT(*) FROM docs WHERE library_id=?", lib).value_or(0);
+    return (int)db_.scalarInt("SELECT COUNT(*) FROM docs WHERE library_id=? AND md5 NOT LIKE 'begun %'", lib).value_or(0);
 }
 
 std::set<std::string> FulltextIndex::search(int64_t lib, const std::vector<std::string>& tokens)

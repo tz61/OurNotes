@@ -7,6 +7,7 @@
 #include <functional>
 #include <map>
 #include <memory>
+#include <mutex>
 #include <string>
 #include <thread>
 #include <vector>
@@ -47,7 +48,10 @@ public:
 
 public slots:
     void syncNow();
-    void cancel();
+    void cancel();  // at once: a request that waits for its answer is broken off
+    // Before this controller goes while the program stays: its connection for others' changes is
+    // closed without waiting (ten seconds, while a server is not reached).
+    void stopWatching();
     // Download one attachment file from the sync target (on-demand file mode).
     void downloadFile(qint64 libraryId, const QString& key);
     // Delete an empty library on the sync target (not here): remoteLibraryDeleted tells how
@@ -65,16 +69,23 @@ signals:
 
 private:
     void join();
+    void retireWatcher();
 
+    // What a sync's thread, or the watcher's, looks at, though this controller may be gone
+    struct Shared {
+        std::atomic<uint64_t> syncCount{0};  // syncs started and finished: odd while one runs
+        std::atomic<bool> cancel{false};
+        std::mutex mutex;
+        sync::Transport* transport = nullptr;  // of the sync that runs
+    };
+    std::shared_ptr<Shared> shared_ = std::make_shared<Shared>();
     std::thread thread_;
     std::atomic<bool> running_{false};
-    std::atomic<bool> cancel_{false};
     QTimer autoTimer_;
     QTimer intervalTimer_;
     QTimer historyTimer_;
     bool pendingAfterRun_ = false;
     std::unique_ptr<sync::SyncHistory> history_;
-    std::atomic<uint64_t> syncCount_{0};  // syncs started and finished: odd while one runs
     std::unique_ptr<sync::ChangeWatcher> watcher_;
 };
 

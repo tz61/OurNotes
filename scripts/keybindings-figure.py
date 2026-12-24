@@ -1,77 +1,16 @@
 #!/usr/bin/env python3
 """Draws docs/images/keybindings.svg, the key bindings figure in the README.
 
-Run it again after changing a shortcut: python3 scripts/keybindings-figure.py
+Run it again after changing resources/shortcuts.json: python3 scripts/keybindings-figure.py
 """
+import json
 from pathlib import Path
 from xml.sax.saxutils import escape
 
-# (section, [(keys, what)]); keys separated by " / " are alternatives, "+" joins a chord
-SECTIONS = [
-    ("PDF reader, on the page", [
-        ("1 … 4", "Select, highlight, underline, note"),
-        ("5 … 9", "Text, area, draw, eraser, picture"),
-        ("Q / W / E", "Your three colours (set with the gear)"),
-        ("F", "Fit width; F again (within 10 s): fit page"),
-        ("H", "Back to the library"),
-        ("[ / ]", "Show or hide the left / right panel"),
-        ("I / N", "Info / Notes beside the page"),
-        ("L", "Dark pages, or the PDF's own colours"),
-        ("T", "Translate the selection (Google Translate)"),
-        ("Ctrl+F", "Find in the document"),
-        ("Ctrl+Z / Ctrl+Y", "Undo / redo annotation changes"),
-        ("Delete", "Delete the selected annotation"),
-        ("Ctrl+Left / Ctrl+Right", "Back to where a link was followed / forward"),
-        ("Ctrl+= / Ctrl+-", "Zoom in / out (also Ctrl+wheel)"),
-        ("Shift+wheel", "Scroll sideways"),
-        ("Esc", "Clear the selection, close a comment or translation"),
-    ]),
-    ("Tabs and window", [
-        ("Ctrl+W", "Close the tab"),
-        ("Ctrl+Shift+T", "Reopen the last closed tab"),
-        ("Ctrl+Tab", "Next tab"),
-        ("Ctrl+Shift+Tab", "Previous tab"),
-        ("Ctrl+1", "Library tab"),
-        ("=", "Tabs in one row, or all of them"),
-        ("F11", "Full screen"),
-        ("Ctrl+Shift+S", "Sync now"),
-        ("Esc", "In a field: the keys back to the page or list"),
-    ]),
-    ("Library", [
-        ("Enter", "Open the PDFs, top to bottom"),
-        ("Delete", "To the trash (in a collection: out of it)"),
-        ("Shift+Delete", "Delete permanently"),
-        ("+ / -", "Expand / collapse all"),
-        ("I / N", "Info / Notes in the item pane"),
-        ("Esc", "Select nothing"),
-        ("Ctrl+Shift+I", "Add by DOI, ISBN, arXiv id or PMID"),
-        ("Ctrl+Shift+O", "New note"),
-        ("Ctrl+Shift+A", "Copy citation"),
-        ("Ctrl+Shift+C", "Copy bibliography"),
-    ]),
-    ("Search, and find in a PDF", [
-        ("Esc", "Clear it, and the selection or the hits"),
-        ("Up / Down", "Earlier searches"),
-        ("Tab", "Complete from them; again (or empty): a list"),
-        ("PgUp / PgDn", "In the list: five back / on"),
-        ("Ctrl+Backspace", "In the list: forget the one highlighted"),
-        ("Shift+Enter", "In a find: backwards"),
-        ("Alt+C", "Match case (the Aa button)"),
-    ]),
-    ("Notes", [
-        ("Ctrl+B / Ctrl+I / Ctrl+U", "Bold, italic, underline"),
-        ("Ctrl+K", "Link"),
-        ("Ctrl+M / Ctrl+Shift+M", "Inline / display formula (or $…$, $$…$$)"),
-        ("# / - / 1. / >", "Line start, then space: heading, lists, quote"),
-        ("Backspace", "At a heading's start: its #s, to edit"),
-        ("Ctrl+= / Ctrl+- / Ctrl+0", "Text size (also Ctrl+wheel)"),
-        ("Ctrl+Shift+V", "Paste as plain text"),
-        ("Ctrl+F", "Find in the note (a bar under it; Esc closes)"),
-    ]),
-    ("Browser (OurNotes Connector)", [
-        ("Alt+Shift+O", "Save the page, with its PDF, to OurNotes"),
-    ]),
-]
+# [{"title": …, "keys": [[keys, what], …]}, …], which Help → Keyboard Shortcuts shows too; keys
+# separated by " / " are alternatives, "+" joins a chord
+SECTIONS = [(s["title"], s["keys"])
+            for s in json.loads((Path(__file__).resolve().parent.parent / "resources" / "shortcuts.json").read_text("utf-8"))]
 COLUMNS = [[0, 1], [2, 3, 4, 5]]  # sections per column
 
 FONT = "-apple-system, 'Segoe UI', 'Noto Sans', Helvetica, Arial, sans-serif"

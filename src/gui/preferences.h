@@ -17,7 +17,8 @@ class PreferencesDialog : public QDialog {
     Q_OBJECT
 public:
     PreferencesDialog(SyncController* sync, QWidget* parent = nullptr);
-    void showPage(int index);
+    enum Page { General, Reading, Sync, Advanced };
+    void showPage(int page);
     bool restartRequested() const { return restart_; }
 
 signals:
@@ -28,6 +29,7 @@ signals:
 
 private:
     QWidget* generalPage();
+    QWidget* readingPage();
     QWidget* syncPage();
     QWidget* advancedPage();
     QWidget* formulaColorRow(QWidget* page);
@@ -39,6 +41,7 @@ private:
     SyncController* sync_;
     QTabWidget* tabs_;
     QListWidget* targets_;
+    QLabel* noTargets_;
     QCheckBox* autoSync_;
     QSpinBox* interval_;
     QComboBox* fileMode_;

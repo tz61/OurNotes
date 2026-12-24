@@ -1,23 +1,46 @@
 import QtQuick
-import QtQuick.Controls.Material
 import QtQuick.Dialogs
-import QtQuick.Layouts
+import QtQuick.Templates as T
 import QtCore
 import OurNotesMobile
 
-Page {
+AppPage {
     id: view
     objectName: "readerPage"
     required property string key
+    property string mark: ""  // the annotation to open it at
+    property string words: ""  // or words found in it, and the page they are on
+    property int wordsPage: 0
+    // from the side only: the rest of the page is for the document
+    reach: 32
 
-    // The view: `zoom` in pixels per point; the document's first point is at `left`, `above`.
+    // The view: `zoom` in pixels per point; the document's first point is at `leftEdge`,
+    // `topEdge`. The document goes under the bars, which can be away.
     property real zoom: 1
     property bool fits: true  // as wide as the screen, also after it is turned
-    readonly property real fitZoom: pdf.contentWidth > 0 ? flick.width / pdf.contentWidth : 1
+    // (the whole page, or its text with a little room at its sides)
+    property rect span: Qt.rect(0, 0, 0, 0)
+    readonly property bool byText: App.fitsText && span.width > 0
+    readonly property real pageZoom: pdf.contentWidth > 0 ? flick.width / pdf.contentWidth : 1
+    readonly property real fitZoom: byText ? Math.max(pageZoom, Math.min(flick.width / (span.width + 2 * beside), pageZoom * 3)) : pageZoom
+    readonly property real fitX: byText ? Math.max(0, (span.x + span.width / 2) * fitZoom - flick.width / 2) : 0
+    readonly property real beside: 9  // points
+    function fitText(on) {
+        App.fitsText = on
+        lookForText()
+        const y = topY
+        fits = true
+        zoom = fitZoom
+        scrollTo(fitX, 6 + y * zoom)
+        look()
+    }
+    function lookForText() { span = App.fitsText && pdf.ready ? pdf.textSpan() : Qt.rect(0, 0, 0, 0) }
     readonly property real leftEdge: Math.max(0, (flick.width - pdf.contentWidth * zoom) / 2)
-    readonly property real topEdge: 6
+    readonly property real topEdge: bar.height + 6
+    readonly property real bottomEdge: window.safeBottom + 92
     property bool placed: false
-    property real topY: 0  // what is at the top, in the document
+    property real topY: 0  // what is at the top, under the bar, in the document
+    readonly property int page: pdf.pageAt(topY + flick.height * 0.3 / zoom)
 
     function docX(x) { return (flick.contentX + x - leftEdge) / zoom }
     function docY(y) { return (flick.contentY + y - topEdge) / zoom }
@@ -29,17 +52,32 @@ Page {
         moveTo(x, y)
     }
     function moveTo(x, y) {
+        const was = flick.contentY
         flick.contentX = Math.max(0, Math.min(x, flick.contentWidth - flick.width))
         flick.contentY = Math.max(0, Math.min(y, flick.contentHeight - flick.height))
+        return flick.contentY - was
     }
-    function goTo(y) { scrollTo(flick.contentX, topEdge + y * zoom - 24) }
+    function goTo(y) { scrollTo(flick.contentX, 6 + y * zoom - 24) }
+    function goToPage(n) { goTo(pdf.pageTop(n) + 24 / zoom - 6 / zoom) }
     function zoomAt(x, y, to) {
         const dx = docX(x), dy = docY(y)
-        zoom = Math.max(fitZoom * 0.5, Math.min(to, fitZoom * 10))
+        zoom = Math.max(pageZoom * 0.5, Math.min(to, pageZoom * 10))
         fits = Math.abs(zoom - fitZoom) < fitZoom * 0.02
         if (fits)
             zoom = fitZoom
-        scrollTo(dx * zoom + leftEdge - x, dy * zoom + topEdge - y)
+        scrollTo(fits ? fitX : dx * zoom + leftEdge - x, dy * zoom + topEdge - y)
+    }
+    // Two taps: the column under them as wide as the screen; again: the page
+    function zoomInto(x, y) {
+        const column = zoom < fitZoom * 1.15 || zoom < pageZoom * 1.15 ? pdf.columnAt(docX(x), docY(y)) : Qt.rect(0, 0, 0, 0)
+        const to = column.width > 60 ? Math.min(flick.width / (column.width + 2 * beside), pageZoom * 4) : 0
+        if (to > zoom * 1.12) {
+            // (the point that stays in its place while the column comes to have the screen's width)
+            const at = to * ((flick.contentX - leftEdge) / zoom - (column.x - beside)) / (1 - to / zoom)
+            zoomTo(at, y, to)
+        } else {
+            zoomTo(x, y, zoom < fitZoom * 1.15 ? pageZoom * 2 : fitZoom)
+        }
     }
     function refit() {
         if (!pdf.ready || flick.width <= 0 || flick.height <= 0)
@@ -50,22 +88,54 @@ Page {
         if (!placed) {
             placed = true
             const last = pdf.lastPlace()
-            scrollTo(0, last.y > 0 ? topEdge + last.y * zoom : 0)
+            const at = mark !== "" ? pdf.annotations.find(a => a.key === mark) : undefined
+            mark = ""
+            const found = words
+            words = ""
+            const y = found !== "" ? pdf.pagePlace(wordsPage).y : last.y
+            scrollTo(fitX, at ? 6 + at.y * zoom - flick.height * 0.25 : y > 0 ? 6 + y * zoom : 0)
+            if (at)
+                pdf.select(at.key)
+            if (found !== "") {
+                finding = true
+                findText.text = found
+                pdf.find(found, false, wordsPage)
+            }
         } else {
-            scrollTo(flick.contentX, topEdge + y * zoom)
+            scrollTo(fits ? fitX : flick.contentX, 6 + y * zoom)
         }
         look()
     }
     function look() {
         if (!placed)
             return
-        topY = docY(0)
+        topY = docY(bar.height)
         show(false)
         settle.restart()
     }
     function show(settled) {
         pdf.show(Qt.rect(docX(0), docY(0), flick.width / zoom, flick.height / zoom),
                     zoom * Screen.devicePixelRatio, settled)
+    }
+
+    // --- the bars ----------------------------------------------------------------------------
+    // Away while one reads on, back when one scrolls up; a tap on the page does both. They stay
+    // while there is something to do with them.
+    property bool bars: true
+    readonly property bool needed: !pdf.ready || pdf.tool !== Reader.Select || pdf.hasSelection || pdf.selectedKey !== "" || finding
+    property bool finding: false
+    property real travel: 0
+    onNeededChanged: if (needed) bars = true
+    function travelled(dy) {
+        if (dy === 0)
+            return
+        travel = travel * dy < 0 ? dy : travel + dy
+        if (flick.contentY < 60)
+            bars = true
+        else if (travel > 80 && !needed)
+            bars = false
+        else if (travel < -60)
+            bars = true
     }
 
     // Goes on after the finger has let go, slowing down as iOS's own views do. (Flickable's own
@@ -85,35 +155,59 @@ Page {
             if (t <= 0)
                 return
             const left = Math.exp(-slowing * t), x = flick.contentX, y = flick.contentY
-            view.moveTo(x - vx * (1 - left) / slowing, y - vy * (1 - left) / slowing)
+            view.travelled(view.moveTo(x - vx * (1 - left) / slowing, y - vy * (1 - left) / slowing))
             vx *= left
             vy *= left
             if (Math.max(Math.abs(vx), Math.abs(vy)) < 15 || (flick.contentX === x && flick.contentY === y))
                 stop()
         }
     }
+    // To another zoom, in steps the eye can follow
+    NumberAnimation {
+        id: zooming
+        property real x
+        property real y
+        target: view
+        property: "zoomStep"
+        duration: 260
+        easing.type: Easing.OutCubic
+    }
+    property real zoomStep: 0
+    onZoomStepChanged: if (zooming.running) zoomAt(zooming.x, zooming.y, zoomStep)
+    function zoomTo(x, y, to) {
+        zooming.stop()
+        zoomStep = zoom
+        zooming.x = x
+        zooming.y = y
+        zooming.from = zoom
+        zooming.to = to
+        zooming.start()
+    }
 
     Timer {
         id: settle
         interval: 140
         onTriggered: {
-            if (area.busy || glide.running) {
+            if (area.busy || glide.running || zooming.running || scroller.held) {
                 restart()
                 return
             }
             view.show(true)
-            pdf.savePlace(view.topY)
+            pdf.savePlace(view.topY, view.page)
+            // (scrolled away from what was tapped: it is done with)
+            if (pdf.selectedKey !== "" && !dialog.visible && (frame.y > view.height || frame.y + frame.height < 0))
+                pdf.select("")
         }
     }
 
     Reader {
         id: pdf
         objectName: "reader"
-        onOpened: { view.placed = false; view.fits = true; Qt.callLater(view.refit) }
+        onOpened: { view.placed = false; view.fits = true; view.lookForText(); Qt.callLater(view.refit) }
         onGoTo: y => view.goTo(y)
         onFailed: message => window.say(message)
         onLinkTapped: url => { if (/^(https?|mailto):/.test(url)) Qt.openUrlExternally(url) }
-        onTextWanted: (x, y) => dialog.ask(qsTr("Text on the Page"), "", qsTr("Text; formulas as $…$"), 
+        onTextWanted: (x, y) => dialog.ask(qsTr("Text on the Page"), "", qsTr("Text; formulas as $…$"),
             t => pdf.addText(x, y, t, 17 / view.zoom))  // as large as the app's own text is now
         onNoteWanted: (x, y) => dialog.ask(qsTr("Note"), "", qsTr("Comment"), t => pdf.addNote(x, y, t))
         onPictureWanted: (x, y) => {
@@ -121,16 +215,20 @@ Page {
             view.pictureY = y
             view.pastes = pdf.clipboardHasPicture()
             if (view.pastes || pdf.hasPhotoLibrary())
-                pictureMenu.popup((view.width - pictureMenu.width) / 2, view.height / 3)
+                pictureMenu.open()
             else
                 pictures.open()
         }
+        onToolChanged: { inkwell.shown = false; translation.close() }
+        onSelectionChanged: if (translation.shown && pdf.hasSelection) another.restart()
+        onSelectedChanged: if (pdf.selectedKey !== "") translation.close()
     }
     property bool pastes: false
     property real pictureX: 0
     property real pictureY: 0
 
     property bool fetching: false
+    property string problem: ""
     function begin() {
         if (App.fileHere(key)) {
             pdf.open(App.libraryId, key)
@@ -139,109 +237,95 @@ Page {
             App.fetchFile(key)
         }
     }
-    property string problem
     Component.onCompleted: begin()
-    StackView.onDeactivating: if (pdf.ready) pdf.savePlace(topY)
     Connections {
         target: App
         function onFileReady(key) {
-            if (key === view.key && view.fetching) {
-                view.fetching = false
-                pdf.open(App.libraryId, key)
-            }
+            if (key !== view.key || !view.fetching)
+                return
+            view.fetching = false
+            pdf.open(App.libraryId, key)
         }
         function onFileFailed(key, message) {
-            if (key === view.key) {
-                view.fetching = false
-                view.problem = message
-            }
+            if (key !== view.key || !view.fetching)
+                return
+            view.fetching = false
+            view.problem = message
         }
     }
+    // where it is read, for the library's "Continue Reading"
+    function remember() { if (pdf.ready) App.reading(key, page, pdf.pageCount) }
+    Component.onDestruction: { remember(); if (inFront) App.readNow("", "") }
+    // and the time of it
+    readonly property bool inFront: pdf.ready && T.StackView.status === T.StackView.Active
+    onInFrontChanged: App.readNow(inFront ? key : "", pdf.title)
     Connections {
         target: Application
-        function onStateChanged() {
-            if (Application.state !== Qt.ApplicationActive && pdf.ready)
-                pdf.savePlace(view.topY)
-        }
+        function onStateChanged() { if (Application.state !== Qt.ApplicationActive) view.remember() }
     }
-
-    header: ToolBar {
-        topPadding: window.safeTop
-        leftPadding: window.safeLeft + 2
-        rightPadding: window.safeRight + 2
-        ColumnLayout {
-            anchors.fill: parent
-            spacing: 0
-            RowLayout {
-                Layout.fillWidth: true
-                spacing: 0
-                IconButton { name: "prev"; label: qsTr("Back"); onClicked: view.StackView.view.pop() }
-                Label {
-                    Layout.fillWidth: true
-                    text: pdf.title
-                    textFormat: Text.PlainText
-                    elide: Text.ElideRight
-                }
-                IconButton {
-                    objectName: "undo"
-                    name: "undo"; label: qsTr("Undo")
-                    visible: pdf.editable
-                    enabled: pdf.canUndo
-                    onClicked: pdf.undo()
-                }
-                IconButton {
-                    objectName: "redo"
-                    name: "redo"; label: qsTr("Redo")
-                    visible: pdf.editable && (pdf.canRedo || window.wide)
-                    enabled: pdf.canRedo
-                    onClicked: pdf.redo()
-                }
-                IconButton {
-                    objectName: "findButton"
-                    name: "search"; label: qsTr("Find")
-                    on: findBar.visible
-                    onClicked: {
-                        findBar.visible = !findBar.visible
-                        if (findBar.visible)
-                            findText.forceActiveFocus()
-                        else
-                            pdf.clearFind()
-                    }
-                }
-                IconButton {
-                    name: "dark-pages"; label: qsTr("Dark Pages")
-                    on: pdf.dark
-                    onClicked: pdf.dark = !pdf.dark
-                }
-                IconButton {
-                    objectName: "listsButton"
-                    name: "outline"; label: qsTr("Outline and Annotations")
-                    onClicked: lists.open()
-                }
-            }
-            RowLayout {
-                id: findBar
-                visible: false
-                Layout.fillWidth: true
-                Layout.leftMargin: 10
-                SearchField {
-                    id: findText
-                    objectName: "findText"
-                    Layout.fillWidth: true
-                    hint: qsTr("Find in this PDF")
-                    onTypedChanged: if (typed === "") pdf.clearFind()
-                    onAccepted: pdf.find(text, false)
-                }
-                Label { text: pdf.findStatus; font.pixelSize: 12; opacity: 0.7 }
-                IconButton { name: "up"; label: qsTr("Previous"); onClicked: pdf.find(findText.text, true) }
-                IconButton { name: "down"; label: qsTr("Next"); onClicked: pdf.find(findText.text, false) }
-            }
-        }
+    // A keyboard's keys. True: it was one of them
+    function keyed(event) {
+        const screen = (flick.height - bar.height) * 0.9, back = event.modifiers & Qt.ShiftModifier
+        if (!pdf.ready)
+            return false
+        if (finding && [Qt.Key_Space, Qt.Key_Home, Qt.Key_End, Qt.Key_Left, Qt.Key_Right].includes(event.key))
+            return false  // (of the words to find)
+        if (event.matches(StandardKey.Find))
+            find()
+        else if (event.matches(StandardKey.Undo) && pdf.canUndo)
+            pdf.undo()
+        else if (event.matches(StandardKey.Redo) && pdf.canRedo)
+            pdf.redo()
+        else if (event.matches(StandardKey.Copy) && pdf.hasSelection)
+            pdf.copySelection()
+        else if (event.matches(StandardKey.ZoomIn))
+            zoomTo(flick.width / 2, flick.height / 2, zoom * 1.25)
+        else if (event.matches(StandardKey.ZoomOut))
+            zoomTo(flick.width / 2, flick.height / 2, zoom / 1.25)
+        else if (event.key === Qt.Key_0 && event.modifiers & Qt.ControlModifier)
+            zoomTo(flick.width / 2, flick.height / 2, fitZoom)
+        else if (event.key === Qt.Key_Space || event.key === Qt.Key_PageDown || event.key === Qt.Key_PageUp)
+            scrollBy(event.key === Qt.Key_PageUp || back ? -screen : screen)
+        else if (event.key === Qt.Key_Down || event.key === Qt.Key_Up)
+            scrollBy(event.key === Qt.Key_Up ? -120 : 120)
+        else if (event.key === Qt.Key_Home || event.key === Qt.Key_End)
+            scrollTo(flick.contentX, event.key === Qt.Key_Home ? 0 : flick.contentHeight)
+        else if (event.key === Qt.Key_Left || event.key === Qt.Key_Right)
+            goToPage(Math.max(0, Math.min(pdf.pageCount - 1, page + (event.key === Qt.Key_Left ? -1 : 1))))
+        else
+            return false
+        return true
+    }
+    function find() { finding = true; findText.forceActiveFocus() }
+    function scrollBy(dy) {
+        glide.stop()
+        const from = raise.running ? raise.to : flick.contentY  // (a key held: on from where it goes)
+        raise.stop()
+        raise.from = flick.contentY
+        raise.to = Math.max(0, Math.min(from + dy, flick.contentHeight - flick.height))
+        raise.restart()
+        travelled(dy)
+    }
+    // Back (the system's): what is open in the page first. True: something was
+    function goBack() {
+        if (inkwell.shown && tools.shown)
+            inkwell.shown = false
+        else if (finding)
+            finding = false
+        else if (translation.shown)
+            translation.close()
+        else if (pdf.hasSelection)
+            pdf.clearSelection()
+        else if (pdf.selectedKey !== "")
+            pdf.select("")
+        else
+            return false
+        return true
     }
 
     Rectangle {
         anchors.fill: parent
-        color: view.Material.theme === Material.Dark ? "#101012" : "#d9dbe0"
+        color: Theme.desk
     }
 
     Flickable {
@@ -249,9 +333,8 @@ Page {
         objectName: "flick"
         anchors.fill: parent
         interactive: false  // TouchArea scrolls it
-        clip: true
         contentWidth: Math.max(width, pdf.contentWidth * view.zoom)
-        contentHeight: Math.max(height, pdf.contentHeight * view.zoom + 2 * view.topEdge)
+        contentHeight: Math.max(height, pdf.contentHeight * view.zoom + view.topEdge + view.bottomEdge)
         onContentXChanged: view.look()
         onContentYChanged: view.look()
         onWidthChanged: Qt.callLater(view.refit)
@@ -271,7 +354,6 @@ Page {
                 height: pageHeight * view.zoom
             }
         }
-        ScrollBar.vertical: ScrollBar { interactive: true; active: settle.running || pressed }
     }
 
     Item {  // over the pages, in the view's coordinates
@@ -284,8 +366,15 @@ Page {
             objectName: "touchArea"
             anchors.fill: parent
             property bool penSeen: false
+            // A finger that goes down the page goes straight down, not a little to the side as well
+            property int rail: 0  // 0: not known yet, 1: down or up, 2: anywhere
+            property real across: 0
+            property real along: 0
             begin: (x, y, pen) => {
+                rail = across = along = 0
                 glide.stop()
+                raise.stop()
+                zooming.stop()
                 if (pen)
                     penSeen = true
                 else if (pdf.tool !== Reader.Select && App.penOnly)
@@ -295,16 +384,39 @@ Page {
             onDrawn: (x, y) => pdf.move(view.docX(x), view.docY(y))
             onDrawEnded: pdf.end()
             onDrawCancelled: pdf.cancel()
-            onTapped: (x, y) => pdf.tap(view.docX(x), view.docY(y), 10 / view.zoom)
+            onTapped: (x, y) => {
+                if (inkwell.shown) {
+                    inkwell.shown = false
+                    return
+                }
+                if (!pdf.tap(view.docX(x), view.docY(y), 10 / view.zoom)) {
+                    if (translation.shown)
+                        translation.close()
+                    else if (!view.needed)
+                        view.bars = !view.bars
+                }
+                view.travel = 0
+            }
             onDoubleTapped: (x, y) => {
                 if (pdf.tool === Reader.Select)
-                    view.zoomAt(x, y, view.zoom < view.fitZoom * 1.4 ? view.fitZoom * 2 : view.fitZoom)
+                    view.zoomInto(x, y)
             }
             onHeld: (x, y) => { if (pdf.tool === Reader.Select) pdf.selectWord(view.docX(x), view.docY(y)) }
-            onPanned: (dx, dy) => view.scrollTo(flick.contentX - dx, flick.contentY - dy)
+            onPanned: (dx, dy) => {
+                glide.stop()
+                if (rail === 0) {
+                    across += dx
+                    along += dy
+                    if (Math.abs(across) + Math.abs(along) > 14)
+                        rail = Math.abs(along) > 1.6 * Math.abs(across) ? 1 : 2
+                    if (rail === 2)
+                        dx = across  // (what was kept back)
+                }
+                view.travelled(view.moveTo(flick.contentX - (rail === 2 ? dx : 0), flick.contentY - dy))
+            }
             onFlung: (vx, vy) => {
                 // (mostly down the page: not sideways at all)
-                if (Math.abs(vy) > 2 * Math.abs(vx) || flick.contentWidth <= flick.width)
+                if (rail === 1 || Math.abs(vy) > 2 * Math.abs(vx) || flick.contentWidth <= flick.width)
                     vx = 0
                 if (Math.max(Math.abs(vx), Math.abs(vy)) > 80)
                     glide.go(Math.max(-9000, Math.min(vx, 9000)), Math.max(-9000, Math.min(vy, 9000)))
@@ -330,9 +442,11 @@ Page {
         Rectangle {  // what was found
             readonly property rect place: { view.zoom; view.leftEdge; flick.contentX; flick.contentY; return view.viewRect(pdf.foundPlace) }
             visible: pdf.foundPlace.width > 0
-            x: place.x - 2; y: place.y - 2; width: place.width + 4; height: place.height + 4
-            color: "#55ff9800"
+            x: place.x - 3; y: place.y - 3; width: place.width + 6; height: place.height + 6
+            radius: 4
+            color: "#4dff9800"
             border.color: "#ff9800"
+            border.width: 2
         }
         Rectangle {  // the selected annotation, or where it is being moved to
             id: frame
@@ -343,364 +457,605 @@ Page {
                 return dragged ? view.viewRect(pdf.dragFrame) : view.viewRect(pdf.selectedFrame)
             }
             visible: pdf.selectedKey !== ""
-            x: place.x - 3; y: place.y - 3; width: place.width + 6; height: place.height + 6
+            x: place.x - 4; y: place.y - 4; width: place.width + 8; height: place.height + 8
             color: "transparent"
-            border.color: view.Material.accent
+            border.color: "#2f7fe0"
             border.width: 2
-            radius: 3
+            radius: 5
             Rectangle {
                 visible: frame.chosen.resizable === true
                 anchors.horizontalCenter: parent.right
                 anchors.verticalCenter: parent.bottom
-                width: 14; height: 14; radius: 7
-                color: view.Material.accent
+                width: 16; height: 16; radius: 8
+                color: "#2f7fe0"
                 border.color: "white"
-                border.width: 2
+                border.width: 2.5
             }
         }
         component Handle: Item {
+            id: handle
             property bool first
             property rect mark
+            property bool held: hand.pressed
             readonly property rect place: { view.zoom; view.leftEdge; flick.contentX; flick.contentY; return view.viewRect(mark) }
-            visible: pdf.hasSelection
-            width: 44; height: 44
+            visible: pdf.hasSelection && pdf.tool === Reader.Select
+            width: 44; height: 44 + place.height
             x: (first ? place.x : place.x + place.width) - 22
-            y: place.y + place.height - 8
+            y: place.y - (first ? 22 : 0)
+            Rectangle {  // the line at the text's end, and a ball to hold
+                x: 21
+                y: handle.first ? 22 : 0
+                width: 2
+                height: handle.place.height
+                color: "#2f7fe0"
+            }
             Rectangle {
-                anchors.horizontalCenter: parent.horizontalCenter
-                anchors.horizontalCenterOffset: parent.first ? -7 : 7
-                y: 8
-                width: 18; height: 18; radius: 9
-                color: view.Material.accent
+                x: 15
+                y: handle.first ? 11 : handle.place.height - 1
+                width: 14; height: 14; radius: 7
+                color: "#2f7fe0"
+                scale: handle.held ? 1.3 : 1
+                Behavior on scale { NumberAnimation { duration: Theme.quick } }
             }
             MouseArea {
+                id: hand
                 anchors.fill: parent
                 preventStealing: true
+                property real above: 0  // from the finger to the text's middle
+                onPressed: event => {
+                    const middle = handle.first ? 22 + handle.place.height / 2 : handle.place.height / 2
+                    above = middle - event.y
+                }
                 onPositionChanged: event => {
-                    // the text is above the finger
-                    const p = mapToItem(overlay, event.x, event.y - 22)
-                    pdf.moveSelectionEnd(parent.first, view.docX(p.x), view.docY(p.y))
+                    const p = mapToItem(overlay, event.x, event.y + above)
+                    pdf.moveSelectionEnd(handle.first, view.docX(p.x), view.docY(p.y))
                 }
             }
         }
-        Handle { objectName: "firstHandle"; first: true; mark: pdf.marks.length ? pdf.marks[0] : Qt.rect(0, 0, 0, 0) }
-        Handle { objectName: "lastHandle"; mark: pdf.marks.length ? pdf.marks[pdf.marks.length - 1] : Qt.rect(0, 0, 0, 0) }
+        Handle { id: firstHandle; objectName: "firstHandle"; first: true; mark: pdf.marks.length ? pdf.marks[0] : Qt.rect(0, 0, 0, 0) }
+        Handle { id: lastHandle; objectName: "lastHandle"; mark: pdf.marks.length ? pdf.marks[pdf.marks.length - 1] : Qt.rect(0, 0, 0, 0) }
 
-        Label {  // the page's number, while moving
-            anchors.right: parent.right
-            anchors.top: parent.top
-            anchors.margins: 12
-            padding: 6
-            leftPadding: 10
-            rightPadding: 10
-            visible: pdf.ready
-            opacity: settle.running ? 0.9 : 0
-            Behavior on opacity { NumberAnimation { duration: 300 } }
-            readonly property int page: pdf.pageAt(view.topY + 40)
-            text: pdf.pageLabel(page) + " / " + pdf.pageCount
-            color: "white"
-            font.pixelSize: 13
-            background: Rectangle { color: "#b0202024"; radius: 8 }
+        // what to do with the selected text, over it
+        Item {
+            id: bubble
+            objectName: "bubble"
+            readonly property rect from: firstHandle.place
+            readonly property rect to: lastHandle.place
+            readonly property real over: from.y - height - 26
+            visible: opacity > 0
+            opacity: pdf.hasSelection && pdf.tool === Reader.Select && !firstHandle.held && !lastHandle.held && !area.busy ? 1 : 0
+            Behavior on opacity { NumberAnimation { duration: Theme.quick } }
+            width: choices.width + 16
+            height: 52
+            x: Math.max(8, Math.min(parent.width - width - 8, (from.x + to.x + to.width) / 2 - width / 2))
+            y: over > (view.bars ? bar.height : window.safeTop) + 4 ? over
+                : Math.min(to.y + to.height + 30, parent.height - height - window.safeBottom - 16)
+            Float { anchors.fill: parent; radius: 18 }
+            Row {
+                id: choices
+                x: 8
+                anchors.verticalCenter: parent.verticalCenter
+                Dots {
+                    visible: pdf.editable
+                    colors: pdf.colors.slice(0, 5)
+                    each: Math.min(42, (view.width - 184) / 5)
+                    size: 26
+                    onChosen: color => pdf.markSelection(false, color)
+                }
+                IconButton { objectName: "underlineSelection"; visible: pdf.editable; name: "underline"; label: qsTr("Underline"); iconSize: 22; onClicked: pdf.markSelection(true, pdf.colorOf(Reader.Underline)) }
+                IconButton { objectName: "translateSelection"; name: "translate"; label: qsTr("Translate"); iconSize: 22; onClicked: translation.show(pdf.selectedText) }
+                IconButton { name: "copy"; label: qsTr("Copy"); iconSize: 22; onClicked: { pdf.copySelection(); window.say(qsTr("Copied")) } }
+            }
         }
     }
 
-    ColumnLayout {
+    // a quick way through a long document: a grip at the side while it moves
+    Item {
+        id: scroller
+        objectName: "scroller"
+        readonly property bool held: grip.pressed
+        readonly property real from: bar.height + 8
+        readonly property real way: view.height - from - view.bottomEdge - height
+        readonly property real range: Math.max(1, flick.contentHeight - flick.height)
+        visible: opacity > 0
+        opacity: pdf.ready && pdf.pageCount > 3 && (settle.running || held) ? 1 : 0
+        Behavior on opacity { NumberAnimation { duration: scroller.opacity > 0 ? 260 : 90 } }
+        anchors.right: parent.right
+        anchors.rightMargin: window.safeRight
+        width: 34
+        height: 54
+        y: from + way * Math.max(0, Math.min(1, flick.contentY / range))
+        z: 5
+        Rectangle {
+            anchors.right: parent.right
+            anchors.rightMargin: 4
+            anchors.verticalCenter: parent.verticalCenter
+            width: scroller.held ? 8 : 5
+            height: parent.height - 8
+            radius: width / 2
+            color: scroller.held ? Theme.accent : pdf.dark ? "#a0ffffff" : "#80202430"
+            Behavior on width { NumberAnimation { duration: Theme.quick } }
+        }
+        Rectangle {
+            visible: scroller.held
+            anchors.right: parent.left
+            anchors.rightMargin: 14
+            anchors.verticalCenter: parent.verticalCenter
+            width: number.implicitWidth + 28
+            height: 40
+            radius: 20
+            color: Theme.accent
+            Text {
+                id: number
+                anchors.centerIn: parent
+                text: pdf.pageLabel(view.page)
+                textFormat: Text.PlainText
+                color: Theme.overAccent
+                font.pixelSize: 17
+                font.weight: Font.DemiBold
+            }
+        }
+        MouseArea {
+            id: grip
+            anchors.fill: parent
+            anchors.leftMargin: -6
+            preventStealing: true
+            property real at: 0
+            onPressed: event => { glide.stop(); at = event.y }
+            onPositionChanged: event => {
+                const y = mapToItem(view.contentItem, 0, event.y - at).y
+                view.moveTo(flick.contentX, scroller.range * (y - scroller.from) / Math.max(1, scroller.way))
+            }
+        }
+    }
+
+    // --- not there yet, or not at all --------------------------------------------------------
+    Column {
         anchors.centerIn: parent
-        width: Math.min(parent.width - 48, 360)
-        visible: !pdf.ready
-        spacing: 16
-        BusyIndicator { Layout.alignment: Qt.AlignHCenter; running: view.fetching; visible: running }
-        Label {
+        width: Math.min(parent.width - 64, 340)
+        visible: !pdf.ready && (view.fetching || view.problem !== "" || pdf.error !== "")
+        spacing: 14
+        Icon {
+            anchors.horizontalCenter: parent.horizontalCenter
+            name: view.fetching ? "sync" : "cloud-alert"
+            size: 40
+            color: view.fetching ? Theme.accent : Theme.soft
+            property real turn: 0
+            rotation: view.fetching ? turn : 0  // (upright once it ends, wherever it was)
+            NumberAnimation on turn {
+                running: view.fetching
+                from: 0; to: 360; duration: 1200
+                loops: Animation.Infinite
+            }
+        }
+        Text {
             objectName: "readerProblem"
-            Layout.fillWidth: true
+            width: parent.width
             horizontalAlignment: Text.AlignHCenter
             wrapMode: Text.Wrap
             textFormat: Text.PlainText
+            color: Theme.soft
+            font.pixelSize: 15
+            lineHeight: 1.15
             text: view.fetching ? qsTr("Downloading…") : view.problem !== "" ? view.problem : pdf.error
         }
-        Button {
-            Layout.alignment: Qt.AlignHCenter
+        PillButton {
+            anchors.horizontalCenter: parent.horizontalCenter
             visible: !view.fetching && view.problem !== ""
-            text: qsTr("Try Again")
-            onClicked: { view.problem = ""; view.begin() }
+            text: App.signedIn ? qsTr("Try Again") : qsTr("Sign In…")
+            onClicked: {
+                if (App.signedIn) {
+                    view.problem = ""
+                    view.begin()
+                } else {
+                    window.openSettings()
+                }
+            }
         }
     }
 
-    component Colors: Row {
-        property string current
-        signal chosen(string color)
-        spacing: 0
-        Repeater {
-            model: pdf.colors
-            AbstractButton {
-                required property string modelData
-                width: 38; height: 44
-                Accessible.name: modelData
-                onClicked: parent.chosen(modelData)
-                contentItem: Item {
-                    Rectangle {
-                        anchors.centerIn: parent
-                        width: 26; height: 26; radius: 13
-                        color: modelData
-                        border.width: modelData === parent.parent.parent.current ? 3 : 0
-                        border.color: view.Material.foreground
+    // --- at the top -----------------------------------------------------------------------------
+    // The bar away: under the system's clock no words of the page, in what it can be read on
+    Rectangle {
+        objectName: "underClock"
+        z: 9
+        width: parent.width
+        height: window.safeTop
+        color: Theme.paper
+    }
+    TopBar {
+        id: bar
+        objectName: "readerBar"
+        y: view.bars ? 0 : -height - 2
+        Behavior on y { NumberAnimation { duration: 240; easing.type: Easing.OutCubic } }
+        raised: true
+        ground: Theme.paper
+        title: pdf.ready ? pdf.title : App.pdfTitle(view.key)
+        subtitle: pdf.ready ? qsTr("%1 of %2").arg(pdf.pageLabel(view.page)).arg(pdf.pageCount) : ""
+        titleShown: view.finding ? 0 : 1
+        middle: window.wide
+        leads: !view.finding
+        onBack: window.leave()
+        IconButton {
+            objectName: "undo"
+            name: "undo"; label: qsTr("Undo")
+            visible: !view.finding && pdf.editable && (pdf.canUndo || pdf.canRedo)
+            enabled: pdf.canUndo
+            onClicked: pdf.undo()
+        }
+        IconButton {
+            objectName: "redo"
+            name: "redo"; label: qsTr("Redo")
+            visible: !view.finding && pdf.editable && pdf.canRedo
+            onClicked: pdf.redo()
+        }
+        IconButton {
+            id: findButton
+            objectName: "findButton"
+            visible: pdf.ready && !view.finding && (window.wide || !pdf.canRedo)
+            name: "search"; label: qsTr("Find")
+            onClicked: view.find()
+        }
+        IconButton {
+            objectName: "listsButton"
+            visible: pdf.ready && !view.finding
+            name: "contents"; label: qsTr("Contents and Annotations")
+            onClicked: lists.open()
+        }
+        IconButton {
+            objectName: "readerMenu"
+            visible: !view.finding
+            name: "more"; label: qsTr("More")
+            onClicked: menu.open()
+            PopMenu {
+                id: menu
+                x: parent.width - width - 4
+                y: parent.height + 4
+                MenuRow { menu: menu; objectName: "findRow"; visible: pdf.ready && !findButton.visible; icon_: "search"; text: qsTr("Find"); onClicked: view.find() }
+                MenuRow { menu: menu; icon_: "moon"; text: qsTr("Dark Pages"); chosen: pdf.dark; onClicked: pdf.dark = !pdf.dark }
+                Brightness { objectName: "brightness"; width: parent.width; dark: pdf.dark }
+                MenuRow { menu: menu; icon_: "goto"; text: qsTr("Go to Page…"); onClicked: { pageNumber.text = ""; pageAsk.open(); pageNumber.forceActiveFocus() } }
+                MenuRow { menu: menu; objectName: "fitText"; visible: pdf.ready; icon_: "fit"; text: qsTr("Fit to Text"); chosen: App.fitsText; onClicked: view.fitText(!App.fitsText) }
+                MenuRow { menu: menu; visible: !view.fits; icon_: "contents"; text: qsTr("Fit the Width"); onClicked: view.zoomTo(view.width / 2, view.height / 2, view.fitZoom) }
+                MenuRow { menu: menu; objectName: "sharePdf"; visible: pdf.ready; icon_: "share"; text: qsTr("Share…"); onClicked: pdf.share() }
+                MenuRow { menu: menu; visible: pdf.item !== ""; icon_: "info"; text: qsTr("Details"); onClicked: window.openDetails(pdf.item) }
+            }
+        }
+    }
+    Item {  // to find words, in its place
+        id: finder
+        visible: view.finding
+        parent: bar
+        anchors.fill: parent
+        anchors.topMargin: window.safeTop
+        anchors.leftMargin: window.safeLeft + 12
+        anchors.rightMargin: window.safeRight + 4
+        onVisibleChanged: {
+            if (!visible) {
+                pdf.clearFind()
+                Qt.inputMethod.hide()
+            }
+        }
+        SearchField {
+            id: findText
+            objectName: "findText"
+            anchors.verticalCenter: parent.verticalCenter
+            width: parent.width - 132
+            hint: qsTr("Find in this PDF")
+            rightPadding: 42 + (foundWords.text === "" ? 0 : foundWords.width + 10)
+            onTypedChanged: if (typed === "") pdf.clearFind()
+            onAccepted: pdf.find(text, false)
+        }
+        Text {
+            id: foundWords
+            objectName: "foundWords"
+            visible: text !== ""
+            anchors.right: findText.right
+            anchors.rightMargin: 42
+            anchors.verticalCenter: parent.verticalCenter
+            text: pdf.findStatus
+            textFormat: Text.PlainText
+            color: Theme.soft
+            font.pixelSize: 13
+        }
+        Row {
+            anchors.right: parent.right
+            anchors.verticalCenter: parent.verticalCenter
+            IconButton { name: "up"; label: qsTr("Previous"); onClicked: pdf.find(findText.text, true) }
+            IconButton { name: "down"; label: qsTr("Next"); onClicked: pdf.find(findText.text, false) }
+            IconButton { objectName: "findDone"; name: "check"; label: qsTr("Done"); color: Theme.accent; onClicked: view.finding = false }
+        }
+    }
+
+    // --- at the bottom --------------------------------------------------------------------------
+    readonly property bool choosing: pdf.selectedKey !== "" && !pdf.hasSelection
+    Item {  // the tools
+        id: tools
+        objectName: "tools"
+        readonly property bool shown: view.bars && pdf.ready && pdf.editable && !view.choosing && !view.finding && !pdf.hasSelection && !translation.shown
+        visible: y < view.height
+        anchors.horizontalCenter: parent.horizontalCenter
+        width: toolRow.width + 16
+        height: 54
+        y: shown ? view.height - height - Math.max(window.safeBottom, 8) - 10 : view.height + 12
+        Behavior on y { NumberAnimation { duration: 240; easing.type: Easing.OutCubic } }
+        Float { anchors.fill: parent; radius: 27 }
+        Row {
+            id: toolRow
+            x: 8
+            anchors.verticalCenter: parent.verticalCenter
+            readonly property real each: Math.min(50, (view.width - 36) / 8)
+            component Tool: IconButton {
+                id: tool
+                property int kind
+                property bool colored: true
+                implicitWidth: toolRow.each
+                on: pdf.tool === kind
+                iconSize: 24
+                // touched again: its colours
+                onClicked: {
+                    if (on && colored)
+                        inkwell.shown = !inkwell.shown
+                    else
+                        pdf.tool = kind
+                }
+                Rectangle {
+                    visible: tool.colored
+                    anchors.horizontalCenter: parent.horizontalCenter
+                    y: parent.height - 7
+                    width: 16
+                    height: 3
+                    radius: 1.5
+                    color: { pdf.color; return pdf.colorOf(tool.kind) }
+                }
+            }
+            Tool { objectName: "tool-select"; kind: Reader.Select; colored: false; name: "hand"; label: qsTr("Read and Select") }
+            Tool { objectName: "tool-highlight"; kind: Reader.Highlight; name: "highlight"; label: qsTr("Highlight") }
+            Tool { objectName: "tool-underline"; kind: Reader.Underline; name: "underline"; label: qsTr("Underline") }
+            Tool { objectName: "tool-ink"; kind: Reader.Ink; name: "pen"; label: qsTr("Draw") }
+            Tool { objectName: "tool-eraser"; kind: Reader.Eraser; colored: false; name: "eraser"; label: qsTr("Erase") }
+            Tool { objectName: "tool-text"; kind: Reader.Text; name: "text"; label: qsTr("Text") }
+            Tool { objectName: "tool-note"; kind: Reader.Note; name: "note"; label: qsTr("Note") }
+            Tool { objectName: "tool-picture"; kind: Reader.Picture; colored: false; name: "picture"; label: qsTr("Picture") }
+        }
+    }
+    Item {  // the tool's colours, and how thick the pen is
+        id: inkwell
+        objectName: "colors"
+        property bool shown: false
+        visible: opacity > 0
+        opacity: shown && tools.shown ? 1 : 0
+        scale: shown ? 1 : 0.94
+        transformOrigin: Item.Bottom
+        Behavior on opacity { NumberAnimation { duration: 140 } }
+        Behavior on scale { NumberAnimation { duration: 180; easing.type: Easing.OutCubic } }
+        anchors.horizontalCenter: parent.horizontalCenter
+        y: tools.y - height - 10
+        width: inks.width + 24
+        height: inks.height + 12
+        Float { anchors.fill: parent; radius: 24 }
+        Column {
+            id: inks
+            x: 12
+            y: 6
+            Dots {
+                colors: pdf.colors
+                current: pdf.color
+                onChosen: color => { pdf.color = color; inkwell.shown = pdf.tool === Reader.Ink }
+            }
+            Row {
+                visible: pdf.tool === Reader.Ink
+                anchors.horizontalCenter: parent.horizontalCenter
+                spacing: 6
+                Repeater {
+                    model: [1, 2, 4, 8]
+                    T.AbstractButton {
+                        id: thick
+                        required property int modelData
+                        implicitWidth: 62
+                        implicitHeight: 44
+                        Accessible.name: qsTr("%1 points thick").arg(modelData)
+                        onClicked: { pdf.strokeWidth = modelData; inkwell.shown = false }
+                        background: Rectangle {
+                            anchors.fill: parent
+                            anchors.margins: 4
+                            radius: 12
+                            color: pdf.strokeWidth === thick.modelData ? Theme.tint : "transparent"
+                        }
+                        contentItem: Item {
+                            Rectangle {
+                                anchors.centerIn: parent
+                                width: 32
+                                height: 1.5 + thick.modelData
+                                radius: height / 2
+                                color: pdf.color
+                            }
+                        }
                     }
                 }
             }
         }
     }
-
-    footer: ToolBar {
-        id: tools
-        visible: pdf.ready && (pdf.editable || pdf.hasSelection || pdf.selectedKey !== "")
-        bottomPadding: window.safeBottom
-        leftPadding: window.safeLeft
-        rightPadding: window.safeRight
-        ColumnLayout {
-            anchors.fill: parent
-            spacing: 0
-            // the text selected with a long press
-            RowLayout {
-                visible: pdf.hasSelection && pdf.tool === Reader.Select
-                Layout.alignment: Qt.AlignHCenter
-                IconButton { visible: pdf.editable; name: "tool-highlight"; label: qsTr("Highlight"); onClicked: pdf.markSelection(false) }
-                IconButton { visible: pdf.editable; name: "tool-underline"; label: qsTr("Underline"); onClicked: pdf.markSelection(true) }
-                IconButton { name: "copy"; label: qsTr("Copy"); onClicked: { pdf.copySelection(); window.say(qsTr("Copied")) } }
-                IconButton { name: "close"; label: qsTr("Close"); onClicked: pdf.clearSelection() }
-            }
-            // the annotation tapped
-            ColumnLayout {
-                id: chosen
-                readonly property var it: pdf.selected
-                visible: pdf.selectedKey !== "" && !pdf.hasSelection
-                Layout.alignment: Qt.AlignHCenter
-                spacing: 0
-                Label {
+    Item {  // the annotation tapped
+        id: chosen
+        objectName: "chosen"
+        readonly property var it: pdf.selected
+        readonly property bool shown: view.choosing
+        visible: y < view.height
+        anchors.horizontalCenter: parent.horizontalCenter
+        width: Math.min(view.width - 20, 420)
+        height: about.height + 16
+        y: shown ? view.height - height - Math.max(window.safeBottom, 8) - 10 : view.height + 12
+        Behavior on y { NumberAnimation { duration: 220; easing.type: Easing.OutCubic } }
+        Float { anchors.fill: parent; radius: 24 }
+        Column {
+            id: about
+            x: 10
+            y: 8
+            width: parent.width - 20
+            Item {
+                width: parent.width
+                height: visible ? remark.height + 16 : 0
+                visible: remark.text !== "" && chosen.it.type !== "text"
+                Text {
+                    id: remark
                     objectName: "chosenComment"
-                    Layout.preferredWidth: Math.min(view.width - 32, 700)
-                    Layout.leftMargin: 16
-                    Layout.rightMargin: 16
-                    Layout.topMargin: 8
-                    visible: text !== "" && chosen.it.type !== "text"
+                    x: 10
+                    y: 6
+                    width: parent.width - 20
                     text: chosen.it.comment ?? ""
                     textFormat: Text.PlainText
                     wrapMode: Text.Wrap
                     maximumLineCount: 8
                     elide: Text.ElideRight
-                }
-                Colors {
-                    Layout.alignment: Qt.AlignHCenter
-                    visible: chosen.it.editable === true && !chosen.it.picture
-                    current: chosen.it.color ?? ""
-                    onChosen: color => pdf.setSelectedColor(color)
-                }
-                RowLayout {
-                    Layout.alignment: Qt.AlignHCenter
-                    IconButton {
-                        objectName: "editComment"
-                        visible: chosen.it.editable === true
-                        name: "comment"
-                        label: chosen.it.type === "text" ? qsTr("Edit Text") : qsTr("Comment")
-                        onClicked: {
-                            const key = chosen.it.key
-                            dialog.ask(label, chosen.it.comment, "", t => pdf.setComment(key, t))
-                        }
-                    }
-                    IconButton {
-                        visible: (chosen.it.text ?? "") !== ""
-                        name: "copy"; label: qsTr("Copy")
-                        onClicked: { pdf.copySelection(); window.say(qsTr("Copied")) }
-                    }
-                    IconButton {
-                        objectName: "removeAnnotation"
-                        visible: chosen.it.editable === true
-                        name: "trash"; label: qsTr("Delete")
-                        onClicked: pdf.removeAnnotation(chosen.it.key)
-                    }
-                    IconButton { name: "close"; label: qsTr("Close"); onClicked: pdf.select("") }
+                    color: Theme.ink
+                    font.pixelSize: 15
+                    lineHeight: 1.15
                 }
             }
-            Colors {
-                objectName: "colors"
-                visible: colorButton.on && toolRow.visible
-                Layout.alignment: Qt.AlignHCenter
-                current: pdf.color
-                onChosen: color => { pdf.color = color; colorButton.on = false }
+            Dots {
+                anchors.horizontalCenter: parent.horizontalCenter
+                visible: chosen.it.editable === true && !chosen.it.picture
+                each: Math.min(44, (chosen.width - 24) / 8)
+                colors: pdf.colors
+                current: chosen.it.color ?? ""
+                onChosen: color => pdf.setSelectedColor(color)
             }
-            RowLayout {
-                id: toolRow
-                visible: pdf.editable && !pdf.hasSelection && pdf.selectedKey === "" || pdf.tool !== Reader.Select
-                Layout.alignment: Qt.AlignHCenter
-                spacing: 0
-                Repeater {
-                    model: [{ tool: Reader.Select, name: "tool-select", label: qsTr("Select") },
-                            { tool: Reader.Highlight, name: "tool-highlight", label: qsTr("Highlight") },
-                            { tool: Reader.Underline, name: "tool-underline", label: qsTr("Underline") },
-                            { tool: Reader.Ink, name: "tool-ink", label: qsTr("Draw") },
-                            { tool: Reader.Eraser, name: "tool-eraser", label: qsTr("Erase") },
-                            { tool: Reader.Text, name: "tool-text", label: qsTr("Text") },
-                            { tool: Reader.Note, name: "tool-note", label: qsTr("Note") },
-                            { tool: Reader.Picture, name: "tool-picture", label: qsTr("Picture") }]
-                    IconButton {
-                        required property var modelData
-                        objectName: modelData.name
-                        implicitWidth: Math.min(48, (view.width - 8) / 9)
-                        name: modelData.name
-                        label: modelData.label
-                        on: pdf.tool === modelData.tool
-                        onClicked: pdf.tool = modelData.tool
+            Row {
+                anchors.horizontalCenter: parent.horizontalCenter
+                spacing: 14
+                IconButton {
+                    objectName: "editComment"
+                    visible: chosen.it.editable === true
+                    name: chosen.it.type === "text" ? "text" : "comment"
+                    label: chosen.it.type === "text" ? qsTr("Edit Text") : qsTr("Comment")
+                    onClicked: {
+                        const key = chosen.it.key
+                        dialog.ask(label, chosen.it.comment, chosen.it.type === "text" ? "" : qsTr("What you think of it"), t => pdf.setComment(key, t))
                     }
                 }
-                AbstractButton {
-                    id: colorButton
-                    property bool on: false
-                    objectName: "colorButton"
-                    Accessible.name: qsTr("Colour")
-                    implicitWidth: Math.min(48, (view.width - 8) / 9)
-                    implicitHeight: 48
-                    onClicked: on = !on
-                    contentItem: Item {
-                        Rectangle {
-                            anchors.centerIn: parent
-                            width: 24; height: 24; radius: 12
-                            color: pdf.color
-                            border.color: Qt.alpha(view.Material.foreground, 0.4)
-                        }
-                    }
+                IconButton {
+                    visible: (chosen.it.text ?? "") !== ""
+                    name: "copy"; label: qsTr("Copy")
+                    onClicked: { pdf.copySelection(); window.say(qsTr("Copied")) }
                 }
+                IconButton {
+                    visible: (chosen.it.text ?? "") !== ""
+                    name: "translate"; label: qsTr("Translate")
+                    onClicked: { translation.show(chosen.it.text); pdf.select("") }
+                }
+                IconButton {
+                    objectName: "removeAnnotation"
+                    visible: chosen.it.editable === true
+                    name: "trash"; label: qsTr("Delete")
+                    color: Theme.danger
+                    onClicked: pdf.removeAnnotation(chosen.it.key)
+                }
+                IconButton { name: "close"; label: qsTr("Close"); onClicked: pdf.select("") }
             }
         }
     }
 
+    TranslationCard { id: translation; objectName: "translationCard"; parent: view.contentItem }
+    // What a card at the bottom is about stays in sight over it
+    readonly property real cardTop: translation.shown ? height - translation.height - Math.max(window.safeBottom, 8) - 10
+        : choosing ? height - chosen.height - Math.max(window.safeBottom, 8) - 10 : height
+    onCardTopChanged: if (cardTop < height) uncover.restart()
+    Timer {
+        id: uncover
+        interval: 60
+        onTriggered: {
+            if (area.busy || glide.running || view.cardTop >= view.height)
+                return
+            const low = pdf.hasSelection ? lastHandle.place.y + lastHandle.place.height + 14 : pdf.selectedKey !== "" ? frame.y + frame.height + 6 : 0
+            const by = Math.min(low - view.cardTop + 12, (pdf.hasSelection ? firstHandle.place.y : frame.y) - bar.height - 70)
+            if (low > 0 && low < view.height + 40 && by > 0) {
+                raise.from = flick.contentY
+                raise.to = Math.min(flick.contentY + by, flick.contentHeight - flick.height)
+                raise.restart()
+            }
+        }
+    }
+    NumberAnimation { id: raise; target: flick; property: "contentY"; duration: 220; easing.type: Easing.OutCubic }
+    Timer {  // (while it is there, the next words chosen are translated as well)
+        id: another
+        interval: 250
+        onTriggered: {
+            if (area.busy || firstHandle.held || lastHandle.held)
+                restart()
+            else if (translation.shown && pdf.hasSelection)
+                translation.show(pdf.selectedText)
+        }
+    }
     TextDialog { id: dialog; objectName: "dialog" }
-    Menu {
+    AskDialog {
+        id: pageAsk
+        objectName: "pageAsk"
+        title: qsTr("Go to Page")
+        words: qsTr("1 to %1").arg(pdf.pageCount)
+        yes: qsTr("Go")
+        readonly property int wanted: pdf.pageOf(pageNumber.text.trim())
+        ready: wanted >= 0
+        onAccepted: view.goToPage(wanted)
+        Field {
+            id: pageNumber
+            objectName: "pageNumber"
+            placeholderText: qsTr("Page")
+            inputMethodHints: Qt.ImhPreferNumbers | Qt.ImhNoPredictiveText
+            EnterKey.type: Qt.EnterKeyGo
+            onAccepted: if (pageAsk.ready) pageAsk.accept()
+        }
+    }
+    AskDialog {
         id: pictureMenu
-        onAboutToShow: window.popup = pictureMenu
-        MenuItem {
-            text: qsTr("Paste from the Clipboard")
-            visible: view.pastes
-            height: visible ? implicitHeight : 0
-            onTriggered: pdf.pastePicture(view.pictureX, view.pictureY)
+        objectName: "pictureMenu"
+        title: qsTr("Picture on the Page")
+        only: true
+        no: qsTr("Cancel")
+        Column {
+            width: parent.width
+            spacing: 8
+            PillButton {
+                visible: view.pastes
+                width: parent.width
+                kind: "quiet"
+                icon_: "paste"
+                text: qsTr("Paste from the Clipboard")
+                onClicked: { pictureMenu.close(); pdf.pastePicture(view.pictureX, view.pictureY) }
+            }
+            PillButton {
+                visible: pdf.hasPhotoLibrary()
+                width: parent.width
+                kind: "quiet"
+                icon_: "picture"
+                text: qsTr("Photo Library…")
+                onClicked: { pictureMenu.close(); pdf.choosePhoto(view.pictureX, view.pictureY) }
+            }
+            PillButton {
+                width: parent.width
+                kind: "quiet"
+                icon_: "folder"
+                text: pdf.hasPhotoLibrary() ? qsTr("Files…") : qsTr("Choose a Picture…")
+                onClicked: { pictureMenu.close(); pictures.open() }
+            }
         }
-        MenuItem {
-            text: qsTr("Photo Library…")
-            visible: pdf.hasPhotoLibrary()
-            height: visible ? implicitHeight : 0
-            onTriggered: pdf.choosePhoto(view.pictureX, view.pictureY)
-        }
-        MenuItem { text: pdf.hasPhotoLibrary() ? qsTr("Files…") : qsTr("Choose a Picture…"); onTriggered: pictures.open() }
     }
     FileDialog {
         id: pictures
-        nameFilters: [qsTr("Pictures (*.png *.jpg *.jpeg *.gif *.webp *.bmp *.svg)")]
-        // (where that would be iOS's photo library, which has a picker of its own: none)
-        currentFolder: pdf.hasPhotoLibrary() ? "" : StandardPaths.standardLocations(StandardPaths.PicturesLocation)[0] ?? ""
+        title: qsTr("Picture")
+        nameFilters: [qsTr("Pictures (*.png *.jpg *.jpeg *.webp *.bmp *.gif *.heic)")]
         onAccepted: pdf.addPicture(view.pictureX, view.pictureY, selectedFile)
     }
-
-    Drawer {
+    ReaderLists {
         id: lists
-        objectName: "lists"
-        edge: Qt.RightEdge
-        // its contents keep clear of the system's bars themselves
-        topPadding: 0
-        bottomPadding: 0
-        leftPadding: 0
-        rightPadding: 0
-        width: Math.min(360, window.width * 0.88)
-        height: window.height
-        interactive: opened
-        onAboutToShow: { window.popup = lists; outline.model = pdf.outline(); if (outline.count === 0) tabs.currentIndex = 1 }
-        ColumnLayout {
-            anchors.fill: parent
-            anchors.topMargin: window.safeTop
-            anchors.bottomMargin: window.safeBottom
-            anchors.rightMargin: window.safeRight
-            spacing: 0
-            TabBar {
-                id: tabs
-                Layout.fillWidth: true
-                TabButton { text: qsTr("Outline") }
-                TabButton { text: qsTr("Annotations") }
-            }
-            StackLayout {
-                currentIndex: tabs.currentIndex
-                ListView {
-                    maximumFlickVelocity: 8000  // (iOS: 2500 without it)
-                    id: outline
-                    objectName: "outline"
-                    clip: true
-                    delegate: ItemDelegate {
-                        required property var modelData
-                        width: outline.width
-                        leftPadding: 16 + modelData.depth * 16
-                        onClicked: { lists.close(); view.goTo(modelData.y) }
-                        contentItem: RowLayout {
-                            Label { Layout.fillWidth: true; text: modelData.title; textFormat: Text.PlainText; wrapMode: Text.Wrap }
-                            Label { text: modelData.page; textFormat: Text.PlainText; opacity: 0.6 }
-                        }
-                    }
-                    Label {
-                        anchors.centerIn: parent
-                        visible: outline.count === 0
-                        text: qsTr("This PDF has no outline.")
-                        opacity: 0.6
-                    }
-                }
-                ListView {
-                    maximumFlickVelocity: 8000  // (iOS: 2500 without it)
-                    id: annotations
-                    objectName: "annotations"
-                    clip: true
-                    model: lists.visible ? pdf.annotations : []
-                    delegate: ItemDelegate {
-                        required property var modelData
-                        width: annotations.width
-                        onClicked: {
-                            lists.close()
-                            pdf.tool = Reader.Select
-                            view.goTo(modelData.y)
-                            pdf.select(modelData.key)
-                        }
-                        contentItem: RowLayout {
-                            spacing: 10
-                            Rectangle { Layout.fillHeight: true; Layout.preferredWidth: 4; radius: 2; color: modelData.color }
-                            ColumnLayout {
-                                Layout.fillWidth: true
-                                spacing: 2
-                                Label {
-                                    Layout.fillWidth: true
-                                    visible: text !== ""
-                                    text: modelData.text !== "" ? modelData.text : modelData.comment !== "" ? ""
-                                        : modelData.type === "ink" ? qsTr("Drawing") : modelData.picture ? qsTr("Picture")
-                                        : modelData.type === "image" ? qsTr("Area") : qsTr("Note")
-                                    textFormat: Text.PlainText
-                                    wrapMode: Text.Wrap
-                                    maximumLineCount: 4
-                                    elide: Text.ElideRight
-                                }
-                                Label {
-                                    Layout.fillWidth: true
-                                    visible: text !== ""
-                                    text: modelData.comment
-                                    textFormat: Text.PlainText
-                                    wrapMode: Text.Wrap
-                                    font.italic: true
-                                    maximumLineCount: 6
-                                    elide: Text.ElideRight
-                                }
-                            }
-                            Label { text: modelData.page; textFormat: Text.PlainText; opacity: 0.6; Layout.alignment: Qt.AlignTop }
-                        }
-                    }
-                    Label {
-                        anchors.centerIn: parent
-                        visible: annotations.count === 0
-                        text: qsTr("No annotations yet.")
-                        opacity: 0.6
-                    }
-                }
-            }
+        pdf: pdf
+        page: view.page
+        place: view.topY + flick.height * 0.3 / view.zoom
+        onGoTo: y => view.goTo(y)
+        onChoose: (key, y) => {
+            pdf.tool = Reader.Select
+            view.goTo(y)
+            pdf.select(key)
         }
     }
 }

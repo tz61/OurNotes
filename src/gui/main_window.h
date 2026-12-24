@@ -16,6 +16,7 @@ class LibraryView;
 class ReaderTab;
 class ReadingTimer;
 class ReadingWindow;
+class ShortcutsWindow;
 class SyncController;
 class SyncHistoryWindow;
 class StorageWindow;
@@ -112,6 +113,7 @@ private:
     StorageWindow* storage_ = nullptr;
     ReadingTimer* reading_ = nullptr;
     ReadingWindow* readingWindow_ = nullptr;
+    ShortcutsWindow* shortcuts_ = nullptr;
     ConnectorServer* connector_ = nullptr;
     UpdateCheck* updates_ = nullptr;
     void startConnector(bool on);

@@ -5,6 +5,7 @@
 #include <algorithm>
 #include <cctype>
 #include <chrono>
+#include <exception>
 #include <fstream>
 #include <functional>
 #include <map>
@@ -648,7 +649,7 @@ Json lookupArxiv(const std::string& rawId)
 // Open Library (ISBN) and PubMed
 // =================================================================================
 
-Json lookupIsbn(const std::string& isbn)
+Json openLibraryBook(const std::string& isbn)
 {
     auto key = "ISBN:" + isbn;
     auto json = fetchJson("https://openlibrary.org/api/books?bibkeys=" + urlEncode(key) + "&format=json&jscmd=data",
@@ -674,6 +675,56 @@ Json lookupIsbn(const std::string& isbn)
     setField(item, "url", jstr(b, "url"));
     setField(item, "libraryCatalog", "Open Library");
     return finishItem(item);
+}
+
+// `xml` without its <tag> elements
+std::string xmlWithout(std::string_view xml, const std::string& tag)
+{
+    std::string out;
+    const std::string open = "<" + tag, close = "</" + tag + ">";
+    size_t from = 0;
+    for (size_t pos = 0; (pos = xml.find(open, pos)) != std::string_view::npos;) {
+        auto after = pos + open.size();
+        if (after < xml.size() && xml[after] != '>' && !std::isspace((unsigned char)xml[after])) {
+            pos = after;
+            continue;
+        }
+        auto end = xml.find(close, after);
+        if (end == std::string_view::npos)
+            break;
+        out += xml.substr(from, pos - from);
+        pos = from = end + close.size();
+    }
+    out += xml.substr(from);
+    return out;
+}
+
+// What a catalogue ends its parts with: "Cambridge, UK :", "Bengio, Yoshua,"
+std::string unpunctuated(std::string s)
+{
+    while (!s.empty() && (std::isspace((unsigned char)s.back()) || std::string_view(",:;/").find(s.back()) != std::string_view::npos))
+        s.pop_back();
+    return s;
+}
+
+Json lookupIsbn(const std::string& isbn)
+{
+    std::exception_ptr first;
+    try {
+        return openLibraryBook(isbn);
+    } catch (const MetadataError&) {
+        first = std::current_exception();
+    }
+    // Not there, or it is down (it often is): the Library of Congress
+    try {
+        auto r = httpGet("http://lx2.loc.gov:210/lcdb?version=1.1&operation=searchRetrieve&query=bath.isbn%3D" + isbn +
+                             "&maximumRecords=1&recordSchema=mods",
+                         "application/xml");
+        if (r.status == 200)
+            return modsToItem(r.body, isbn);
+    } catch (const MetadataError&) {
+    }
+    std::rethrow_exception(first);
 }
 
 // "436-44" -> "436-444"
@@ -1069,6 +1120,80 @@ std::optional<Json> lookupByTitle(const std::string& title, const std::string& a
     if (!best || bestScore < 0.9)
         return std::nullopt;
     return crossrefToItem(*best);
+}
+
+Json modsToItem(const std::string& xml, const std::string& isbn)
+{
+    auto records = xmlElements(xml, "mods");
+    // (names and titles of its subjects and of its series are not the book's)
+    auto book = records.empty() ? std::string() : xmlWithout(xmlWithout(records[0].inner, "subject"), "relatedItem");
+    auto titles = xmlElements(book, "titleInfo");
+    auto title = titles.empty() ? std::string() : xmlChildText(titles[0].inner, "title");
+    if (title.empty())
+        throw notFound("ISBN " + isbn);
+    Json item = newItem("book");
+    if (auto article = xmlChildText(titles[0].inner, "nonSort"); !article.empty())
+        title = article + (endsWith(article, "'") ? "" : " ") + title;  // ("The", "L'")
+    auto subtitle = xmlChildText(titles[0].inner, "subTitle");
+    setField(item, "title", subtitle.empty() ? title : title + ": " + subtitle);
+    for (auto& n : xmlElements(xmlWithout(book, "originInfo"), "name")) {
+        std::string name;
+        for (auto& part : xmlElements(n.inner, "namePart"))
+            if (xmlAttr(part.attrs, "type").empty() && name.empty())
+                name = unpunctuated(xmlText(part.inner));
+        if (name.empty())
+            continue;
+        auto role = trim(toLower(xmlChildText(n.inner, "roleTerm")));  // ("joint author.", "ed.")
+        while (endsWith(role, ".") || endsWith(role, ","))
+            role.pop_back();
+        auto type = startsWith(role, "edit") || endsWith(role, " editor") || role == "ed" || role == "edt" ? "editor"
+                    : startsWith(role, "transl") || role == "tr" || role == "trl" ? "translator"
+                    : role.empty() || role == "aut" || role == "creator" || endsWith(role, "author") ? "author"
+                                                                                                    : "contributor";
+        auto comma = name.find(',');
+        if (xmlAttr(n.attrs, "type") != "personal" || comma == std::string::npos)
+            addCreator(item, type, literalName(name));
+        else
+            addCreator(item, type, personName(trim(name.substr(comma + 1)), trim(name.substr(0, comma))));
+    }
+    std::string publisher, place, date, edition;
+    for (auto& origin : xmlElements(book, "originInfo")) {
+        for (auto& p : xmlElements(origin.inner, "placeTerm"))
+            if (place.empty() && xmlAttr(p.attrs, "type") == "text")
+                place = unpunctuated(xmlText(p.inner));
+        for (auto& tag : {"publisher", "agent"})
+            for (auto& a : xmlElements(origin.inner, tag))
+                if (publisher.empty())
+                    publisher = unpunctuated(std::string(tag) == "agent" ? xmlChildText(a.inner, "namePart") : xmlText(a.inner));
+        for (auto& tag : {"dateIssued", "copyrightDate"})
+            for (auto& d : xmlElements(origin.inner, tag)) {
+                auto text = xmlText(d.inner);  // ("[2016]", "c2003")
+                auto digits = std::search_n(text.begin(), text.end(), 4, 0, [](char c, int) { return isDigit(c); });
+                if (date.empty() && digits != text.end())
+                    date = std::string(digits, digits + 4);
+            }
+        if (edition.empty())
+            edition = unpunctuated(xmlChildText(origin.inner, "edition"));
+    }
+    setField(item, "publisher", publisher);
+    setField(item, "place", place);
+    setField(item, "date", date);
+    setField(item, "edition", edition);
+    // "xxii, 775 pages : illustrations ; 24 cm"
+    auto extent = xmlChildText(book, "extent");
+    if (auto p = std::min(extent.find(" p."), extent.find(" page")); p != std::string::npos) {
+        auto from = p;
+        while (from > 0 && isDigit(extent[from - 1]))
+            --from;
+        setField(item, "numPages", extent.substr(from, p - from));
+    }
+    for (auto& r : xmlElements(records[0].inner, "relatedItem"))
+        if (xmlAttr(r.attrs, "type") == "series")
+            setField(item, "series", unpunctuated(xmlChildText(r.inner, "title")));
+    setField(item, "language", xmlChildText(book, "languageTerm"));
+    setField(item, "ISBN", isbn);
+    setField(item, "libraryCatalog", "Library of Congress");
+    return finishItem(item);
 }
 
 Json arxivAbsPageToItem(const std::string& html, const std::string& requestedId)

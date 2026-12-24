@@ -14,6 +14,7 @@ class PageItem : public QQuickItem {
     QML_ELEMENT
     Q_PROPERTY(on::mobile::Reader* reader READ reader WRITE setReader NOTIFY readerChanged)
     Q_PROPERTY(int page READ page WRITE setPage NOTIFY pageChanged)
+    Q_PROPERTY(bool small MEMBER small_ NOTIFY readerChanged)  // of an overview (see Reader::showSmall)
 public:
     explicit PageItem(QQuickItem* parent = nullptr);
     Reader* reader() const { return reader_; }
@@ -32,7 +33,7 @@ protected:
 private:
     QPointer<Reader> reader_;
     int page_ = -1;
-    bool changed_ = true;
+    bool changed_ = true, small_ = false;
 };
 
 // The line being drawn, over the pages; `zoom` in pixels per point, `origin` where the

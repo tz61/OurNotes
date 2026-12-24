@@ -150,6 +150,18 @@ public:
     private:
         Library& lib_;
     };
+    // What is read, changed and written back with nobody in between: a sync, or another
+    // program, waits for its end (or what it wrote meanwhile was written over unseen). Told
+    // of once it is stored.
+    class Edit {
+    public:
+        explicit Edit(Library& lib) : told_(lib), tx_(lib.db()) {}
+        void done() { tx_.commit(); }
+
+    private:
+        BatchGuard told_;
+        sql::Transaction tx_;
+    };
 
     // --- libraries -------------------------------------------------------------------
     std::vector<LibraryInfo> libraries();
@@ -177,6 +189,10 @@ public:
     // Save a locally edited item (sets dateModified, marks it for sync).
     void saveItem(int64_t lib, Json data);
     bool updateItem(int64_t lib, const std::string& key, const std::function<void(Json&)>& edit);
+    // What an editor has of a note. `shown`: the item as it was there last. When it was changed
+    // elsewhere since, by a sync not seen there yet, that is kept among the conflicts; when it
+    // was deleted, it is here again: nothing written is lost.
+    void saveNote(int64_t lib, const Json& shown, const std::string& html);
     // Notes and attachments become parentKey's (a regular item), or standalone when it
     // is empty (then in collectionKey, if given). Returns how many moved.
     int moveToParent(int64_t lib, const std::vector<std::string>& keys, const std::string& parentKey,
@@ -235,7 +251,13 @@ public:
     bool attachmentFileExists(int64_t lib, const Json& attachment);
     // Recompute md5/mtime of a stored attachment after the file changed on disk.
     bool refreshAttachmentFile(int64_t lib, const std::string& key);
-    std::string fileMd5(int64_t lib, const std::string& key, const fs::path& path);  // cached by size+mtime
+    // What the sync target says of the file, where the item says otherwise (the file came
+    // before its item, or an edit of an older one won): no change of the user's, and none to
+    // be sent, as every computer sees it by itself.
+    void setFileChecksum(int64_t lib, const std::string& key, const std::string& md5, int64_t mtime);
+    // Cached by size and time; changed: just written by us, so looked at again whatever these say
+    // (as big as the one before it and written within the clock's step).
+    std::string fileMd5(int64_t lib, const std::string& key, const fs::path& path, bool changed = false);
     // A stored attachment's file replaced by a copy of src, under src's name (and with
     // `title`, if given); its key and all that hangs on it stay. The file it had is kept, on
     // this computer, in storage/<KEY>/.previous/<number>-<time>/. Returns where (empty: src is the
@@ -304,7 +326,8 @@ public:
     void deleteRemoteObject(int64_t lib, const std::string& type, const std::string& key);
     // After a push: record the server version; the object is clean again unless it
     // was modified (rev changed) in the meantime.
-    void markPushed(int64_t lib, const std::string& type, const std::string& key, int64_t version, int64_t rev);
+    // False: it is no longer here.
+    bool markPushed(int64_t lib, const std::string& type, const std::string& key, int64_t version, int64_t rev);
     void setObjectVersion(int64_t lib, const std::string& type, const std::string& key, int64_t version);
     std::vector<DirtyObject> dirtyObjects(int64_t lib);
     // The programs that changed an object (or deleted it) since it was last synced, when
@@ -318,8 +341,27 @@ public:
     // for the app to tell their writes from those of its own threads, while they write.
     int64_t programWrites();
     std::vector<Tombstone> tombstones(int64_t lib);
+    // What the sync target has as it is here (type, key and version; no deletions, for all
+    // the name of what tells them).
+    std::vector<Tombstone> syncedObjects(int64_t lib);
     std::optional<Tombstone> tombstone(int64_t lib, const std::string& type, const std::string& key);
     void clearTombstone(int64_t lib, const std::string& type, const std::string& key);
+    void setTombstone(int64_t lib, const std::string& type, const std::string& key, int64_t version);
+    // What was handed to the target, until it answers (its hash): should the answer be lost,
+    // what comes back is told to be our own, not another device's.
+    void setSent(int64_t lib, const std::string& type, const std::string& key, const std::string& hash);
+    std::string sent(int64_t lib, const std::string& type, const std::string& key);
+    void clearSent(int64_t lib);  // (but "file"s: a file may be there though its answer was lost)
+    void clearSent(int64_t lib, const std::string& type, const std::string& key);
+    bool hasObject(int64_t lib, const std::string& type, const std::string& key);
+    // Whether something under an item (a note, a mark in its file) is still to be sent
+    // (an attachment whose file is not on this computer is not worth keeping its item for)
+    bool unsyncedBelow(int64_t lib, const std::string& key);
+    bool fileElsewhere(int64_t lib, const Json& data);  // an attachment kept in the library, its file not here
+    void markUnsynced(int64_t lib, const std::string& type, const std::string& key, int64_t version);
+    // A small value kept with the library on this device ("" takes it away)
+    std::string note(const std::string& name);
+    void setNote(const std::string& name, const std::string& value);
     void resetSyncState(int64_t lib, const std::string& target);  // everything dirty, version 0
     void recordConflict(int64_t lib, const std::string& type, const std::string& key, const Json& local,
                         const Json& remote, const std::string& kept);
@@ -339,6 +381,7 @@ private:
     void writeObject(int64_t lib, const std::string& type, const std::string& key, Json data, int64_t version,
                      bool synced, bool bumpRev);
     void removeObject(int64_t lib, const std::string& type, const std::string& key, bool tombstone);
+    int64_t versionToChange(int64_t lib, const std::string& type, const std::string& key);
     void noteChange(int64_t lib, const std::string& type, const std::string& key);  // before a local change
     void forgetChange(int64_t lib, const std::string& type, const std::string& key);
     void collectDescendants(int64_t lib, const std::string& key, std::vector<std::string>& out);

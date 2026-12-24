@@ -91,7 +91,7 @@ private:
     void createPicture(const Json& data, const PictureFile& picture);
     QImage pictureOf(const Json& annotation);  // asked of the sync target when it is not here
     std::set<std::string> picturesAsked_;
-    void saveAnnotation(const Json& data);
+    void saveAnnotation(const Json& data, const Json& from = {});
     void deleteAnnotation(const QString& key);
     void addToNote(const QString& html);
     void addNoteFromAnnotations();

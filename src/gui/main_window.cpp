@@ -60,8 +60,10 @@
 #include "gui/reading_window.h"
 #include "gui/theme.h"
 #include "gui/sync_controller.h"
+#include "gui/shortcuts_window.h"
 #include "gui/storage_window.h"
 #include "gui/sync_history.h"
+#include "gui/sync_texts.h"
 #include "gui/tab_widget.h"
 #include "gui/x11_size_hints.h"
 
@@ -260,6 +262,8 @@ MainWindow::MainWindow()
     auto state = QByteArray::fromBase64(QByteArray::fromStdString(cfg.get("/ui/libraryState", "").get<std::string>()));
     if (!state.isEmpty())
         library_->restoreState(state);
+    else
+        library_->firstLayout(width());
     indexer_->schedule(8000);
     // (a PDF replaced on another computer: its new text)
     connect(sync_, &SyncController::filesDownloaded, indexer_, [this] { indexer_->schedule(5000); });
@@ -337,7 +341,7 @@ void MainWindow::buildActions()
     syncButton_->setObjectName("syncButton");
     connect(syncButton_, &QToolButton::clicked, this, [this] {
         if (!sync_->hasTarget())
-            showPreferences(1);
+            showPreferences(PreferencesDialog::Sync);
         else
             sync_->syncNow();
     });
@@ -347,7 +351,7 @@ void MainWindow::buildActions()
         menu.addAction(tr("Sync History…"), this, &MainWindow::showSyncHistory);
         menu.addAction(tr("Storage and Sync Status…"), this, &MainWindow::showStorage);
         menu.addAction(tr("Sync Conflicts…"), this, &MainWindow::showConflicts);
-        menu.addAction(tr("Sync Settings…"), this, [this] { showPreferences(1); });
+        menu.addAction(tr("Sync Settings…"), this, [this] { showPreferences(PreferencesDialog::Sync); });
         menu.exec(syncButton_->mapToGlobal(pos));
     });
     static_cast<TabWidget*>(tabs_)->addStripCornerWidget(syncButton_);
@@ -406,7 +410,7 @@ void MainWindow::buildActions()
             library_->focusSearch();
     });
     edit->addSeparator();
-    auto* prefs = edit->addAction(tr("Preferences…"), QKeySequence::Preferences, this, [this] { showPreferences(0); });
+    auto* prefs = edit->addAction(tr("Preferences…"), QKeySequence::Preferences, this, [this] { showPreferences(PreferencesDialog::General); });
     prefs->setMenuRole(QAction::PreferencesRole);
 
     auto* view = menuBar()->addMenu(tr("&View"));
@@ -471,12 +475,12 @@ void MainWindow::buildActions()
     auto* tools = menuBar()->addMenu(tr("&Tools"));
     tools->addAction(icon("sync"), tr("Sync Now"), QKeySequence("Ctrl+Shift+S"), this, [this] {
         if (!sync_->hasTarget())
-            showPreferences(1);
+            showPreferences(PreferencesDialog::Sync);
         else
             sync_->syncNow();
     });
     tools->addAction(tr("Sync History…"), this, &MainWindow::showSyncHistory);
-    tools->addAction(tr("Sync Settings…"), this, [this] { showPreferences(1); });
+    tools->addAction(tr("Sync Settings…"), this, [this] { showPreferences(PreferencesDialog::Sync); });
     tools->addAction(tr("Sync Conflicts…"), this, &MainWindow::showConflicts);
     tools->addAction(tr("Storage and Sync Status…"), this, &MainWindow::showStorage);
     tools->addSeparator();
@@ -490,6 +494,14 @@ void MainWindow::buildActions()
     });
 
     auto* help = menuBar()->addMenu(tr("&Help"));
+    help->addAction(tr("Keyboard Shortcuts"), QKeySequence::HelpContents, this, [this] {
+        if (!shortcuts_)
+            shortcuts_ = new ShortcutsWindow(this);
+        shortcuts_->show();
+        shortcuts_->raise();
+        shortcuts_->activateWindow();
+    });
+    help->addSeparator();
     help->addAction(tr("Check for Updates…"), updates_, &UpdateCheck::asked);
     auto* about = help->addAction(tr("About OurNotes"), this, &MainWindow::showAbout);
     about->setMenuRole(QAction::AboutRole);
@@ -910,7 +922,7 @@ void MainWindow::showStorage()
 {
     if (!storage_) {
         storage_ = new StorageWindow(this);
-        connect(storage_, &StorageWindow::syncSettingsRequested, this, [this] { showPreferences(1); });
+        connect(storage_, &StorageWindow::syncSettingsRequested, this, [this] { showPreferences(PreferencesDialog::Sync); });
     }
     storage_->refresh();
     storage_->show();
@@ -941,7 +953,7 @@ void MainWindow::showSyncHistory()
                 [this] { syncHistory_->reload(sync_->history()); });
         connect(syncHistory_, &SyncHistoryWindow::syncRequested, this, [this] {
             if (!sync_->hasTarget())
-                showPreferences(1);
+                showPreferences(PreferencesDialog::Sync);
             else
                 sync_->syncNow();
         });
@@ -970,24 +982,12 @@ void MainWindow::showConflicts()
     if (conflicts.empty())
         html = "<p>" + tr("No conflicts were recorded.") + "</p>";
     for (auto& c : conflicts) {
-        auto describe = [](const Json& d) {
-            if (d.is_null())
-                return QObject::tr("(deleted)");
-            auto t = jqs(d, "title");
-            if (t.isEmpty())
-                t = qs(noteTitle(jstr(d, "note")));
-            if (t.isEmpty())
-                t = jqs(d, "name");
-            if (t.isEmpty())
-                t = jqs(d, "annotationText");
-            return t.isEmpty() ? qs(d.dump()).left(200) : t;
-        };
         html += QString("<p><b>%1 %2</b> — %3<br>%4: %5<br>%6: %7</p>")
                     .arg(qs(c.type), qs(c.key), qs(isoToLocalDisplay(c.created)),
                          c.kept == "local" ? tr("Kept (this computer)") : tr("Replaced (this computer)"),
-                         describe(c.local).toHtmlEscaped(),
+                         conflictTitle(c.local).toHtmlEscaped(),
                          c.kept == "remote" ? tr("Kept (other device)") : tr("Replaced (other device)"),
-                         describe(c.remote).toHtmlEscaped());
+                         conflictTitle(c.remote).toHtmlEscaped());
     }
     browser->setHtml(html);
     v->addWidget(browser);

@@ -158,8 +158,8 @@ const std::vector<Preference>& preferences()
 {
     static const std::vector<Preference> list = {
         {"data-dir", "/dataDir", "folder", "", {}, 0, 0, "where the library is: used from the next start, and the data is not moved"},
-        {"scale", "/ui/scale", "int", 150, {}, 50, 300, "the interface scale in percent, from the next start"},
-        {"appearance", "/ui/appearance", "choice", "system", {"system", "light", "dark"}, 0, 0, "light or dark, or as the system is"},
+        {"scale", "/ui/scale", "int", kDefaultInterfaceScale, {}, 50, 300, "the interface scale in percent, from the next start"},
+        {"appearance", "/ui/appearance", "choice", "system", {"system", "light", "dark", "hud"}, 0, 0, "light, dark or hud (near black, with mint), or as the system is"},
         {"dark-pages", "/reader/darkPages", "bool", true, {}, 0, 0, "PDF pages in dark colours in dark mode"},
         {"dark-pages-in-light-mode", "/reader/darkPagesInLightMode", "bool", false, {}, 0, 0, "PDF pages in dark colours in light mode"},
         {"page-tone-light", "/reader/pageTone/light", "int", 0, {}, 0, 100, "light pages tinted: 0 white .. 100 gray"},
@@ -392,7 +392,7 @@ void registerExtraCommands(CommandMap& commands, Config& config)
         bool verify = !args.flag("--insecure");
         auto token = sync::HttpTransport::login(url, user, pw, "ournotes-cli", verify);
         SyncTarget t;
-        t.id = randomToken(4);
+        t.id = config.accountId(url, user);
         t.kind = "remote";
         t.name = args.option("--name");
         if (t.name.empty()) {  // the server's host name, as the app names it

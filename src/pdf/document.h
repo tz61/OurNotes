@@ -1,5 +1,6 @@
 #pragma once
 
+#include <atomic>
 #include <cstdint>
 #include <map>
 #include <memory>
@@ -122,7 +123,7 @@ public:
 
     const PageText& text(int page);
     std::string pageText(int page);
-    std::string fullText(int maxPages = 0);  // for indexing
+    std::string fullText(int maxPages = 0, const std::atomic<bool>* stop = nullptr);  // for indexing
     // One entry per hit; a hit spanning several lines has several rects.
     // caseSensitive: as written (otherwise in any case, as MuPDF searches)
     std::vector<std::vector<Rect>> search(int page, const std::string& needle, int maxHits = 512,

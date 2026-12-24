@@ -1,185 +1,338 @@
 import QtQuick
-import QtQuick.Controls.Material
-import QtQuick.Layouts
+import QtQuick.Templates as T
 import OurNotesMobile
 
-Page {
+AppPage {
     id: page
     objectName: "settingsPage"
-    header: ToolBar {
-        topPadding: window.safeTop
-        leftPadding: window.safeLeft + 4
-        rightPadding: window.safeRight + 4
-        RowLayout {
-            anchors.fill: parent
-            IconButton { name: "prev"; label: qsTr("Back"); onClicked: page.StackView.view.pop() }
-            Label { Layout.fillWidth: true; text: qsTr("Settings"); font.pixelSize: 17 }
-        }
-    }
 
+    property bool adding: false  // another server, beside those there are
+    function used() { return App.accounts.find(a => a.active) ?? ({ id: "", server: "", username: "" }) }
+    // What was in the form goes with it: a password above all
+    function done() {
+        adding = false
+        for (const field of [server, user, password])
+            field.clear()
+        verify.checked = true
+    }
+    function goBack() {  // (of the page: out of the form first)
+        if (!adding)
+            return false
+        done()
+        return true
+    }
     Connections {
         target: App
-        function onAccountChanged() { if (App.signedIn) password.clear() }
+        function onSignedInTo(server) { page.done() }
     }
 
     Flickable {
+        id: flick
         maximumFlickVelocity: 8000  // (iOS: 2500 without it)
         anchors.fill: parent
-        contentHeight: column.height + 32 + window.safeBottom
-        ColumnLayout {
+        topMargin: bar.height
+        property real above: topMargin  // (it changes as the device is turned: the top stays in sight)
+        onTopMarginChanged: { if (contentY <= 2 - above) contentY = -topMargin; above = topMargin }
+        contentHeight: column.height + 40 + window.safeBottom
+        readonly property real gone: contentY + topMargin
+        // The field being written in stays over the keyboard
+        function follow() {
+            const field = window.activeFocusItem
+            if (!page.visible || !(field instanceof TextInput) || window.keyboard <= 0 || (window.popup && window.popup.visible))
+                return
+            const y = field.mapToItem(contentItem, 0, 0).y, end = height - window.safeBottom - 16
+            if (y >= 0 && y <= column.height && y + field.height > contentY + end)
+                contentY = y + field.height - end
+        }
+        Connections {
+            target: window
+            function onKeyboardChanged() { flick.follow() }
+            function onActiveFocusItemChanged() { flick.follow() }
+        }
+        Column {
             id: column
-            x: Math.max(16 + window.safeLeft, (page.width - width) / 2)
-            y: 16
-            width: Math.min(page.width - 32 - window.safeLeft - window.safeRight, 560)
-            spacing: 10
+            x: Math.max(Theme.pad + window.safeLeft, (page.width - width) / 2)
+            y: 2
+            width: Math.min(page.width - 2 * Theme.pad - window.safeLeft - window.safeRight, 560)
+            spacing: 26
 
-            Label { text: qsTr("Sync"); font.pixelSize: 18; font.bold: true }
-            ColumnLayout {
-                visible: !App.signedIn
-                Layout.fillWidth: true
+            Text {
+                text: qsTr("Settings")
+                color: Theme.ink
+                font.pixelSize: Theme.large
+                font.weight: Font.Bold
+            }
+
+            // --- not signed in, or to another server ---
+            Column {
+                objectName: "signInForm"
+                visible: !App.signedIn || page.adding
+                width: parent.width
                 spacing: 12
-                Label {
-                    Layout.fillWidth: true
-                    wrapMode: Text.Wrap
-                    opacity: 0.75
-                    text: qsTr("Your ournotesd server, the one your computers sync with. Only a sign-in token is kept on this device, not the password.")
+                Card {
+                    title: page.adding ? qsTr("Add a server") : qsTr("Sync")
+                    remark: verify.checked ? qsTr("The ournotesd server that your computers sync with. This device keeps a sign-in token, not your password.")
+                        : qsTr("The certificate is not checked, for a server with one of its own making: someone on the way to it could pose as the server.")
+                    Field {
+                        id: server
+                        objectName: "server"
+                        icon_: "server"
+                        inCard: true
+                        placeholderText: qsTr("Server, such as example.org:8642")
+                        inputMethodHints: Qt.ImhUrlCharactersOnly | Qt.ImhNoAutoUppercase | Qt.ImhNoPredictiveText
+                        EnterKey.type: Qt.EnterKeyNext
+                        onAccepted: user.forceActiveFocus()
+                    }
+                    Field {
+                        id: user
+                        objectName: "user"
+                        icon_: "user"
+                        inCard: true
+                        line: true
+                        placeholderText: qsTr("Username")
+                        inputMethodHints: Qt.ImhNoAutoUppercase | Qt.ImhNoPredictiveText
+                        EnterKey.type: Qt.EnterKeyNext
+                        onAccepted: password.forceActiveFocus()
+                    }
+                    Field {
+                        id: password
+                        objectName: "password"
+                        icon_: "lock"
+                        inCard: true
+                        line: true
+                        secret: true
+                        placeholderText: qsTr("Password")
+                        EnterKey.type: Qt.EnterKeyGo
+                        inputMethodHints: Qt.ImhSensitiveData | Qt.ImhNoAutoUppercase | Qt.ImhNoPredictiveText
+                        onAccepted: signIn.clicked()
+                    }
+                    CardRow {
+                        icon_: "shield"
+                        line: true
+                        text: qsTr("Verify the certificate")
+                        onClicked: verify.toggle()
+                        Toggle { id: verify; objectName: "verify"; checked: true; Accessible.name: qsTr("Verify the certificate") }
+                    }
                 }
-                TextField {
-                    id: server
-                    objectName: "server"
-                    Layout.fillWidth: true
-                    placeholderText: qsTr("Server, such as https://example.org:8642")
-                    inputMethodHints: Qt.ImhUrlCharactersOnly | Qt.ImhNoAutoUppercase | Qt.ImhNoPredictiveText
-                }
-                TextField {
-                    id: user
-                    objectName: "user"
-                    Layout.fillWidth: true
-                    placeholderText: qsTr("Username")
-                    inputMethodHints: Qt.ImhNoAutoUppercase | Qt.ImhNoPredictiveText
-                }
-                TextField {
-                    id: password
-                    objectName: "password"
-                    Layout.fillWidth: true
-                    placeholderText: qsTr("Password")
-                    echoMode: TextInput.Password
-                    EnterKey.type: Qt.EnterKeyGo
-                    inputMethodHints: Qt.ImhSensitiveData | Qt.ImhNoAutoUppercase | Qt.ImhNoPredictiveText
-                    onAccepted: signIn.clicked()
-                }
-                CheckBox {
-                    id: verify
-                    objectName: "verify"
-                    Layout.fillWidth: true
-                    checked: true
-                    text: qsTr("Verify the server's certificate")
-                }
-                Label {
-                    Layout.fillWidth: true
-                    visible: !verify.checked
-                    wrapMode: Text.Wrap
-                    opacity: 0.75
-                    text: qsTr("Off, for a server with a certificate of its own making: someone on the way to it could pose as the server.")
-                }
-                Button {
+                PillButton {
                     id: signIn
                     objectName: "signIn"
-                    highlighted: true
+                    width: parent.width
                     enabled: server.text.trim() !== "" && user.text.trim() !== "" && password.text !== "" && !App.signingIn
+                    waits: App.signingIn
                     text: App.signingIn ? qsTr("Signing In…") : qsTr("Sign In")
                     onClicked: {
                         if (!enabled)
                             return
+                        Qt.inputMethod.hide()
                         App.signIn(server.text, user.text, password.text, verify.checked)
                     }
                 }
-            }
-            ColumnLayout {
-                visible: App.signedIn
-                Layout.fillWidth: true
-                spacing: 10
-                Label {
-                    Layout.fillWidth: true
-                    wrapMode: Text.WrapAnywhere
-                    textFormat: Text.PlainText
-                    text: qsTr("%1 at %2").arg(App.username).arg(App.server)
-                }
-                Label {
-                    objectName: "syncStatus"
-                    Layout.fillWidth: true
-                    visible: text !== ""
-                    wrapMode: Text.Wrap
-                    textFormat: Text.PlainText
-                    opacity: 0.75
-                    color: App.syncFailed ? Material.color(Material.Red) : Material.foreground
-                    text: App.syncStatus
-                }
-                RowLayout {
-                    Button { text: qsTr("Sync Now"); enabled: !App.syncing; onClicked: App.sync() }
-                    Button { text: qsTr("Sign Out…"); flat: true; onClicked: leave.open() }
-                }
-                SwitchDelegate {
-                    Layout.fillWidth: true
-                    leftPadding: 0
-                    rightPadding: 0
-                    text: qsTr("Download all files")
-                    checked: App.downloadAll
-                    onToggled: App.downloadAll = checked
-                }
-                Label {
-                    Layout.fillWidth: true
-                    Layout.topMargin: -8
-                    wrapMode: Text.Wrap
-                    opacity: 0.65
-                    font.pixelSize: 13
-                    text: qsTr("Off, a PDF is downloaded when it is first opened, and stays here.")
+                PillButton {
+                    objectName: "cancelAdding"
+                    visible: page.adding
+                    width: parent.width
+                    kind: "quiet"
+                    text: qsTr("Cancel")
+                    onClicked: page.done()
                 }
             }
 
-            Label { text: qsTr("Reading"); font.pixelSize: 18; font.bold: true; Layout.topMargin: 14 }
-            SwitchDelegate {
-                Layout.fillWidth: true
-                leftPadding: 0
-                rightPadding: 0
-                text: qsTr("Draw with a pen only")
-                checked: App.penOnly
-                onToggled: App.penOnly = checked
+            // --- signed in ---
+            Card {
+                id: servers
+                visible: App.signedIn && !page.adding
+                readonly property bool several: App.accounts.length > 1
+                title: several ? qsTr("Servers") : qsTr("Server")
+                remark: App.goingOver !== "" ? qsTr("Going to %1 once the sync has ended…").arg(App.goingOver)
+                    : several ? qsTr("Each has a library of its own on this device. Touch one to see that one's; nothing goes from one server to another.")
+                    : ""
+                Repeater {
+                    model: App.accounts
+                    CardRow {
+                        id: account
+                        required property var modelData
+                        required property int index
+                        objectName: "account"
+                        line: index > 0
+                        icon_: "server"
+                        iconColor: modelData.active ? Theme.accent : Theme.faint
+                        text: modelData.server
+                        subtitle: modelData.username
+                        Accessible.role: servers.several ? Accessible.RadioButton : Accessible.Button
+                        Accessible.checked: modelData.active
+                        onClicked: if (!modelData.active) App.useAccount(modelData.id)
+                        Loader {
+                            sourceComponent: account.modelData.active ? used : other
+                            Component {
+                                id: used
+                                Item { implicitWidth: Theme.touch; implicitHeight: 32; Icon { anchors.centerIn: parent; name: "check"; size: 22; color: Theme.accent } }
+                            }
+                            Component {
+                                id: other
+                                IconButton {
+                                    objectName: "leaveOther"
+                                    name: "leave"
+                                    label: qsTr("Sign out of %1").arg(account.modelData.server)
+                                    iconSize: 20
+                                    color: Theme.faint
+                                    onClicked: leave.ask(account.modelData)
+                                }
+                            }
+                        }
+                    }
+                }
+                CardRow {
+                    objectName: "addServer"
+                    line: true
+                    icon_: "plus"
+                    text: qsTr("Add Server…")
+                    onClicked: {
+                        page.done()  // (what one signed in with before)
+                        page.adding = true
+                        flick.contentY = -flick.topMargin
+                    }
+                }
             }
-            Label {
-                Layout.fillWidth: true
-                Layout.topMargin: -8
-                wrapMode: Text.Wrap
-                opacity: 0.65
-                font.pixelSize: 13
-                text: qsTr("A finger scrolls with any tool, and a palm on the screen draws nothing.")
+            Card {
+                visible: App.signedIn && !page.adding
+                title: qsTr("Sync")
+                remark: App.downloadAll ? qsTr("Every PDF of the library is kept on this device.")
+                    : qsTr("A PDF comes when it is first opened, and stays on this device.")
+                CardRow {
+                    objectName: "syncNow"
+                    icon_: App.syncFailed ? "cloud-alert" : "sync"
+                    iconColor: App.syncFailed ? Theme.danger : Theme.accent
+                    text: App.syncing ? qsTr("Syncing…") : App.syncFailed ? qsTr("Try Again") : qsTr("Sync Now")
+                    subtitle: App.syncFailed ? App.syncStatus : window.synced
+                    enabled: !App.syncing
+                    onClicked: App.sync()
+                }
+                CardRow {
+                    line: true
+                    icon_: "download"
+                    text: qsTr("Download all files")
+                    onClicked: App.downloadAll = !App.downloadAll
+                    Toggle { Accessible.name: qsTr("Download all files"); checked: App.downloadAll; onToggled: App.downloadAll = checked }
+                }
+                CardRow {
+                    line: true
+                    icon_: "leave"
+                    iconColor: Theme.danger
+                    ink: Theme.danger
+                    objectName: "signOut"
+                    text: qsTr("Sign Out…")
+                    onClicked: leave.ask(page.used())
+                }
             }
-            Label {
-                Layout.topMargin: 20
-                opacity: 0.6
-                objectName: "about"
-                text: "OurNotes " + App.version + (App.built === "" ? "" : "\n" + qsTr("Built %1").arg(App.built)) + "\n" + qsTr("Free software, under the GNU Affero General Public License v3.")
-                Layout.fillWidth: true
-                wrapMode: Text.Wrap
+            Column {
+                width: parent.width
+                spacing: 8
+                Text {
+                    text: qsTr("Appearance")
+                    color: Theme.soft
+                    font.pixelSize: 13
+                    font.weight: Font.DemiBold
+                }
+                Segments {
+                    objectName: "appearance"
+                    width: parent.width
+                    implicitHeight: 42
+                    model: [qsTr("Automatic"), qsTr("Light"), qsTr("Dark"), qsTr("HUD")]
+                    current: App.appearance
+                    onChosen: index => App.appearance = index
+                }
+            }
+
+            Card {
+                title: qsTr("Brightness of PDFs")
+                remark: qsTr("Of the paper, for every PDF; also in a PDF's menu.")
+                component Pages: Item {
+                    id: pages
+                    property string text
+                    property bool dark: false
+                    property bool line: false
+                    width: parent.width
+                    height: 54
+                    Rectangle { visible: pages.line; x: 16; width: parent.width - x; height: 1; color: Theme.line }
+                    Text {
+                        x: 16
+                        anchors.verticalCenter: parent.verticalCenter
+                        text: pages.text
+                        color: Theme.ink
+                        font.pixelSize: Theme.body
+                    }
+                    Brightness {
+                        objectName: pages.dark ? "darkBrightness" : "lightBrightness"
+                        anchors.right: parent.right
+                        anchors.verticalCenter: parent.verticalCenter
+                        width: parent.width * 0.66
+                        dark: pages.dark
+                    }
+                }
+                Pages { text: qsTr("Light pages") }
+                Pages { text: qsTr("Dark pages"); dark: true; line: true }
+            }
+            Card {
+                title: qsTr("Reading")
+                remark: qsTr("With a pen only: a finger scrolls with any tool, and a palm on the screen draws nothing. The time you read is kept in your own library, with your computers'.")
+                CardRow {
+                    icon_: "pen"
+                    text: qsTr("Draw with a pen only")
+                    onClicked: App.penOnly = !App.penOnly
+                    Toggle { Accessible.name: qsTr("Draw with a pen only"); checked: App.penOnly; onToggled: App.penOnly = checked }
+                }
+                CardRow {
+                    objectName: "countReading"
+                    line: true
+                    icon_: "clock"
+                    text: qsTr("Count the time I read")
+                    onClicked: App.countsReading = !App.countsReading
+                    Toggle { Accessible.name: qsTr("Count the time I read"); checked: App.countsReading; onToggled: App.countsReading = checked }
+                }
+            }
+
+            Card {
+                title: qsTr("About")
+                CardRow {
+                    icon_: "info"
+                    text: "OurNotes " + App.version
+                    subtitle: App.built === "" ? "" : qsTr("Built %1").arg(App.built)
+                    objectName: "about"
+                }
+                CardRow {
+                    line: true
+                    icon_: "code"
+                    text: qsTr("Source and Releases")
+                    subtitle: qsTr("Free software, under the GNU AGPL v3")
+                    leads: true
+                    onClicked: Qt.openUrlExternally("https://github.com/tz61/OurNotes")
+                }
             }
         }
-        ScrollBar.vertical: ScrollBar {}
+        T.ScrollIndicator.vertical: Slim {}
     }
 
-    Dialog {
+    TopBar {
+        id: bar
+        title: qsTr("Settings")
+        titleShown: Math.max(0, Math.min(1, (flick.gone - 22) / 20))
+        raised: flick.gone > 4
+        onBack: window.leave()
+    }
+
+    AskDialog {
         id: leave
-        parent: Overlay.overlay
-        anchors.centerIn: parent
-        width: Math.min(parent.width - 32, 420)
-        modal: true
-        focus: true
-        onAboutToShow: window.popup = leave
-        title: qsTr("Sign Out?")
-        standardButtons: Dialog.Ok | Dialog.Cancel
-        onAccepted: App.signOut()
-        contentItem: Label {
-            wrapMode: Text.Wrap
-            text: qsTr("The library stays on this device, and is no longer synced.")
-        }
+        objectName: "askLeave"
+        property var account: ({ id: "", server: "", active: true })
+        readonly property var next: App.accounts.find(a => a.id !== account.id)  // (used in its place)
+        function ask(which) { account = which; open() }
+        title: App.accounts.length > 1 ? qsTr("Sign Out of %1?").arg(account.server) : qsTr("Sign Out?")
+        words: !account.active ? qsTr("Its library stays on this device, and is there again when you sign in to it.")
+            : next ? qsTr("Its library stays on this device, and is there again when you sign in to it. You see the one of %1 then.").arg(next.server)
+            : qsTr("The library stays on this device, and is no longer synced.")
+        yes: qsTr("Sign Out")
+        danger: true
+        onAccepted: App.signOut(account.id)
     }
 }

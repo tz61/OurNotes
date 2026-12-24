@@ -39,13 +39,48 @@
 
 namespace on::gui {
 
+namespace {
+// The name of a part of a page, over its rows
+void addHeading(QFormLayout* form, const QString& text)
+{
+    auto* heading = new QLabel(text, form->parentWidget());
+    QFont f = heading->font();
+    f.setBold(true);
+    heading->setFont(f);
+    heading->setContentsMargins(0, form->rowCount() > 0 ? 12 : 0, 0, 2);
+    form->addRow(heading);
+}
+// A row with a control as wide as what is in it needs, at the left, not over the whole window
+void addControl(QFormLayout* form, const QString& label, QWidget* control)
+{
+    auto* row = new QHBoxLayout;
+    row->addWidget(control);
+    row->addStretch();
+    form->addRow(label, row);
+    if (auto* named = qobject_cast<QLabel*>(form->labelForField(row)))
+        named->setBuddy(control);
+}
+// A label that explains, smaller and softer than what it explains
+QLabel* explanation(const QString& text, QWidget* parent)
+{
+    auto* label = new QLabel(text, parent);
+    label->setWordWrap(true);
+    label->setForegroundRole(QPalette::PlaceholderText);
+    QFont f = label->font();
+    f.setPointSizeF(f.pointSizeF() * 0.9);
+    label->setFont(f);
+    return label;
+}
+} // namespace
+
 PreferencesDialog::PreferencesDialog(SyncController* sync, QWidget* parent) : QDialog(parent), sync_(sync)
 {
     setWindowTitle(tr("OurNotes Preferences"));
     resize(620, 520);
     auto* v = new QVBoxLayout(this);
     tabs_ = new QTabWidget(this);
-    tabs_->addTab(generalPage(), tr("General"));
+    tabs_->addTab(generalPage(), tr("General"));  // (in the order of Page)
+    tabs_->addTab(readingPage(), tr("Reading and Notes"));
     tabs_->addTab(syncPage(), tr("Sync"));
     tabs_->addTab(advancedPage(), tr("Advanced"));
     v->addWidget(tabs_);
@@ -55,13 +90,14 @@ PreferencesDialog::PreferencesDialog(SyncController* sync, QWidget* parent) : QD
     connect(this, &QDialog::finished, this, &PreferencesDialog::save);
 }
 
-void PreferencesDialog::showPage(int index) { tabs_->setCurrentIndex(index); }
+void PreferencesDialog::showPage(int page) { tabs_->setCurrentIndex(page); }
 
 QWidget* PreferencesDialog::generalPage()
 {
     auto& cfg = AppContext::get().config();
     auto* page = new QWidget;
     auto* form = new QFormLayout(page);
+    addHeading(form, tr("Library"));
     auto* dataDir = new QLabel(qpath(AppContext::get().library().dataDir()), page);
     dataDir->setTextInteractionFlags(Qt::TextSelectableByMouse);
     auto* dirRow = new QHBoxLayout;
@@ -85,10 +121,37 @@ QWidget* PreferencesDialog::generalPage()
                                  tr("OurNotes will use the new data directory after a restart. Existing data is not "
                                     "moved; copy the folder yourself if you want to keep it."));
     });
+    subcollections_ = new QCheckBox(tr("Show items from subcollections"), page);
+    subcollections_->setChecked(cfg.get("/ui/showSubcollectionItems", false).get<bool>());
+    form->addRow(QString(), subcollections_);
+    fulltext_ = new QCheckBox(tr("Index the text of PDFs for full-text search"), page);
+    fulltext_->setChecked(cfg.get("/fulltext/enabled", true).get<bool>());
+    form->addRow(QString(), fulltext_);
+
+    addHeading(form, tr("Appearance"));
+    // light/dark theme, applied immediately
+    appearance_ = new QComboBox(page);
+    appearance_->setObjectName("appearance");
+    appearance_->addItem(tr("Follow system"), appearanceKey(Appearance::System));
+    appearance_->addItem(tr("Light"), appearanceKey(Appearance::Light));
+    appearance_->addItem(tr("Dark"), appearanceKey(Appearance::Dark));
+    appearance_->addItem(tr("HUD"), appearanceKey(Appearance::Hud));
+    appearance_->setCurrentIndex(appearance_->findData(appearanceKey(appearanceFromConfig(cfg))));
+    addControl(form, tr("Colours:"), appearance_);
+    connect(appearance_, &QComboBox::currentIndexChanged, this, [this] {
+        auto& config = AppContext::get().config();
+        config.set("/ui/appearance", ss(appearance_->currentData().toString()));
+        config.save();
+        applyAppearance(appearanceFromConfig(config));
+        emit AppContext::get().appearanceChanged();
+    });
     // interface scale (applied at startup, so changes need a restart)
     scale_ = new QComboBox(page);
     scale_->setObjectName("interfaceScale");
     int current = interfaceScale(cfg);
+    if (interfaceScaleFromEnvironment())
+        if (double factor = qEnvironmentVariable("QT_SCALE_FACTOR").toDouble(); factor > 0)
+            current = qRound(factor * 100);
     for (int percent : {100, 110, 125, 150, 175, 200, 250, 300})
         scale_->addItem(QString("%1%").arg(percent), percent);
     if (scale_->findData(current) < 0)
@@ -117,22 +180,41 @@ QWidget* PreferencesDialog::generalPage()
         restart_ = true;
         accept();
     });
-
-    // light/dark theme, applied immediately
-    appearance_ = new QComboBox(page);
-    appearance_->setObjectName("appearance");
-    appearance_->addItem(tr("Follow system"), appearanceKey(Appearance::System));
-    appearance_->addItem(tr("Light"), appearanceKey(Appearance::Light));
-    appearance_->addItem(tr("Dark"), appearanceKey(Appearance::Dark));
-    appearance_->setCurrentIndex(appearance_->findData(appearanceKey(appearanceFromConfig(cfg))));
-    form->addRow(tr("Appearance:"), appearance_);
-    connect(appearance_, &QComboBox::currentIndexChanged, this, [this] {
-        auto& config = AppContext::get().config();
-        config.set("/ui/appearance", ss(appearance_->currentData().toString()));
-        config.save();
-        applyAppearance(appearanceFromConfig(config));
-        emit AppContext::get().appearanceChanged();
+    auto* bands = new QCheckBox(tr("Show a background picture behind the item list, a different one every two hours"),
+                                page);
+    bands->setObjectName("bandBackground");
+    bands->setToolTip(tr("Pictures of your own in the data directory under backgrounds/bands are shown instead."));
+    bands->setChecked(cfg.get("/ui/bandBackground", true).get<bool>());
+    form->addRow(QString(), bands);
+    connect(bands, &QCheckBox::toggled, this, [](bool on) {
+        auto& ctx = AppContext::get();
+        ctx.config().set("/ui/bandBackground", on);
+        ctx.config().save();
+        emit ctx.appearanceChanged();
     });
+
+    addHeading(form, tr("Updates"));
+    auto* updates = new QCheckBox(tr("Say when a new version of OurNotes is out, at each start"), page);
+    updates->setObjectName("remindUpdates");
+    updates->setChecked(UpdateCheck::reminds());
+    updates->setToolTip(tr("Asks GitHub for the latest release. Nothing is downloaded or installed."));
+    form->addRow(QString(), updates);
+    connect(updates, &QCheckBox::toggled, this, [](bool on) { UpdateCheck::setReminds(on); });
+    return page;
+}
+
+// PDFs, what is done with them, and notes
+QWidget* PreferencesDialog::readingPage()
+{
+    auto& cfg = AppContext::get().config();
+    auto* page = new QWidget;
+    auto* form = new QFormLayout(page);
+    addHeading(form, tr("PDFs"));
+    openPdf_ = new QComboBox(page);
+    openPdf_->addItem(tr("in OurNotes"), "tab");
+    openPdf_->addItem(tr("with the system PDF viewer"), "external");
+    openPdf_->setCurrentIndex(openPdf_->findData(qs(cfg.get("/ui/openPdfIn", "tab").get<std::string>())));
+    addControl(form, tr("Open PDFs:"), openPdf_);
     auto* darkPages = new QCheckBox(tr("Show PDF pages in dark colours in dark mode"), page);
     darkPages->setObjectName("darkPages");
     darkPages->setChecked(cfg.get("/reader/darkPages", true).get<bool>());
@@ -149,19 +231,8 @@ QWidget* PreferencesDialog::generalPage()
     links->setChecked(highlightPdfLinks());
     form->addRow(QString(), links);
     connect(links, &QCheckBox::toggled, this, [](bool on) { setHighlightPdfLinks(on); });
-    auto* bands = new QCheckBox(tr("Show a background picture behind the item list, a different one every two hours"),
-                                page);
-    bands->setObjectName("bandBackground");
-    bands->setToolTip(tr("Pictures of your own in the data directory under backgrounds/bands are shown instead."));
-    bands->setChecked(cfg.get("/ui/bandBackground", true).get<bool>());
-    form->addRow(QString(), bands);
-    connect(bands, &QCheckBox::toggled, this, [](bool on) {
-        auto& ctx = AppContext::get();
-        ctx.config().set("/ui/bandBackground", on);
-        ctx.config().save();
-        emit ctx.appearanceChanged();
-    });
-    form->addRow(tr("Formula colour:"), formulaColorRow(page));
+
+    addHeading(form, tr("Notes"));
     // the size notes start at; each note view also has its own −/+ (Ctrl+wheel)
     auto* noteZoom = new QComboBox(page);
     noteZoom->setObjectName("noteZoomDefault");
@@ -173,26 +244,16 @@ QWidget* PreferencesDialog::generalPage()
     noteZoom->setCurrentIndex(noteZoom->findData(zoom));
     noteZoom->setToolTip(tr("The text size of notes; each note view can be made larger or smaller with its "
                             "\u2212 and + buttons or Ctrl+wheel."));
-    form->addRow(tr("Note text size:"), noteZoom);
+    addControl(form, tr("Text size:"), noteZoom);
     connect(noteZoom, &QComboBox::currentIndexChanged, this, [noteZoom] {
         auto& ctx = AppContext::get();
         ctx.config().set("/notes/zoom", noteZoom->currentData().toInt());
         ctx.config().save();
         emit ctx.appearanceChanged();
     });
+    form->addRow(tr("Formula colour:"), formulaColorRow(page));
 
-    openPdf_ = new QComboBox(page);
-    openPdf_->addItem(tr("in OurNotes"), "tab");
-    openPdf_->addItem(tr("with the system PDF viewer"), "external");
-    openPdf_->setCurrentIndex(openPdf_->findData(qs(cfg.get("/ui/openPdfIn", "tab").get<std::string>())));
-    form->addRow(tr("Open PDFs:"), openPdf_);
-    subcollections_ = new QCheckBox(tr("Show items from subcollections"), page);
-    subcollections_->setChecked(cfg.get("/ui/showSubcollectionItems", false).get<bool>());
-    form->addRow(QString(), subcollections_);
-    fulltext_ = new QCheckBox(tr("Index the text of PDFs for full-text search"), page);
-    fulltext_->setChecked(cfg.get("/fulltext/enabled", true).get<bool>());
-    form->addRow(QString(), fulltext_);
-
+    addHeading(form, tr("Reading Time"));
     // reading time (see ReadingTimer)
     auto changedReading = [](const char* pointer, const Json& value) {
         auto& ctx = AppContext::get();
@@ -204,7 +265,7 @@ QWidget* PreferencesDialog::generalPage()
                                   page);
     reading->setObjectName("readingEnabled");
     reading->setChecked(cfg.get("/reading/enabled", true).get<bool>());
-    form->addRow(tr("Reading time:"), reading);
+    form->addRow(QString(), reading);
     auto* idle = new QSpinBox(page);
     idle->setObjectName("readingIdleMinutes");
     idle->setRange(1, 30);
@@ -236,11 +297,12 @@ QWidget* PreferencesDialog::generalPage()
     connect(showReading, &QCheckBox::toggled, this,
             [changedReading](bool on) { changedReading("/reading/showInStatusBar", on); });
 
+    addHeading(form, tr("Translation"));
     // translation of text chosen in a PDF (see TranslationPopup)
     auto* translateTo = new QComboBox(page);
     translateTo->setObjectName("translateTarget");
     TranslationPopup::fillLanguages(translateTo, TranslationPopup::targetLanguage());
-    form->addRow(tr("Translate into:"), translateTo);
+    addControl(form, tr("Translate into:"), translateTo);
     auto* translateAuto = new QCheckBox(tr("Translate text in a PDF as soon as it is selected (else T, or the "
                                            "Translate button over it)"),
                                         page);
@@ -255,13 +317,6 @@ QWidget* PreferencesDialog::generalPage()
         ctx.config().set("/translate/auto", on);
         ctx.config().save();
     });
-
-    auto* updates = new QCheckBox(tr("Say when a new version of OurNotes is out, at each start"), page);
-    updates->setObjectName("remindUpdates");
-    updates->setChecked(UpdateCheck::reminds());
-    updates->setToolTip(tr("Asks GitHub for the latest release. Nothing is downloaded or installed."));
-    form->addRow(tr("Updates:"), updates);
-    connect(updates, &QCheckBox::toggled, this, [](bool on) { UpdateCheck::setReminds(on); });
     return page;
 }
 
@@ -337,12 +392,22 @@ QWidget* PreferencesDialog::syncPage()
     intro->setWordWrap(true);
     v->addWidget(intro);
     targets_ = new QListWidget(page);
+    targets_->setObjectName("syncTargets");
     v->addWidget(targets_, 1);
+    noTargets_ = new QLabel(tr("No server or folder yet: this library is on this computer only."), targets_->viewport());
+    noTargets_->setObjectName("noSyncTargets");
+    noTargets_->setForegroundRole(QPalette::PlaceholderText);
+    noTargets_->setAlignment(Qt::AlignCenter);
+    noTargets_->setWordWrap(true);
+    auto* over = new QVBoxLayout(targets_->viewport());
+    over->addWidget(noTargets_);
     auto* row = new QHBoxLayout;
     auto* addServer = new QPushButton(icon("sync"), tr("Add Server…"), page);
     auto* addFolder = new QPushButton(icon("folder"), tr("Add Folder…"), page);
     auto* makeActive = new QPushButton(tr("Use for Sync"), page);
+    makeActive->setObjectName("useForSync");
     auto* remove = new QPushButton(tr("Remove"), page);
+    remove->setObjectName("removeSyncTarget");
     row->addWidget(addServer);
     row->addWidget(addFolder);
     row->addStretch();
@@ -380,6 +445,14 @@ QWidget* PreferencesDialog::syncPage()
         sync_->reloadSettings();
     });
 
+    auto follow = [this, makeActive, remove] {  // (they are for the one selected)
+        auto* item = targets_->currentItem();
+        remove->setEnabled(item);
+        makeActive->setEnabled(item && !item->data(Qt::UserRole + 1).toBool());
+    };
+    connect(targets_, &QListWidget::currentItemChanged, this, follow);
+    follow();
+
     auto* options = new QGroupBox(tr("Options"), page);
     auto* form = new QFormLayout(options);
     autoSync_ = new QCheckBox(tr("Sync automatically after changes, here or on another computer"), options);
@@ -392,12 +465,12 @@ QWidget* PreferencesDialog::syncPage()
     interval_->setSuffix(tr(" min"));
     interval_->setSpecialValueText(tr("never"));
     interval_->setValue(cfg.get("/sync/intervalMinutes", 15).get<int>());
-    form->addRow(tr("Also sync every:"), interval_);
+    addControl(form, tr("Also sync every:"), interval_);
     fileMode_ = new QComboBox(options);
     fileMode_->addItem(tr("Download attachment files during sync"), "on_sync");
     fileMode_->addItem(tr("Download attachment files when opened"), "on_demand");
     fileMode_->setCurrentIndex(fileMode_->findData(qs(cfg.get("/sync/files", "on_sync").get<std::string>())));
-    form->addRow(tr("Files:"), fileMode_);
+    addControl(form, tr("Files:"), fileMode_);
     v->addWidget(options);
 
     auto* syncRow = new QHBoxLayout;
@@ -425,14 +498,9 @@ QWidget* PreferencesDialog::advancedPage()
     auto add = [&](const QString& text, const QString& help, auto slot) {
         auto* b = new QPushButton(text, page);
         connect(b, &QPushButton::clicked, this, slot);
-        v->addWidget(b);
-        auto* l = new QLabel(help, page);
-        l->setWordWrap(true);
-        QFont f = l->font();
-        f.setPointSizeF(f.pointSizeF() * 0.9);
-        l->setFont(f);
-        v->addWidget(l);
-        v->addSpacing(8);
+        v->addWidget(b, 0, Qt::AlignLeft);
+        v->addWidget(explanation(help, page));
+        v->addSpacing(10);
     };
     add(tr("Import from Zotero…"), tr("Copies libraries, collections, items, notes, annotations and files from a "
                                        "Zotero data directory. Running it again updates items changed in Zotero."),
@@ -448,17 +516,11 @@ QWidget* PreferencesDialog::advancedPage()
     connector->setObjectName("connectorEnabled");
     connector->setChecked(AppContext::get().config().get("/connector/enabled", true).get<bool>());
     v->addWidget(connector);
-    auto* connectorHelp =
-        new QLabel(tr("The extension (in the browser folder of OurNotes' source) sends the page you are reading to "
-                      "OurNotes at 127.0.0.1:%1, into the collection selected in the library. Only browser "
-                      "extensions can use it, and only on this computer.")
-                       .arg(ConnectorServer::kDefaultPort),
-                   page);
-    connectorHelp->setWordWrap(true);
-    QFont small = connectorHelp->font();
-    small.setPointSizeF(small.pointSizeF() * 0.9);
-    connectorHelp->setFont(small);
-    v->addWidget(connectorHelp);
+    v->addWidget(explanation(tr("The extension (in the browser folder of OurNotes' source) sends the page you are reading "
+                                "to OurNotes at 127.0.0.1:%1, into the collection selected in the library. Only browser "
+                                "extensions can use it, and only on this computer.")
+                                 .arg(ConnectorServer::kDefaultPort),
+                             page));
     connect(connector, &QCheckBox::toggled, this, [this](bool on) {
         auto& cfg = AppContext::get().config();
         cfg.set("/connector/enabled", on);
@@ -479,12 +541,16 @@ void PreferencesDialog::reloadTargets()
         auto* item = new QListWidgetItem(icon(t.kind == "local" ? "folder" : "sync"),
                                          qs(t.describe()) + (isActive ? "   " + tr("(active)") : QString()), targets_);
         item->setData(Qt::UserRole, qs(t.id));
+        item->setData(Qt::UserRole + 1, isActive);
         if (isActive) {
             QFont f = item->font();
             f.setBold(true);
             item->setFont(f);
         }
     }
+    noTargets_->setVisible(targets_->count() == 0);
+    if (targets_->count() == 1)
+        targets_->setCurrentRow(0);
 }
 
 void PreferencesDialog::addServer()
@@ -525,9 +591,12 @@ void PreferencesDialog::addServer()
                                                     ss("OurNotes on " + device), verify->isChecked());
             QApplication::restoreOverrideCursor();
             SyncTarget t;
-            t.id = randomToken(4);
+            t.id = AppContext::get().config().accountId(ss(u), ss(user->text().trimmed()));
             t.kind = "remote";
             t.name = ss(name->text().trimmed().isEmpty() ? QUrl(u).host() : name->text().trimmed());
+            for (auto& old : AppContext::get().config().targets())
+                if (old.id == t.id && name->text().trimmed().isEmpty())
+                    t.name = old.name;
             t.url = ss(u);
             t.username = ss(user->text().trimmed());
             t.token = token;
@@ -571,7 +640,8 @@ void PreferencesDialog::addFolder()
 void PreferencesDialog::save()
 {
     auto& cfg = AppContext::get().config();
-    cfg.set("/ui/scale", scale_->currentData().toInt());
+    if (scale_->isEnabled())  // (else what the environment sets)
+        cfg.set("/ui/scale", scale_->currentData().toInt());
     cfg.set("/ui/openPdfIn", ss(openPdf_->currentData().toString()));
     cfg.set("/ui/showSubcollectionItems", subcollections_->isChecked());
     cfg.set("/fulltext/enabled", fulltext_->isChecked());

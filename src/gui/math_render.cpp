@@ -234,7 +234,14 @@ MathImage renderMath(const QString& source, bool display, qreal pixelSize, const
                                                   .setLineSpace(tex::UnitType::pixel, float(pixelSize) / 3.f)
                                                   .setForeground(color.rgba())
                                                   .build(formula));
-            int w = std::max(1, r->getWidth()), h = std::max(1, r->getHeight()), d = r->getDepth();
+            int w = std::max(1, r->getWidth()), h = std::max(1, r->getHeight());
+            // Where its line is, from its top: told in whole pixels, up to one off, unless it is
+            // asked of a much larger one
+            constexpr float kLarge = 10000;
+            r->setTextSize(kLarge);
+            const qreal over = (qreal(r->getBaseline()) * r->getHeight() - r->getInsets().top) / kLarge;
+            r->setTextSize(float(pixelSize));
+            const qreal line = r->getInsets().top + over * pixelSize;
             // Ink reaches outside the TeX box (radicals, fraction parts, smoothing) and
             // MicroTeX rounds the box down to whole pixels: cut to the box, formulas lost
             // e.g. a subscript's tail. Draw with room around it and keep all the ink.
@@ -264,7 +271,7 @@ MathImage renderMath(const QString& source, bool display, qreal pixelSize, const
             keep &= canvas.rect();
             m.image = canvas.copy(keep);
             m.image.setDevicePixelRatio(dpr);
-            qreal baseline = (room + h - d) * dpr;  // in canvas pixels
+            qreal baseline = (room + line) * dpr;  // in canvas pixels
             m.width = keep.width() / dpr;
             m.ascent = (baseline - keep.top()) / dpr;
             m.descent = (keep.bottom() + 1 - baseline) / dpr;

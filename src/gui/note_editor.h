@@ -8,6 +8,8 @@
 #include <optional>
 #include <vector>
 
+#include "core/json.h"
+
 class QComboBox;
 class QFrame;
 class QListWidget;
@@ -327,6 +329,7 @@ private:
     int64_t libraryId_ = 0;
     QString key_;
     QString lastSaved_;
+    Json shown_;  // the item as it is known here
     QString lastSerialized_;  // the stored note as this editor writes it
     bool loading_ = false;
 };
@@ -338,5 +341,10 @@ void enableNoteTrash(QListWidget* list, std::function<int64_t()> libraryId);
 // The list of notes over the open note: one height for the list in all of them (the
 // library's Notes tab and every PDF's), kept in the settings; dragging one moves all.
 void shareNotesSplit(QSplitter* split);
+
+// The list of an item's notes, beside a PDF and in the library: the last edited first, each a
+// line with its title (cut short where it is too long, and whole in its tooltip).
+QListWidget* newNotesList(QWidget* parent);
+void fillNotesList(QListWidget* list, int64_t libraryId, const QString& parentKey, const QString& current);
 
 } // namespace on::gui

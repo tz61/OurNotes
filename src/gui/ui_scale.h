@@ -4,8 +4,6 @@
 
 namespace on::gui {
 
-constexpr int kDefaultInterfaceScale = 150;  // percent
-
 // Interface scale in percent from the configuration ("/ui/scale"), clamped to 50-300.
 int interfaceScale(const Config& config);
 

@@ -14,9 +14,11 @@
 #include <QToolTip>
 
 #include <cmath>
+#include <utility>
 
 #include "gui/common.h"
 #include "gui/flow_layout.h"
+#include "gui/theme.h"
 
 namespace on::gui {
 
@@ -71,7 +73,7 @@ protected:
         p.setPen(palette().color(QPalette::Mid));
         p.drawLine(QPointF(width() - 0.5, 4), QPointF(width() - 0.5, height() - 4));
         if (current)
-            p.fillRect(QRectF(0, 0, width(), 2), palette().color(QPalette::Highlight));
+            paintTabMark(p);
         int x = kPad;
         tabs_->tabIcon(index()).paint(&p, QRect(x, (height() - kIcon) / 2, kIcon, kIcon));
         x += kIcon + 6;
@@ -92,6 +94,19 @@ protected:
             p.drawLine(m + QPointF(-d, -d), m + QPointF(d, d));
             p.drawLine(m + QPointF(d, -d), m + QPointF(-d, d));
         }
+    }
+
+    // The line over the tab shown
+    void paintTabMark(QPainter& p) const
+    {
+        if (currentTheme() != Theme::Hud) {
+            p.fillRect(QRectF(0, 0, width(), 2), palette().color(QPalette::Highlight));
+            return;
+        }
+        double x = 0;
+        for (double part : {4.0, 4.0, 14.0})  // "- - ---- --------------"
+            p.fillRect(QRectF(std::exchange(x, x + part + 3), 0, part, 2), colors().second);
+        p.fillRect(QRectF(x, 0, width() - x, 2), colors().second);
     }
 
     void mousePressEvent(QMouseEvent* e) override

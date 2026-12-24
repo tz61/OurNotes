@@ -4,9 +4,12 @@
 #include <QEvent>
 #include <QPointer>
 #include <QSplitter>
+#include <QAction>
 #include <QTabWidget>
 
 #include <algorithm>
+#include <string>
+#include <utility>
 #include <vector>
 
 #include "gui/app_context.h"
@@ -148,6 +151,25 @@ void chooseInfoNotesTab(QTabWidget* tabs, int index)
 void showChosenInfoNotesTab(QTabWidget* tabs)
 {
     showTab(tabs, AppContext::get().config().get(kTabKey, "info").get<std::string>() == "notes" ? 1 : 0);
+}
+
+void sharePanelToggle(QAction* toggle, const char* key)
+{
+    static std::vector<std::pair<QPointer<QAction>, std::string>> all;
+    all.erase(std::remove_if(all.begin(), all.end(), [](auto& t) { return t.first.isNull(); }), all.end());
+    all.push_back({toggle, key});
+    auto shown = AppContext::get().config().get(key, true);
+    toggle->setChecked(!shown.is_boolean() || shown.get<bool>());
+    QObject::connect(toggle, &QAction::toggled, toggle, [key](bool on) {
+        auto& config = AppContext::get().config();
+        if (config.get(key, true) == Json(on))
+            return;  // (another PDF's, following)
+        config.set(key, on);
+        config.save();
+        for (auto& [other, itsKey] : all)
+            if (other && itsKey == key)
+                other->setChecked(on);
+    });
 }
 
 } // namespace on::gui

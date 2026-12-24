@@ -238,6 +238,16 @@ TEST_CASE("fulltext search")
     Library lib(tmp.path);
     auto id = lib.defaultLibrary();
     auto key = jstr(lib.createItem(id, Json{{"itemType", "attachment"}, {"linkMode", "imported_file"}, {"title", "PDF"}}), "key");
+    // begun, and the program ended there: tried again, not for ever; counted once it is read
+    for (int i = 0; i < FulltextIndex::kBegins; ++i) {
+        CHECK(lib.fulltext().begin(id, key, "abc"));
+        CHECK(!lib.fulltext().isIndexed(id, key, "abc"));
+    }
+    CHECK(!lib.fulltext().begin(id, key, "abc"));
+    CHECK(lib.fulltext().begin(id, key, "another file"));
+    CHECK(lib.fulltext().count(id) == 0);
+    lib.fulltext().clear();
+    CHECK(lib.fulltext().begin(id, key, "abc"));
     lib.fulltext().store(id, key, "abc", "The mitochondria is the powerhouse of the cell", 1);
     CHECK(lib.fulltext().isIndexed(id, key, "abc"));
     CHECK(lib.search(id, "powerhouse mito", SearchMode::Everything).count(key));

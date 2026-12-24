@@ -2,6 +2,7 @@
 
 #include <functional>
 #include <map>
+#include <set>
 #include <string>
 #include <tuple>
 #include <vector>
@@ -17,6 +18,7 @@ struct SyncOptions {
     std::function<void(const std::string&)> log;
     std::function<void(const std::string& stage, int done, int total)> progress;
     std::function<bool()> cancelled;
+    std::function<void()> pulled;  // what came is there to be shown (files may take a while yet)
 };
 
 // An object a sync brought in or sent out: its last change in that sync.
@@ -81,6 +83,12 @@ private:
     // they are sent once more after the push (again: refused now, an error).
     bool syncFiles(LibraryInfo& lib, SyncReport& report, bool again = false);
     void applyRemote(int64_t lib, const RemoteObject& o, SyncReport& report);
+    // All the target has is to be looked through again (see lookAgain() in engine.cpp): then
+    // the library is as if nothing had been fetched yet
+    bool startAgain(LibraryInfo& lib);
+    void pullOnce(LibraryInfo& lib, SyncReport& report);
+    void settle(int64_t lib, SyncReport& report);
+    void renameFile(int64_t lib, const Json& before, const Json& now);
     void syncName(const LibraryInfo& local, RemoteLibrary& remote);
     void record(SyncReport& report, int64_t lib, const std::string& type, const std::string& key, const Json& data,
                 const std::string& action, bool incoming, const std::string& by = {});
@@ -102,6 +110,16 @@ private:
     const SyncReport* indexed_ = nullptr;
     size_t indexedSize_ = 0;
     void compact(SyncReport& report);
+    // Deleted on the target, and kept here for what is below them that it has not had: until
+    // all is fetched, as that may turn out to have been there (settle())
+    struct Kept {
+        std::string key;
+        int64_t rev;
+        Json data;
+    };
+    std::vector<Kept> kept_;
+    std::set<std::string> revived_;       // items whose deletion here was taken back in this sync
+    std::set<std::string> kindsSaid_;     // kinds this version does not know, told of in this sync
 };
 
 } // namespace on::sync

@@ -1,6 +1,8 @@
 #include "core/reading_log.h"
 
 #include <algorithm>
+#include <map>
+#include <utility>
 
 #include "core/library.h"
 #include "core/util.h"
@@ -18,6 +20,26 @@ std::optional<int64_t> readingLogLibrary(Library& lib)
 std::string readingLogKey(const std::string& day, const std::string& deviceId)
 {
     return kReadingLogPrefix + day + "_" + deviceId;
+}
+
+std::vector<PaperRead> papersRead(const std::vector<ReadingSession>& sessions, int64_t from, int64_t to)
+{
+    std::map<std::pair<std::string, std::string>, PaperRead> papers;
+    for (auto& s : sessions) {
+        auto& p = papers[{s.library, s.item}];
+        p.seconds += readingSeconds({s}, from, to);
+        ++p.sessions;
+        if (s.end >= p.last) {
+            p.last = s.end;
+            p.latest = s;
+        }
+    }
+    std::vector<PaperRead> out;
+    for (auto& [key, p] : papers)
+        if (p.seconds > 0)
+            out.push_back(p);
+    std::stable_sort(out.begin(), out.end(), [](const PaperRead& a, const PaperRead& b) { return a.seconds > b.seconds; });
+    return out;
 }
 
 Json toJson(const ReadingSession& s)

@@ -650,16 +650,16 @@ const PageText& Document::text(int n)
 
 std::string Document::pageText(int n) { return text(n).utf8(); }
 
-std::string Document::fullText(int maxPages)
+std::string Document::fullText(int maxPages, const std::atomic<bool>* stop)
 {
     std::string out;
     int count = maxPages > 0 ? std::min(maxPages, pageCount_) : pageCount_;
-    for (int i = 0; i < count; ++i) {
+    for (int i = 0; i < count && !(stop && *stop); ++i) {
         try {
             out += pageText(i);
-            out += "\n\f\n";
         } catch (const std::exception&) {
         }
+        out += "\n\f\n";  // (after each, one that cannot be read too: they are counted by these)
         d_->texts.erase(i);  // indexing reads every page once; don't keep it all
     }
     return out;
