@@ -30,6 +30,7 @@ private:
     std::atomic<bool> running_{false};
     std::atomic<bool> stop_{false};
     QTimer timer_;
+    bool clearNext_ = false;  // a rebuild asked for while it runs
 };
 
 } // namespace on::gui

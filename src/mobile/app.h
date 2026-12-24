@@ -8,6 +8,9 @@
 #include <QVariantMap>
 #include <QtQmlIntegration/qqmlintegration.h>
 
+#include <functional>
+#include <string>
+
 #include "gui/reading_timer.h"
 #include "gui/fulltext_indexer.h"
 #include "gui/sync_controller.h"
@@ -122,17 +125,21 @@ public:
     QString server() const;
     QString username() const;
     bool signingIn() const { return signingIn_; }
-    // The server's address, "https://" added if it names no scheme. Only a token is kept. The
-    // first server is synced with at once; another is only added (accountAdded): the library
-    // here goes there with useAccount(), as one is asked first.
+    // The server's address, "https://" added if it names no scheme. Only a token is kept. Its
+    // library is shown then: each account has one of its own on this device (accounts.h).
     Q_INVOKABLE void signIn(const QString& server, const QString& user, const QString& password, bool verifyTls);
     QVariantList accounts() const;
-    // The library is synced with this one from now on; a sync that runs is ended first.
+    // To this one's library. What was changed in the one shown is sent first; a sync that runs
+    // is ended.
     Q_INVOKABLE void useAccount(const QString& id);
     QString goingOver() const;
-    // What is synced stays on this device. Of the one in use (or ""): the first of the others
-    // is used then, if there are any.
+    // Its library stays on this device, and is there again when it is signed in to. Of the one
+    // in use (or ""): the first of the others is shown then, if there are any.
     Q_INVOKABLE void signOut(const QString& id = {});
+    // How another library is shown: all is made anew (Session)
+    static void setReopen(std::function<void()> reopen);
+    // Said once, where one has come to: the server's address; empty: nowhere new
+    Q_INVOKABLE QString arrival();
     Tools* tools() { return &tools_; }
     QString indexStatus() const { return indexStatus_; }
     Q_INVOKABLE void rebuildIndex() { indexer_.rebuild(); }
@@ -164,7 +171,7 @@ signals:
     void revisionChanged();
     void accountChanged();
     void signInFailed(const QString& message);
-    void accountAdded(const QString& id, const QString& server);
+    void signedInTo(const QString& server);
     void syncChanged();
     void settingsChanged();
     void recentChanged();
@@ -178,6 +185,7 @@ private:
     void chooseLibrary();
     void loadItems();
     void goOver();
+    bool anythingUnsent() const;
 
     gui::SyncController sync_;
     gui::ReadingTimer reading_;

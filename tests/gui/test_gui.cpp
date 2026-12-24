@@ -1832,11 +1832,15 @@ TEST_CASE("items model: scopes, search and trash")
     CHECK(model.rowCount() == 1);
 }
 
-TEST_CASE("interface scale: defaults to 150% and is editable in preferences")
+TEST_CASE("interface scale: 150% unless on a Mac, and editable in preferences")
 {
     app();
     Env env;
+#ifdef Q_OS_MACOS
+    CHECK(interfaceScale(env.config) == 100);
+#else
     CHECK(interfaceScale(env.config) == 150);
+#endif
     env.config.set("/ui/scale", 1000);
     CHECK(interfaceScale(env.config) == 300);  // clamped
     env.config.set("/ui/scale", 150);
@@ -7534,7 +7538,7 @@ TEST_CASE("appearance: dark mode, formula colour and readable note text")
                     ++found;
         return found;
     };
-    CHECK(brightest([](QColor c) { return c.lightness() > 200; }) > 3);
+    CHECK(brightest([](QColor c) { return c.lightness() > 160; }) > 3);  // (thin strokes, on Windows above all)
     env.config.set("/notes/formulaColor", "#ff0000");
     emit env.context.appearanceChanged();
     QApplication::processEvents();

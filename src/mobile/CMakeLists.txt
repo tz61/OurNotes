@@ -22,6 +22,7 @@ qt_add_qml_module(ournotes_mobile
     VERSION 1.0
     OUTPUT_DIRECTORY "${CMAKE_CURRENT_BINARY_DIR}/OurNotesMobile"
     SOURCES
+        accounts.cpp accounts.h
         adder.cpp adder.h
         app.cpp app.h
         beside.cpp beside.h
@@ -35,6 +36,7 @@ qt_add_qml_module(ournotes_mobile
         page_items.cpp page_items.h
         page_renderer.cpp page_renderer.h
         reader.cpp reader.h
+        session.cpp session.h
         share.cpp share.h
         setup.cpp setup.h
         swipe_back.cpp swipe_back.h

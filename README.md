@@ -353,8 +353,8 @@ certificate*). A PDF is downloaded when it is first opened and stays on the devi
   annotations in it.
 - *Tools*, as on the computer: the syncs so far and their conflicts, storage and the server's
   status, reading time, duplicate items to merge, the index of the PDFs' text.
-- Several servers can be signed in to; the one touched in *Settings* is synced with from then on
-  (after asking: what is on the device goes there too).
+- Several servers can be signed in to, each with a library of its own on the device: touch one in
+  *Settings* to go to its library. Nothing goes from one server to another.
 - Annotations: highlight, underline, drawing, eraser, text boxes with `$…$` formulas, notes
   and pictures, in the same colours, with undo. Held, a word is selected, to copy or mark.
   With *Draw with a pen only*, a finger scrolls whatever the tool.

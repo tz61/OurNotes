@@ -9,6 +9,14 @@
 
 namespace on {
 
+// The interface's scale in percent, unless another is chosen. (A Mac's screen has a size of
+// its own chosen for all programs already.)
+#ifdef __APPLE__
+constexpr int kDefaultInterfaceScale = 100;
+#else
+constexpr int kDefaultInterfaceScale = 150;
+#endif
+
 fs::path homeDir();
 fs::path configDir();       // ~/.config/ournotes, ~/Library/Application Support/OurNotes, %APPDATA%\OurNotes
 fs::path defaultDataDir();  // $OURNOTES_DATA_DIR or ~/OurNotes

@@ -3,16 +3,15 @@
 
 #include <QApplication>
 #include <QMessageBox>
-#include <QQmlApplicationEngine>
 #include <QQuickStyle>
 #include <QStandardPaths>
 
 #include <cstdlib>
 
-#include "gui/app_context.h"
 #include "gui/common.h"
 #include "mobile/app.h"
 #include "mobile/keyboard.h"
+#include "mobile/session.h"
 #include "mobile/setup.h"
 #include "ournotes/version.h"
 
@@ -49,15 +48,8 @@ int main(int argc, char** argv)
             config.set("/sync/files", "on_demand");  // a phone's room: PDFs come when they are opened
             config.save();
         }
-        Library library(dir / "library");
-        library.defaultLibrary();
-        gui::AppContext context(config, library);
-
-        QQmlApplicationEngine engine;
-        mobile::addImages(&engine, dir / "covers");
-        QObject::connect(&engine, &QQmlApplicationEngine::objectCreationFailed, &app, [] { QCoreApplication::exit(1); },
-                         Qt::QueuedConnection);
-        engine.loadFromModule("OurNotesMobile", "Main");
+        mobile::Session session(dir, config);
+        session.open();
         result = app.exec();
     } catch (const std::exception& e) {
         QMessageBox::critical(nullptr, "OurNotes", QObject::tr("Could not open the library:\n\n%1").arg(gui::qs(e.what())));

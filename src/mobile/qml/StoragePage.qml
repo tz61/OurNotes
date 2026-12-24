@@ -8,6 +8,10 @@ ScrollPage {
     objectName: "storagePage"
     title: qsTr("Storage and Sync Status")
     Component.onCompleted: App.tools.look()
+    Connections {
+        target: App
+        function onAccountChanged() { if (!App.signingIn) App.tools.look() }
+    }
     readonly property var here: App.tools.storage
     readonly property var there: App.tools.server
     buttons: IconButton {

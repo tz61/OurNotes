@@ -135,7 +135,9 @@ ItemsModel::Found ItemsModel::look(const Row& r) const
                 continue;
             const int page = int(text.left(at).count('\f'));
             const qsizetype from = std::max<qsizetype>(text.lastIndexOf('\f', at) + 1, at - 200);
-            if (auto s = in(QObject::tr("On page %1").arg(page + 1), text.mid(from, at - from + w.size() + 300)); !s.isEmpty())
+            const qsizetype next = text.indexOf('\f', at);
+            const qsizetype to = std::min(next < 0 ? text.size() : next, at + w.size() + 300);
+            if (auto s = in(QObject::tr("On page %1").arg(page + 1), text.mid(from, to - from)); !s.isEmpty())
                 return {s, {{"file", qs(file)}, {"words", w}, {"page", page}}};
         }
         return {};

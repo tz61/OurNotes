@@ -1720,15 +1720,15 @@ void Reader::share()
     });
 }
 
-void Reader::find(const QString& text, bool backwards)
+void Reader::find(const QString& text, bool backwards, int from)
 {
     if (!doc_ || text.isEmpty() || places_.empty()) {
         clearFind();
         return;
     }
-    if (text != findText_) {
+    if (text != findText_ || from >= 0) {
         findText_ = text;
-        findPage_ = pageAt(view_.center().y());
+        findPage_ = from >= 0 && from < pageCount() ? from : pageAt(view_.center().y());
         findHit_ = -1;
     }
     findBackwards_ = backwards;

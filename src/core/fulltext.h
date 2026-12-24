@@ -17,6 +17,10 @@ public:
     explicit FulltextIndex(const fs::path& dbPath);
 
     bool isIndexed(int64_t lib, const std::string& key, const std::string& md5);
+    // Before a file is read: false if that was begun a few times and never ended, as when the
+    // file ends the program (then not again, until the file or the index is another).
+    static constexpr int kBegins = 4;
+    bool begin(int64_t lib, const std::string& key, const std::string& md5);
     void store(int64_t lib, const std::string& key, const std::string& md5, const std::string& text, int pages);
     void remove(int64_t lib, const std::string& key);
     void removeLibrary(int64_t lib);
@@ -28,6 +32,7 @@ public:
     std::set<std::string> search(int64_t lib, const std::vector<std::string>& tokens);
 
 private:
+    void createTables();
     sql::Db db_;
 };
 

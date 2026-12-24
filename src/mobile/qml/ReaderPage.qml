@@ -97,10 +97,9 @@ AppPage {
             if (at)
                 pdf.select(at.key)
             if (found !== "") {
-                look()  // (the search begins with the page in sight)
                 finding = true
                 findText.text = found
-                pdf.find(found, false)
+                pdf.find(found, false, wordsPage)
             }
         } else {
             scrollTo(fits ? fitX : flick.contentX, 6 + y * zoom)

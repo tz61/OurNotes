@@ -23,11 +23,7 @@ AppPage {
     }
     Connections {
         target: App
-        function onAccountChanged() { if (App.signedIn) password.clear() }
-        function onAccountAdded(id, where) {
-            page.done()
-            go.ask(id, where)
-        }
+        function onSignedInTo(server) { page.done() }
     }
 
     Flickable {
@@ -148,8 +144,8 @@ AppPage {
                 visible: App.signedIn && !page.adding
                 readonly property bool several: App.accounts.length > 1
                 title: several ? qsTr("Servers") : qsTr("Server")
-                remark: App.goingOver !== "" ? qsTr("Going over to %1 once the sync that runs has ended…").arg(App.goingOver)
-                    : several ? qsTr("The library of this device is synced with the server that is ticked. Touch another to sync with that one instead: what is on this device goes there too, and what is there comes here.")
+                remark: App.goingOver !== "" ? qsTr("Going to %1 once the sync has ended…").arg(App.goingOver)
+                    : several ? qsTr("Each has a library of its own on this device. Touch one to see that one's; nothing goes from one server to another.")
                     : ""
                 Repeater {
                     model: App.accounts
@@ -165,7 +161,7 @@ AppPage {
                         subtitle: modelData.username
                         Accessible.role: servers.several ? Accessible.RadioButton : Accessible.Button
                         Accessible.checked: modelData.active
-                        onClicked: if (!modelData.active) go.ask(modelData.id, modelData.server)
+                        onClicked: if (!modelData.active) App.useAccount(modelData.id)
                         Loader {
                             sourceComponent: account.modelData.active ? used : other
                             Component {
@@ -303,27 +299,11 @@ AppPage {
         readonly property var next: App.accounts.find(a => a.id !== account.id)  // (used in its place)
         function ask(which) { account = which; open() }
         title: App.accounts.length > 1 ? qsTr("Sign Out of %1?").arg(account.server) : qsTr("Sign Out?")
-        words: !account.active ? qsTr("The library is not synced with it now; nothing on this device changes.")
-            : next ? qsTr("The library stays on this device, and is synced with %1 from then on: what is here goes there too.").arg(next.server)
+        words: !account.active ? qsTr("Its library stays on this device, and is there again when you sign in to it.")
+            : next ? qsTr("Its library stays on this device, and is there again when you sign in to it. You see the one of %1 then.").arg(next.server)
             : qsTr("The library stays on this device, and is no longer synced.")
         yes: qsTr("Sign Out")
         danger: true
         onAccepted: App.signOut(account.id)
-    }
-    AskDialog {
-        id: go
-        objectName: "askSwitch"
-        property string account
-        property string address  // (`server` is the field's id)
-        function ask(id, where) {
-            account = id
-            address = where
-            open()
-        }
-        title: qsTr("Sync with %1?").arg(address)
-        words: qsTr("The library of this device is synced with it from then on, and no longer with %1: all that is on this device goes to %2, and what is there comes here. The two servers are not told of each other.").arg(page.used().server).arg(address)
-        yes: qsTr("Sync")
-        no: qsTr("Not Now")
-        onAccepted: App.useAccount(account)
     }
 }

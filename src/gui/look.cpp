@@ -44,11 +44,12 @@ double hairline(const QPainter* p)
 
 QRectF onPixels(const QPainter* p, const QRectF& r)
 {
-    double scale = std::max(1.0, p->device() ? p->device()->devicePixelRatio() : 1.0);
-    auto origin = p->worldTransform().map(QPointF(0, 0));  // (moved only, never turned)
-    auto snap = [scale](double v, double o) { return std::round((v + o) * scale) / scale - o; };
-    return {QPointF(snap(r.left(), origin.x()), snap(r.top(), origin.y())),
-            QPointF(snap(r.right(), origin.x()), snap(r.bottom(), origin.y()))};
+    const auto toScreen = p->deviceTransform();  // (with the widget's place in its window)
+    if (toScreen.type() > QTransform::TxScale)
+        return r;
+    const auto s = toScreen.mapRect(r);
+    return toScreen.inverted().mapRect(QRectF(QPointF(std::round(s.left()), std::round(s.top())),
+                                              QPointF(std::round(s.right()), std::round(s.bottom()))));
 }
 
 void box(QPainter* p, const QRectF& rect, const QBrush& fill, const QColor& border, double corner, double width = 0)
@@ -196,8 +197,8 @@ void Look::drawPrimitive(PrimitiveElement element, const QStyleOption* o, QPaint
         return;
     }
     case PE_FrameFocusRect:
-        if (auto* view = qobject_cast<const QAbstractItemView*>(w); view && !(o->state & State_KeyboardFocusChange))
-            return;
+        if (!(o->state & State_KeyboardFocusChange))
+            return;  // (come to with the mouse)
         box(p, QRectF(o->rect).adjusted(0.5, 0.5, -0.5, -0.5), Qt::NoBrush,
             with(c.accent, qobject_cast<const QAbstractItemView*>(w) ? 0.35 : 0.55), radius(4));
         return;

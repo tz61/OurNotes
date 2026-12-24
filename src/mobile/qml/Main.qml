@@ -20,7 +20,12 @@ ApplicationWindow {
     readonly property bool dark: Theme.dark
     readonly property int theme: Theme.which
     onThemeChanged: App.useTheme(theme)
-    Component.onCompleted: App.useTheme(theme)
+    Component.onCompleted: {
+        App.useTheme(theme)
+        const where = App.arrival()
+        if (where !== "")
+            say(qsTr("The library of %1").arg(where))
+    }
 
     // (each page keeps clear of the system's bars itself, so that its colours go under them)
     topPadding: 0; bottomPadding: 0; leftPadding: 0; rightPadding: 0

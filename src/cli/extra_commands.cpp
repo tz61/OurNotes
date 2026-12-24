@@ -158,7 +158,7 @@ const std::vector<Preference>& preferences()
 {
     static const std::vector<Preference> list = {
         {"data-dir", "/dataDir", "folder", "", {}, 0, 0, "where the library is: used from the next start, and the data is not moved"},
-        {"scale", "/ui/scale", "int", 150, {}, 50, 300, "the interface scale in percent, from the next start"},
+        {"scale", "/ui/scale", "int", kDefaultInterfaceScale, {}, 50, 300, "the interface scale in percent, from the next start"},
         {"appearance", "/ui/appearance", "choice", "system", {"system", "light", "dark", "hud"}, 0, 0, "light, dark or hud (near black, with mint), or as the system is"},
         {"dark-pages", "/reader/darkPages", "bool", true, {}, 0, 0, "PDF pages in dark colours in dark mode"},
         {"dark-pages-in-light-mode", "/reader/darkPagesInLightMode", "bool", false, {}, 0, 0, "PDF pages in dark colours in light mode"},

@@ -56,10 +56,19 @@ SyncController::SyncController(QObject* parent)
 
 SyncController::~SyncController()
 {
+    cancel();
     watcher_.reset();
-    cancel_ = true;
     join();
 }
+
+// Its end waits for its request's; not here.
+void SyncController::retireWatcher()
+{
+    if (watcher_)
+        std::thread([old = std::move(watcher_)]() mutable { old.reset(); }).detach();
+}
+
+void SyncController::stopWatching() { retireWatcher(); }
 
 void SyncController::join()
 {
@@ -78,7 +87,7 @@ void SyncController::reloadSettings()
     else
         intervalTimer_.stop();
 
-    watcher_.reset();
+    retireWatcher();
     auto target = cfg.activeTarget();
     if (!target || !cfg.get("/sync/auto", true).get<bool>())
         return;
@@ -95,20 +104,29 @@ void SyncController::reloadSettings()
                 pulled[l.uid] = l.syncVersion;
         return pulled;
     };
-    hooks.syncCount = [this] { return syncCount_.load(); };
-    hooks.changed = [this] {
+    hooks.syncCount = [shared = shared_] { return shared->syncCount.load(); };
+    // (heard late, from the watcher of the target before: not of this one's concern)
+    hooks.changed = [self = QPointer<SyncController>(this), id = target->id] {
         QMetaObject::invokeMethod(
-            this,
-            [this] {
-                if (hasTarget())
-                    syncNow();
+            QCoreApplication::instance(),
+            [self, id] {
+                if (!self)
+                    return;
+                if (auto t = AppContext::get().config().activeTarget(); t && t->id == id)
+                    self->syncNow();
             },
             Qt::QueuedConnection);
     };
     watcher_ = std::make_unique<sync::ChangeWatcher>(std::move(hooks));
 }
 
-void SyncController::cancel() { cancel_ = true; }
+void SyncController::cancel()
+{
+    std::lock_guard lock(shared_->mutex);
+    shared_->cancel = true;
+    if (shared_->transport)
+        shared_->transport->abort();
+}
 
 void SyncController::syncNow()
 {
@@ -124,9 +142,9 @@ void SyncController::syncNow()
     join();
     autoTimer_.stop();
     running_ = true;
-    ++syncCount_;
+    ++shared_->syncCount;
     AppContext::get().beginOwnWrites();
-    cancel_ = false;
+    shared_->cancel = false;
     pendingAfterRun_ = false;
     emit started();
     auto dataDir = AppContext::get().library().dataDir();
@@ -138,9 +156,22 @@ void SyncController::syncNow()
         try {
             Library lib(dataDir);
             auto transport = makeTransport(t);
+            struct Running {  // (so that cancel() finds it)
+                Shared& shared;
+                Running(Shared& s, sync::Transport* t) : shared(s)
+                {
+                    std::lock_guard lock(shared.mutex);
+                    shared.transport = t;
+                }
+                ~Running()
+                {
+                    std::lock_guard lock(shared.mutex);
+                    shared.transport = nullptr;
+                }
+            } running(*shared_, transport.get());
             sync::SyncOptions opts;
             opts.downloadFiles = downloadFiles;
-            opts.cancelled = [this] { return cancel_.load(); };
+            opts.cancelled = [this] { return shared_->cancel.load(); };
             opts.log = [this](const std::string& m) {
                 QMetaObject::invokeMethod(this, [this, msg = qs(m)] { emit progress(msg); }, Qt::QueuedConnection);
             };
@@ -175,7 +206,7 @@ void SyncController::syncNow()
                     history_->addFailure(target, ss(summary));
                 emit historyChanged();
                 running_ = false;
-                ++syncCount_;
+                ++shared_->syncCount;
                 AppContext::get().endOwnWrites();
                 AppContext::get().library().notifyRefresh();
                 emit AppContext::get().syncFinished();

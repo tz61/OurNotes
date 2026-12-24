@@ -46,6 +46,8 @@
 #include "mobile/keyboard.h"
 #include "mobile/note_editing.h"
 #include "mobile/page_items.h"
+#include "mobile/accounts.h"
+#include "mobile/session.h"
 #include "mobile/setup.h"
 #include "mobile/touch_area.h"
 #include "mobile/translator.h"
@@ -77,6 +79,7 @@ struct Rig {
     int64_t library;
     std::unique_ptr<gui::AppContext> context;
     std::unique_ptr<QQmlApplicationEngine> engine;
+    std::unique_ptr<Session> session;  // or as the program itself opens its window, with a library to each server
     App* app = nullptr;
     QQuickWindow* window = nullptr;
     QPointingDevice* finger = QTest::createTouchDevice();
@@ -96,9 +99,20 @@ struct Rig {
         engine = std::make_unique<QQmlApplicationEngine>();
         addImages(engine.get(), dir / "covers");
         engine->loadFromModule("OurNotesMobile", "Main");
-        REQUIRE(!engine->rootObjects().isEmpty());
-        window = qobject_cast<QQuickWindow*>(engine->rootObjects().first());
-        app = engine->singletonInstance<App*>("OurNotesMobile", "App");
+        look(*engine, size);
+    }
+    void beginSession()
+    {
+        complaints.clear();
+        session = std::make_unique<Session>(dir.path, config);
+        session->opened = [this] { look(session->engine(), {420, 860}); };
+        session->open();
+    }
+    void look(QQmlApplicationEngine& at, QSize size)
+    {
+        REQUIRE(!at.rootObjects().isEmpty());
+        window = qobject_cast<QQuickWindow*>(at.rootObjects().first());
+        app = at.singletonInstance<App*>("OurNotesMobile", "App");
         REQUIRE(window);
         REQUIRE(app);
         window->resize(size);
@@ -107,6 +121,7 @@ struct Rig {
     }
     ~Rig()
     {
+        session.reset();
         engine.reset();
         context.reset();
         for (auto& c : complaints)
@@ -3288,23 +3303,43 @@ void openTool(Rig& rig, const char* row, const char* page)
 
 } // namespace
 
-TEST_CASE("two servers: the second is added and asked about, a touch goes over to it, and signing out keeps the other")
+TEST_CASE("two servers: each has its own library here; a touch goes from one to the other, and nothing goes with it")
 {
     Served one("ada"), two("grace");
     two.add("grace", "From the Other Server");
-    Rig rig;
-    rig.addPaper("From the Phone");
-    rig.call("openSettings");
-    REQUIRE(QTest::qWaitFor([&] { return rig.find("server") != nullptr; }));
-    QTest::qWait(500);
+    Rig rig(false);
+    rig.lib.createItem(rig.library, Json{{"itemType", "book"}, {"title", "From the Phone"}});
+    rig.beginSession();
+    auto here = [&] {
+        std::set<std::string> titles;
+        auto& lib = rig.session->library();
+        for (auto& l : lib.libraries())
+            for (auto& i : lib.allItems(l.id, false))
+                if (jstr(i, "parentItem").empty())
+                    titles.insert(jstr(i, "title"));
+        return titles;
+    };
+    using Titles = std::set<std::string>;
+    auto comes = [&](const std::string& url) {  // its window, and its first sync
+        if (!QTest::qWaitFor([&] { return rig.app->server() == qs(url); }, 20000))
+            return false;
+        QTest::qWait(100);  // (the window is made anew right after)
+        return still(rig) && !rig.app->syncFailed();
+    };
+    auto settings = [&] {
+        rig.call("openSettings");
+        REQUIRE(QTest::qWaitFor([&] { return rig.find("server") != nullptr; }));
+        QTest::qWait(500);
+    };
+    settings();
     signIn(rig, one.url, "ada");
-    REQUIRE(rig.app->signedIn());
-    REQUIRE(still(rig));
-    CHECK_FALSE(rig.app->syncFailed());
+    REQUIRE(comes(one.url));
+    CHECK(here() == Titles{"From the Phone"});
+    CHECK(one.titles("ada") == Titles{"From the Phone"});
     CHECK(rig.app->accounts().size() == 1);
     CHECK_FALSE(rig.find("signInForm")->isVisible());
 
-    // another: only added, and asked about
+    // another: back out of the form first; a password that is wrong is not taken away; then its library
     rig.touch("addServer");
     CHECK(rig.find("signInForm")->isVisible());
     CHECK(rig.find("cancelAdding")->isVisible());
@@ -3317,77 +3352,124 @@ TEST_CASE("two servers: the second is added and asked about, a touch goes over t
     CHECK(rig.find("password")->property("text").toString().isEmpty());
     REQUIRE(rig.find("settingsPage"));
     rig.touch("addServer");
+    signIn(rig, two.url, "nobody");
+    QTest::qWait(100);
+    CHECK(rig.find("signInForm")->isVisible());
+    CHECK(rig.find("password")->property("text").toString() == "secret-word");
+    CHECK(rig.app->server() == qs(one.url));
     signIn(rig, two.url, "grace");
-    rig.waitOpened();
-    CHECK(rig.popup()->objectName() == "askSwitch");
-    CHECK(rig.popup()->property("title").toString() == "Sync with " + qs(two.url).remove("http://") + "?");
-    rig.shot("server-ask");
+    REQUIRE(comes(two.url));
+    CHECK(here() == Titles{"From the Other Server"});
     CHECK(rig.app->accounts().size() == 2);
-    CHECK(rig.app->server() == qs(one.url));
-    QMetaObject::invokeMethod(rig.popup(), "reject");
-    QTest::qWait(300);
-    CHECK(rig.app->server() == qs(one.url));
-    CHECK_FALSE(rig.app->syncing());
-    CHECK(two.titles("grace") == std::set<std::string>{"From the Other Server"});  // nothing went there
+    rig.shot("server-other");
+    CHECK(two.titles("grace") == Titles{"From the Other Server"});  // nothing went there
+    CHECK(accounts::libraryDir(rig.config).size() == 16);
 
-    // a touch on it, and yes
+    // deleted for good there, changed here: each stays with its own, however often one goes
+    rig.app->setQuery("Other");
+    {
+        auto& lib = rig.session->library();
+        auto id = lib.libraries().front().id;
+        lib.eraseItems(id, {jstr(lib.allItems(id, false).front(), "key")});
+        lib.createItem(id, Json{{"itemType", "book"}, {"title", "Written at the Second"}});
+    }
+    settings();
     rig.shot("servers");
     auto rows = rig.all("account");
     REQUIRE(rows.size() == 2);
-    rig.tap(rows[1]);
-    rig.waitOpened();
-    rig.accept();
-    REQUIRE(QTest::qWaitFor([&] { return rig.app->server() == qs(two.url); }));
-    REQUIRE(still(rig));
-    INFO(ss(rig.app->syncStatus()));
-    CHECK_FALSE(rig.app->syncFailed());
-    CHECK(rig.config.activeTarget()->username == "grace");
-    std::set<std::string> here;
-    for (auto& l : rig.lib.libraries())
-        for (auto& i : rig.lib.allItems(l.id, false))
-            here.insert(jstr(i, "title"));
-    CHECK(here.count("From the Other Server"));
-    CHECK(here.count("From the Phone"));
-    CHECK(two.titles("grace").count("From the Phone"));
-    CHECK_FALSE(one.titles("ada").count("From the Other Server"));
+    rig.tap(rows[0]);
+    CHECK((rig.app->goingOver() == qs(one.url).remove("http://") || rig.app->server() == qs(one.url)));
+    REQUIRE(comes(one.url));
+    CHECK(here() == Titles{"From the Phone"});
+    CHECK(two.titles("grace") == Titles{"Written at the Second"});  // (sent before one left)
+    CHECK(one.titles("ada") == Titles{"From the Phone"});
+    CHECK(rig.app->property("query").toString().isEmpty());
 
-    // back while a sync runs: that one is ended first
-    rig.lib.createItem(rig.lib.libraries().front().id, Json{{"itemType", "book"}, {"title", "Later"}});
+    // while a sync runs, and while the server left is gone: not kept waiting for it
+    {
+        auto& lib = rig.session->library();
+        lib.createItem(lib.libraries().front().id, Json{{"itemType", "book"}, {"title", "Later"}});
+    }
     rig.app->sync();
     REQUIRE(rig.app->syncing());
+    rig.app->useAccount(rig.app->accounts()[1].toMap()["id"].toString());
+    REQUIRE(comes(two.url));
+    CHECK(here() == Titles{"Written at the Second"});
     rig.app->useAccount(rig.app->accounts()[0].toMap()["id"].toString());
-    CHECK(rig.app->goingOver() == qs(one.url).remove("http://"));
-    REQUIRE(still(rig));
-    CHECK(rig.app->server() == qs(one.url));
-    REQUIRE(QTest::qWaitFor([&] { return one.titles("ada").count("Later") == 1; }, 10000));
+    REQUIRE(comes(one.url));
+    CHECK(here() == Titles{"From the Phone", "Later"});
+    REQUIRE(QTest::qWaitFor([&] { return still(rig) && one.titles("ada").count("Later") == 1; }, 10000));
+    CHECK(rig.session->library().conflicts(rig.session->library().libraries().front().id).empty());
 
-    // out of the one that is not used: nothing changes
-    REQUIRE(still(rig));
+    // out of the one not shown: it stays on this device, and is there again when signed in to
+    settings();
     REQUIRE(rig.all("leaveOther").size() == 1);
     rig.tap(rig.all("leaveOther")[0]);
     rig.waitOpened();
     CHECK(rig.popup()->objectName() == "askLeave");
-    CHECK(rig.popup()->property("words").toString().contains("nothing on this device changes"));
+    CHECK(rig.popup()->property("words").toString().contains("there again when you sign in"));
     rig.accept();
     REQUIRE(QTest::qWaitFor([&] { return rig.app->accounts().size() == 1; }));
     CHECK(rig.app->server() == qs(one.url));
-    // and of the one in use, with another there: that is used then
+    // and of the one shown, with another there: that one's is shown
     rig.app->signIn(qs(two.url), "grace", "secret-word", true);
-    REQUIRE(QTest::qWaitFor([&] { return rig.app->accounts().size() == 2; }, 10000));
-    rig.waitOpened();
-    QMetaObject::invokeMethod(rig.popup(), "reject");
-    QTest::qWait(300);
+    REQUIRE(comes(two.url));
+    CHECK(here() == Titles{"Written at the Second"});
+    settings();
     rig.touch("signOut");
     rig.waitOpened();
-    CHECK(rig.popup()->property("words").toString().contains(qs(two.url).remove("http://")));
+    CHECK(rig.popup()->property("words").toString().contains(qs(one.url).remove("http://")));
     rig.accept();
-    REQUIRE(QTest::qWaitFor([&] { return rig.app->server() == qs(two.url); }));
-    REQUIRE(still(rig));
-    CHECK(rig.app->signedIn());
+    REQUIRE(comes(one.url));
+    CHECK(here() == Titles{"From the Phone", "Later"});
+    // out of the last: its library is still there; another account does not get it
     rig.app->signOut();
     CHECK_FALSE(rig.app->signedIn());
-    CHECK(rig.find("signInForm")->isVisible());
+    CHECK(here() == Titles{"From the Phone", "Later"});
+    rig.app->signIn(qs(two.url), "grace", "secret-word", true);
+    REQUIRE(comes(two.url));
+    CHECK(here() == Titles{"Written at the Second"});
+    CHECK(two.titles("grace") == Titles{"Written at the Second"});
+    CHECK(one.titles("ada") == Titles{"From the Phone", "Later"});
     QTest::qWait(300);
+}
+
+TEST_CASE("an account from before 0.3.2 keeps the library there was, also when it is signed in to again")
+{
+    TempDir dir;
+    Config config(dir / "config.json");
+    SyncTarget a;
+    a.id = "old-id";
+    a.kind = "remote";
+    a.url = "https://Example.org:8642/";
+    a.username = "ada";
+    config.upsertTarget(a);
+    config.setActiveTarget(a.id);
+    config.set("/mobile/recent", Json::array({Json{{"library", 1}, {"key", "ABCD2345"}}}));
+    accounts::adopt(config);
+    CHECK(accounts::libraryDir(config) == "library");
+    auto b = a;
+    b.id = "b";
+    b.url = "https://other.example:1";
+    CHECK(accounts::idBefore(config, b).empty());
+    CHECK(accounts::show(config, b));  // a library of its own
+    auto theirs = accounts::libraryDir(config);
+    CHECK(startsWith(theirs, "library-"));
+    CHECK(config.get("/mobile/recent", 0).empty());
+    config.set("/mobile/lastSync", 77);
+    a.id = "new-id";
+    a.url = "https://example.org:8642";
+    CHECK(accounts::idBefore(config, a) == "old-id");  // (what was synced with it stays synced)
+    CHECK(accounts::show(config, a));
+    CHECK(accounts::libraryDir(config) == "library");
+    CHECK(config.get("/mobile/recent", 0).size() == 1);
+    CHECK(config.get("/mobile/lastSync", 1) == 0);
+    CHECK_FALSE(accounts::show(config, a));
+    CHECK(accounts::show(config, b));
+    CHECK(accounts::libraryDir(config) == theirs);
+    CHECK(config.get("/mobile/lastSync", 1) == 77);
+    config.set("/mobile/libraryDir", "../elsewhere");  // (nothing but one of them)
+    CHECK(accounts::libraryDir(config) == "library");
 }
 
 TEST_CASE("tools: what the syncs did, and both sides of a conflict")

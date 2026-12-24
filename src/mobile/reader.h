@@ -177,7 +177,7 @@ public:
 
     QVariantList annotationList() const;
     Q_INVOKABLE QVariantList outline() const;
-    Q_INVOKABLE void find(const QString& text, bool backwards);
+    Q_INVOKABLE void find(const QString& text, bool backwards, int from = -1);  // from a page; -1: the one in sight
     Q_INVOKABLE void clearFind();
     QRectF foundPlace() const { return foundPlace_; }
     QString findStatus() const { return findStatus_; }

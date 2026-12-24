@@ -14,7 +14,7 @@ namespace on::gui {
 FulltextIndexer::FulltextIndexer(QObject* parent) : QObject(parent)
 {
     timer_.setSingleShot(true);
-    connect(&timer_, &QTimer::timeout, this, [this] { run(false); });
+    connect(&timer_, &QTimer::timeout, this, [this] { run(clearNext_); });
     connect(&AppContext::get(), &AppContext::changed, this,
             [this](qint64, const QString& type, const QString& action, const QStringList&) {
                 if (type == "item" && action == "add")
@@ -41,9 +41,12 @@ void FulltextIndexer::rebuild() { run(true); }
 void FulltextIndexer::run(bool clear)
 {
     if (running_) {
-        schedule(10000);
+        clearNext_ = clearNext_ || clear;
+        timer_.start(clear ? 500 : 10000);
+        stop_ = stop_ || clear;  // (all of it is read again soon)
         return;
     }
+    clearNext_ = false;
     if (thread_.joinable())
         thread_.join();
     running_ = true;
@@ -83,7 +86,7 @@ void FulltextIndexer::run(bool clear)
                     continue;
                 auto key = jstr(job.att, "key");
                 auto md5 = lib.fileMd5(job.lib, key, path);
-                if (index.isIndexed(job.lib, key, md5))
+                if (index.isIndexed(job.lib, key, md5) || !index.begin(job.lib, key, md5))
                     continue;
                 std::string text;
                 int pages = 0;
@@ -92,7 +95,7 @@ void FulltextIndexer::run(bool clear)
                     if (ct == "application/pdf" || ct == "application/epub+zip") {
                         auto doc = pdf::Document::open(path);
                         pages = doc->pageCount();
-                        text = doc->fullText();
+                        text = doc->fullText(0, &stop_);
                     } else if (ct == "text/html") {
                         text = htmlToText(readFile(path));
                     } else {
@@ -100,6 +103,10 @@ void FulltextIndexer::run(bool clear)
                     }
                 } catch (const std::exception&) {
                     text.clear();
+                }
+                if (stop_) {
+                    index.remove(job.lib, key);  // (not read to its end)
+                    break;
                 }
                 index.store(job.lib, key, md5, text, pages);
                 ++indexed;

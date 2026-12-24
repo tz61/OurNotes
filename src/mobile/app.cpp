@@ -35,6 +35,7 @@
 #include "gui/note_html.h"
 #include "gui/rich_text_images.h"
 #include "gui/theme.h"
+#include "mobile/accounts.h"
 #include "mobile/covers.h"
 #include "ournotes/version.h"
 #include "sync/http_transport.h"
@@ -45,6 +46,8 @@ using gui::AppContext;
 using gui::jqs;
 using gui::qs;
 using gui::ss;
+
+static bool g_arrived = false;  // the window is a new one, for another server's library
 
 App* App::create(QQmlEngine*, QJSEngine*) { return new App; }
 
@@ -76,7 +79,7 @@ App::App(QObject* parent) : QObject(parent), items_(this)
         emit syncChanged();
     });
     connect(&sync_, &gui::SyncController::finished, this, [this](bool ok, const QString& summary) {
-        if (!next_.empty()) {  // (ended for another server's sake)
+        if (!next_.empty() || !signedIn()) {  // (ended for another server's sake, or signed out of it)
             QMetaObject::invokeMethod(this, &App::goOver, Qt::QueuedConnection);
             return;
         }
@@ -153,6 +156,8 @@ App::App(QObject* parent) : QObject(parent), items_(this)
     applyAppearance();
     chooseLibrary();
     loadItems();
+    if (g_arrived && signedIn())
+        QTimer::singleShot(0, this, [this] { sync_.syncNow(); });
 }
 
 void App::refresh()
@@ -669,6 +674,24 @@ QString App::goingOver() const
     return t ? shown(t->url) : QString();
 }
 
+static std::function<void()>& reopening()
+{
+    static std::function<void()> reopen;
+    return reopen;
+}
+void App::setReopen(std::function<void()> reopen) { reopening() = std::move(reopen); }
+
+QString App::arrival() { return std::exchange(g_arrived, false) ? shown(ss(server())) : QString(); }
+
+bool App::anythingUnsent() const
+{
+    auto& lib = AppContext::get().library();
+    for (auto& l : lib.libraries())
+        if (!lib.dirtyObjects(l.id).empty() || !lib.tombstones(l.id).empty())
+            return true;
+    return false;
+}
+
 void App::useAccount(const QString& id)
 {
     auto& config = AppContext::get().config();
@@ -676,22 +699,30 @@ void App::useAccount(const QString& id)
     if (!config.target(ss(id)) || (next_.empty() && active && active->id == ss(id)))
         return;
     next_ = ss(id);
-    if (sync_.isRunning()) {
+    if (sync_.isRunning())
         sync_.cancel();  // then finished()
-        emit accountChanged();
-        return;
-    }
-    goOver();
+    else if (signedIn() && !syncFailed_ && anythingUnsent())
+        sync_.syncNow();  // (or it would wait here until one is back; so it does if this fails)
+    else
+        return goOver();
+    emit accountChanged();
 }
 
 void App::goOver()
 {
     auto id = std::exchange(next_, {});
     auto& config = AppContext::get().config();
-    if (config.target(id)) {
+    bool another = false;
+    if (auto t = config.target(id)) {
         config.setActiveTarget(id);
-        config.set("/mobile/lastSync", 0);  // (that was with the other)
+        another = accounts::show(config, *t);
         config.save();
+    }
+    if (another && reopening()) {
+        g_arrived = true;
+        sync_.stopWatching();
+        reopening()();  // (soon: this goes with it)
+        return;
     }
     syncStatus_.clear();
     syncFailed_ = false;
@@ -722,11 +753,13 @@ void App::signIn(const QString& server, const QString& user, const QString& pass
     if (!url.contains("://"))
         url = "https://" + url;
     SyncTarget t;
-    t.id = AppContext::get().config().accountId(ss(url), ss(user.trimmed()));
     t.kind = "remote";
     t.url = ss(url);
     t.name = ss(QUrl(url).host());
     t.username = ss(user.trimmed());
+    t.id = accounts::idBefore(AppContext::get().config(), t);
+    if (t.id.empty())
+        t.id = AppContext::get().config().accountId(t.url, t.username);
     t.verifyTls = verifyTls;
     signingIn_ = true;
     emit accountChanged();
@@ -745,24 +778,26 @@ void App::signIn(const QString& server, const QString& user, const QString& pass
                 if (!self)
                     return;
                 self->signingIn_ = false;
-                bool another = false;
-                if (error.isEmpty()) {
-                    auto& config = AppContext::get().config();
-                    auto active = config.activeTarget();
-                    another = active && active->id != t.id;
-                    config.upsertTarget(t);
-                    config.setActiveTarget(another ? active->id : t.id);
-                    config.save();
-                    if (!another) {
-                        self->sync_.reloadSettings();
-                        self->sync_.syncNow();
-                    }
-                }
-                emit self->accountChanged();
-                if (!error.isEmpty())
+                if (!error.isEmpty()) {
+                    emit self->accountChanged();
                     emit self->signInFailed(error);
-                else if (another)
-                    emit self->accountAdded(qs(t.id), shown(t.url));
+                    return;
+                }
+                auto& config = AppContext::get().config();
+                auto active = config.activeTarget();
+                const bool another = active && active->id != t.id;
+                config.upsertTarget(t);
+                if (another)
+                    config.setActiveTarget(active->id);  // (until its library is there)
+                config.save();
+                emit self->accountChanged();
+                emit self->signedInTo(shown(t.url));
+                if (another) {
+                    self->useAccount(qs(t.id));
+                } else {
+                    self->next_ = t.id;
+                    self->goOver();
+                }
             },
             Qt::QueuedConnection);
     }).detach();
@@ -784,8 +819,8 @@ void App::signOut(const QString& id)
         if (auto other = config.activeTarget(); other && next_.empty())
             next_ = other->id;
         if (sync_.isRunning())
-            sync_.cancel();
-        if (next_.empty() || !sync_.isRunning())
+            sync_.cancel();  // then finished()
+        else
             goOver();
     }
     emit accountChanged();
