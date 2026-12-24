@@ -69,6 +69,7 @@ qt_add_qml_module(ournotes_mobile
         qml/Sheet.qml
         qml/TextDialog.qml
         qml/Toggle.qml
+        qml/TopList.qml
         qml/TranslationCard.qml
         qml/TopBar.qml)
 if(IOS)

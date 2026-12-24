@@ -101,8 +101,7 @@ Item {
                 }
             }
         }
-        ListView {
-            maximumFlickVelocity: 8000  // (iOS: 2500 without it)
+        TopList {
             id: list
             objectName: "collections"
             anchors.fill: parent

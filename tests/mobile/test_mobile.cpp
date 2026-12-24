@@ -1128,6 +1128,32 @@ TEST_CASE("the library: searching letter by letter, the field stays the one writ
     CHECK(rig.find("search") == search);
 }
 
+TEST_CASE("the drawer opens at its top, however much is in it")
+{
+    Rig rig(false);
+    for (int i = 0; i < 40; ++i)
+        rig.lib.createCollection(rig.library, "Collection " + std::to_string(i));
+    rig.lib.addTag(rig.library, {rig.addPaper("Paper")}, "read");
+    rig.begin();
+    auto* drawer = rig.find<QObject>("drawer");
+    auto first = [&] {
+        QMetaObject::invokeMethod(drawer, "open");
+        REQUIRE(QTest::qWaitFor([&] { return drawer->property("opened").toBool(); }));
+        QTest::qWait(100);
+        auto* list = rig.find("collections");
+        return list->property("contentY").toReal() - list->property("originY").toReal();
+    };
+    CHECK(first() == doctest::Approx(0));
+    rig.shot("drawer-many");
+    // a collection more while it is open, and the next time
+    rig.lib.createCollection(rig.library, "Another");
+    REQUIRE(QTest::qWaitFor([&] { return rig.app->collections().size() == 41; }));
+    CHECK(first() == doctest::Approx(0));
+    QMetaObject::invokeMethod(drawer, "close");
+    QTest::qWait(400);
+    CHECK(first() == doctest::Approx(0));
+}
+
 TEST_CASE("the library: back, out of a search, then of a tag, then of a collection")
 {
     Rig rig;

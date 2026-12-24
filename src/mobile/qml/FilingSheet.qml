@@ -18,7 +18,7 @@ Sheet {
         wanted.clear()
         open()
     }
-    onAboutToShow: rows.positionViewAtBeginning()
+    onAboutToShow: rows.again()
     onClosed: Qt.inputMethod.hide()
 
     readonly property string typed: wanted.typed.trim()
@@ -50,7 +50,7 @@ Sheet {
             App.setFiled(key, App.newCollection(name), true)
         }
         wanted.clear()
-        rows.positionViewAtBeginning()
+        rows.again()
     }
     function has(it) { return ofTags ? item.tags.includes(it.name) : item.collections.some(c => c.key === it.key) }
     function set(it, on) {
@@ -66,7 +66,7 @@ Sheet {
         x: Theme.pad
         width: parent.width - 2 * Theme.pad
         model: [qsTr("Tags"), qsTr("Collections")]
-        onChosen: { wanted.clear(); rows.positionViewAtBeginning() }
+        onChosen: { wanted.clear(); rows.again() }
     }
     SearchField {
         id: wanted
@@ -78,14 +78,13 @@ Sheet {
         EnterKey.type: Qt.EnterKeyDone
         onAccepted: filing.make()
     }
-    ListView {
+    TopList {
         id: rows
         objectName: "filingRows"
         anchors.fill: parent
         anchors.topMargin: wanted.y + wanted.height + 8
         clip: true
         boundsBehavior: Flickable.DragAndOvershootBounds
-        maximumFlickVelocity: 8000
         bottomMargin: 20 + window.safeBottom
         model: filing.all
         header: T.AbstractButton {

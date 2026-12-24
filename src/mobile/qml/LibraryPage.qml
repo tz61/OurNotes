@@ -71,43 +71,21 @@ AppPage {
             width: parent.width - aside.width
             height: parent.height
 
-            ListView {
-                maximumFlickVelocity: 8000  // (iOS: 2500 without it)
+            TopList {
                 id: list
                 objectName: "items"
                 anchors.fill: parent
                 anchors.rightMargin: window.safeRight
                 model: App.items
-                currentIndex: -1  // (one would take the focus from the field above it, as the items change)
                 topMargin: bar.height
                 bottomMargin: window.safeBottom + 24
                 cacheBuffer: 600
-                // how far it is from its top; below 0: pulled down
-                readonly property real gone: contentY - originY + topMargin
                 property bool pulls: false
                 onDraggingChanged: {
                     if (!dragging && pulls && App.signedIn && !App.syncing)
                         App.sync()
                 }
-                onGoneChanged: {
-                    if (dragging)
-                        pulls = gone < -84
-                    if (dragging || flicking)
-                        atTop = gone < 2
-                }
-                // The header grows and shrinks by what was read last, and the bar as the system's
-                // does: its top stays in sight, until a finger moves it
-                property bool atTop: true
-                function toTop() { if (atTop && !dragging && !flicking) contentY = originY - topMargin }
-                onTopMarginChanged: { toTop(); Qt.callLater(toTop) }
-                onOriginYChanged: { toTop(); Qt.callLater(toTop) }
-                onContentHeightChanged: { toTop(); Qt.callLater(toTop) }
-                onFlickEnded: atTop = gone < 2
-                onDragEnded: atTop = gone < 2
-                Connections {
-                    target: list.headerItem
-                    function onHeightChanged() { list.toTop(); Qt.callLater(list.toTop) }
-                }
+                onGoneChanged: if (dragging) pulls = gone < -84
 
                 header: Column {
                     width: list.width
