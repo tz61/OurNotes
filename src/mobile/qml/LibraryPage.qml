@@ -79,6 +79,7 @@ AppPage {
                 }
                 // (the header grows and shrinks by what was read last: its top stays in sight)
                 property bool atTop: true
+                onTopMarginChanged: if (atTop) positionViewAtBeginning()
                 onMovementEnded: atTop = gone < 2
                 Connections {
                     target: list.headerItem

@@ -151,6 +151,9 @@ AppPage {
             }
             view.show(true)
             pdf.savePlace(view.topY)
+            // (scrolled away from what was tapped: it is done with)
+            if (pdf.selectedKey !== "" && !dialog.visible && (frame.y > view.height || frame.y + frame.height < 0))
+                pdf.select("")
         }
     }
 

@@ -23,6 +23,8 @@ AppPage {
         id: flick
         anchors.fill: parent
         topMargin: bar.height
+        property real above: topMargin  // (it changes as the device is turned: the top stays in sight)
+        onTopMarginChanged: { if (contentY <= 2 - above) contentY = -topMargin; above = topMargin }
         contentWidth: width
         contentHeight: text.height + 48 + window.safeBottom
         readonly property real gone: contentY + topMargin
