@@ -136,7 +136,7 @@ Limits: push ≤ 1000 objects and ≤ 64 MiB of JSON; `changes` returns at most
 ### `GET /info` (no auth)
 
 ```json
-{"server": "ournotesd", "version": "0.3.4", "api": 1}
+{"server": "ournotesd", "version": "0.3.5", "api": 1}
 ```
 
 ### `POST /login` (no auth)
@@ -168,7 +168,20 @@ How the server is doing, and what it holds of the caller's libraries (servers be
 ```
 `disk` is the disk the server's data is on (`null` if it cannot be told); `database`
 and `files` are the server's, everyone's; the libraries' counts leave out what is
-deleted.
+deleted. `translation` (since 0.3.5) is `null`, or what the server has translated this
+month and may translate, in characters: `{"used": 1200, "limit": 480000}`.
+
+### `POST /translate`
+
+A text translated by Google's Cloud Translation API, with the key the server's owner has
+given it (`ournotesd translate-key`); the key is never sent to a client.
+```json
+{"text": "motion", "target": "zh-CN"}
+```
+→ `{"text": "运动", "source": "en", "target": "zh-CN"}`. `text` has at most 5000
+characters, `target` is a language as Google names it. 501: the server has no key (one
+before 0.3.5 answers 404); 429: its characters for this month are used up; 502: Google
+refuses, or is out of reach, with the reason in `error`.
 
 ### `GET /me`
 

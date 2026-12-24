@@ -27,6 +27,11 @@ struct Translated {
     QString error;             // empty: it went well
 };
 using Translate = std::function<formats::Translation(const std::string& text, const std::string& target)>;
+// What translates, as things are now (to be called on the main thread, the result on another):
+// the ournotesd server in use, if it has a key for that, so that every device gives the same;
+// where it has none or is out of reach, `otherwise`: Google Translate as its own page asks it,
+// unless told.
+Translate usualTranslate(Translate otherwise = {});
 // Goes online: from a worker thread. What is in `target` already is translated into `other`
 // (empty: there is none).
 Translated translateText(const std::string& text, const std::string& target, const Translate& translate,

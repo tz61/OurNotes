@@ -48,6 +48,7 @@ or `$XDG_DATA_HOME/ournotesd`), `~/Library/Application Support/ournotesd` (macOS
 | `serve [--host ADDR] [--port N] [--cert FILE --key FILE] [--max-upload-mb N] [--trusted-proxy ADDR]` | run the server (default `0.0.0.0:8642`, uploads up to 1024 MiB) |
 | `useradd NAME [--admin] [--password PW]` | create a user; prompts twice without echo, or reads one line from a pipe |
 | `passwd NAME [--password PW]` | change a password; revokes all of the user's tokens |
+| `translate-key [--limit N \| --status \| --remove]` | a key of Google's Cloud Translation API, asked for without echo: see [Translations](#translations) |
 | `userdel NAME [--delete-libraries]` | delete a user (refused while they own libraries, unless the flag is given) |
 | `users` | list users |
 | `token NAME [--device D]` | print a new access token (for scripts or clients without a login dialog) |
@@ -160,6 +161,26 @@ ExecStart=
 ExecStart=/usr/local/bin/ournotesd serve --data /var/lib/ournotesd --port 8642 \
     --cert ${CREDENTIALS_DIRECTORY}/cert --key ${CREDENTIALS_DIRECTORY}/key
 ```
+
+## Translations
+
+The apps translate words chosen in a PDF. With a key of Google's
+[Cloud Translation API](https://cloud.google.com/translate) the server does it for those
+signed in to it, so that the key is in one place and no app has it:
+
+1. In the Google Cloud console, enable the *Cloud Translation API* for a project (it needs a
+   billing account; the first 500,000 characters of a month are free) and create an **API key**
+   under *APIs & Services → Credentials*. Restrict it to that API, and to the server's IP
+   addresses (also its IPv6 address, if it has one).
+2. On the server, `ournotesd translate-key`, and paste it. It is tried once; no restart is
+   needed. As root, ournotesd switches to the account of the data directory, as for the other
+   commands.
+
+At most 480,000 characters a month are translated unless `--limit` says otherwise;
+`ournotesd translate-key --status` tells how many have been. The texts go from the app to the
+server and from there to Google. Every device signed in to the server uses it. Without a key,
+or while the server is out of reach, each translates as it can by itself: an iPhone or iPad
+(iOS 18 and later) on the device, the others as Google Translate's own page does.
 
 ## Data directory and backups
 

@@ -15,7 +15,7 @@ class QToolButton;
 
 namespace on::gui {
 
-// Text chosen in a PDF and its translation by Google Translate, small beside it (see
+// Text chosen in a PDF and its translation (gui/translation.h), small beside it (see
 // PdfView::translateSelection). Asked for on a thread of its own; until the answer comes,
 // "Translating…". The language it is translated into is chosen in its corner, and kept.
 class TranslationPopup : public QFrame {
@@ -24,7 +24,7 @@ public:
     explicit TranslationPopup(QWidget* parent);
 
     using Translator = std::function<formats::Translation(const std::string& text, const std::string& target)>;
-    static Translator& translator();  // formats::translate (tests put one of their own)
+    static Translator& translator();  // in place of the usual one (usualTranslate), for tests
 
     void translate(const QString& text);
     void cancel();  // hidden, and an answer still to come is not shown

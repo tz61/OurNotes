@@ -9,8 +9,8 @@
 
 namespace on::mobile {
 
-// Words out of a PDF, translated by Google Translate as on the desktop (gui/translation.h), on
-// iOS by the system itself (Google takes the app's requests there for automated ones): into
+// Words out of a PDF, translated as on the desktop (gui/translation.h): by the server, if it has
+// a key for Google Translate; else on iOS by the system itself, elsewhere as Google's page does: into
 // the language that was chosen, else into English; what is in it already, into the next of the
 // device's own languages (else an English paper would be given back as it is).
 class Translator : public QObject {
@@ -32,7 +32,7 @@ class Translator : public QObject {
     Q_PROPERTY(QString by READ by CONSTANT)  // whom it is translated by
 public:
     using QObject::QObject;
-    static gui::Translate& service();  // (tests put one of their own)
+    static gui::Translate& service();  // in place of the usual one, for tests
     static QStringList& deviceLanguages();  // as the user has put them in order
 
     bool busy() const { return busy_; }

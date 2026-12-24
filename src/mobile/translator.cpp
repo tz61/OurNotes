@@ -14,13 +14,7 @@ using gui::ss;
 
 gui::Translate& Translator::service()
 {
-    static gui::Translate s = [](const std::string& text, const std::string& target) {
-#ifdef Q_OS_IOS
-        return systemTranslate(text, target);
-#else
-        return formats::translate(text, target);
-#endif
-    };
+    static gui::Translate s;
     return s;
 }
 
@@ -67,6 +61,16 @@ void Translator::clear()
     ask();
 }
 
+// The server; then the system on iOS, elsewhere Google's own page's way
+static gui::Translate usual()
+{
+#ifdef Q_OS_IOS
+    return gui::usualTranslate(systemTranslate);
+#else
+    return gui::usualTranslate();
+#endif
+}
+
 void Translator::ask()
 {
     auto turn = ++turn_;
@@ -76,7 +80,7 @@ void Translator::ask()
     if (!busy_)
         return;
     QThreadPool::globalInstance()->start([self = QPointer<Translator>(this), turn, text = ss(text_), target = ss(target()),
-                                          other = ss(other()), service = service()] {
+                                          other = ss(other()), service = service() ? service() : usual()] {
         auto result = gui::translateText(text, target, service, other);
         QMetaObject::invokeMethod(QCoreApplication::instance(), [self, turn, result] {
             if (!self || self->turn_ != turn)
@@ -144,7 +148,7 @@ QVariantList Translator::languages() const
 QString Translator::by() const
 {
 #ifdef Q_OS_IOS
-    return tr("this device");
+    return tr("Google Translate through your server, or by this device");
 #else
     return "Google Translate";
 #endif

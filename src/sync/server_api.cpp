@@ -13,6 +13,7 @@
 #include <httplib.h>
 
 #include "ournotes/version.h"
+#include "sync/translation_service.h"
 
 namespace on::sync {
 
@@ -278,7 +279,21 @@ struct ApiServer::State {
         out["api"] = kApiVersion;
         out["uptime"] =
             std::chrono::duration_cast<std::chrono::seconds>(std::chrono::steady_clock::now() - started).count();
+        out["translation"] = nullptr;
+        if (opts.translation && opts.translation->configured())
+            out["translation"] = Json{{"used", opts.translation->used()}, {"limit", opts.translation->limit()}};
         sendJson(res, out);
+    }
+
+    void translate(const Request& req, Response& res, const ContentReader& reader)
+    {
+        authenticate(req, res);
+        auto body = readJson(reader, kMaxSmallBody);
+        if (!opts.translation)
+            throw SyncError("This server has no key for translations.", 501);
+        auto target = jstr(body, "target");
+        auto answer = opts.translation->translate(jstr(body, "text"), target);
+        sendJson(res, Json{{"text", answer.text}, {"source", answer.source}, {"target", target}});
     }
 
     void me(const Request& req, Response& res)
@@ -566,6 +581,7 @@ void ApiServer::mount(httplib::Server& svr)
     svr.Post(api + "/logout", ignoreBody(&State::logout));
     svr.Get(api + "/me", get(&State::me));
     svr.Get(api + "/status", get(&State::status));
+    svr.Post(api + "/translate", withBody(&State::translate));
     svr.Get(api + "/libraries", get(&State::listLibraries));
     svr.Get(lib, get(&State::getLibrary));
     svr.Put(lib, withBody(&State::putLibrary));
