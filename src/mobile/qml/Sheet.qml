@@ -18,6 +18,7 @@ T.Drawer {
     width: side ? Math.min(400, window.width * 0.45) : window.width
     height: side ? window.height : Math.min(window.height - window.safeTop - 24, window.height * share)
     dragMargin: 0  // (opened by a button only)
+    closePolicy: T.Popup.NoAutoClose  // (Qt would swallow Back and Escape, and close an interactive one only)
     padding: 0
     onAboutToShow: window.popup = sheet
     T.Overlay.modal: Rectangle {
@@ -53,6 +54,9 @@ T.Drawer {
         onTouched: sheet.close()
     }
     contentItem: Item {
+        focus: true
+        Keys.onBackPressed: sheet.close()
+        Keys.onEscapePressed: sheet.close()
         Item {
             z: 1
             width: parent.width

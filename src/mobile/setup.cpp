@@ -74,7 +74,8 @@ QString hanFont(const QStringList& languages)
         if (l.startsWith("ko"))
             return "Noto Sans CJK KR";
         if (l.startsWith("zh") || l.startsWith("yue"))
-            return l.contains("Hant") || l.endsWith("TW") || l.endsWith("HK") || l.endsWith("MO") ? "Noto Sans CJK TC" : "Noto Sans CJK SC";
+            return l.contains("Hant") || (!l.contains("Hans") && (l.endsWith("TW") || l.endsWith("HK") || l.endsWith("MO")))
+                       ? "Noto Sans CJK TC" : "Noto Sans CJK SC";
     }
     return "Noto Sans CJK SC";
 }

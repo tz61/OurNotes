@@ -23,7 +23,7 @@ AppPage {
         // The field being written in stays over the keyboard
         function follow() {
             const field = window.activeFocusItem
-            if (!page.visible || !field || window.keyboard <= 0)
+            if (!page.visible || !(field instanceof TextInput) || window.keyboard <= 0 || (window.popup && window.popup.visible))
                 return
             const y = field.mapToItem(contentItem, 0, 0).y, end = height - window.safeBottom - 16
             if (y >= 0 && y <= column.height && y + field.height > contentY + end)

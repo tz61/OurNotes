@@ -170,6 +170,7 @@ AppPage {
         Connections {
             target: Keyboard
             property real was: 0
+            Component.onCompleted: was = Keyboard.height
             function onHeightChanged() {
                 if (Keyboard.height > was && note.active) {
                     below.y = Keyboard.height - was

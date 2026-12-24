@@ -1161,6 +1161,28 @@ TEST_CASE("the drawer opens at its top, however much is in it")
     QMetaObject::invokeMethod(drawer, "close");
     QTest::qWait(400);
     CHECK(first() == doctest::Approx(0));
+    // moved with a trackpad it stays where it is, whatever comes
+    auto* list = rig.find("collections");
+    static QPointingDevice pad("pad", 77, QInputDevice::DeviceType::TouchPad, QPointingDevice::PointerType::Finger,
+                               QInputDevice::Capability::Position | QInputDevice::Capability::PixelScroll, 2, 0);
+    auto roll = [&](int by, Qt::ScrollPhase phase) {
+        QPointF at = rig.middle(list);
+        QWheelEvent e(at, rig.window->mapToGlobal(at), {0, by}, {0, by * 2}, Qt::NoButton, Qt::NoModifier, phase, false,
+                      Qt::MouseEventSynthesizedBySystem, &pad);
+        QCoreApplication::sendEvent(rig.window, &e);
+        QTest::qWait(10);
+    };
+    roll(0, Qt::ScrollBegin);
+    for (int i = 0; i < 12; ++i)
+        roll(-20, Qt::ScrollUpdate);
+    roll(0, Qt::ScrollEnd);
+    QTest::qWait(300);
+    const qreal there = list->property("contentY").toReal() - list->property("originY").toReal();
+    CHECK(there > 150);
+    rig.lib.createCollection(rig.library, "Zebra");
+    REQUIRE(QTest::qWaitFor([&] { return rig.app->collections().size() == 42; }));
+    QTest::qWait(100);
+    CHECK(list->property("contentY").toReal() - list->property("originY").toReal() == doctest::Approx(there));
 }
 
 TEST_CASE("a list in a sheet: a quick flick moves it, pulled down at its top it closes the sheet")
@@ -1204,6 +1226,17 @@ TEST_CASE("a list in a sheet: a quick flick moves it, pulled down at its top it 
     for (QPoint outside : {QPoint{200, 90}, QPoint{40, 30}}) {
         shown();
         rig.touch(outside);
+        CHECK(QTest::qWaitFor([&] { return !sheet->property("visible").toBool(); }, 1500));
+        if (sheet->property("visible").toBool())
+            QMetaObject::invokeMethod(sheet, "close");
+        QTest::qWait(400);
+        CHECK(rig.find("readerPage")->isVisible());
+    }
+    // by the keys
+    for (auto key : {Qt::Key_Back, Qt::Key_Escape}) {
+        CAPTURE(key);
+        shown();
+        QTest::keyClick(rig.window, key);
         CHECK(QTest::qWaitFor([&] { return !sheet->property("visible").toBool(); }, 1500));
         if (sheet->property("visible").toBool())
             QMetaObject::invokeMethod(sheet, "close");
@@ -1274,6 +1307,19 @@ TEST_CASE("iOS: with the keyboard told of, what is written stays over it, at onc
     auto* field = rig.find("password");
     CHECK(field->mapToScene({0, field->height()}).y() <= 560 - 300);
     CHECK(field->mapToScene({0, 0}).y() > 60);
+    // left before the keyboard goes: the page stays where it is
+    const qreal stood = field->mapToScene({0, 0}).y();
+    field->setFocus(false);
+    QTest::qWait(50);
+    CHECK(field->mapToScene({0, 0}).y() == doctest::Approx(stood));
+    // a note begun with a keyboard there already: its tools come up by what it grew only
+    QMetaObject::invokeMethod(rig.window, "openNote", Q_ARG(QVariant, qs(note)));
+    REQUIRE(QTest::qWaitFor([&] { return rig.find("noteEdit") && rig.find("noteEdit")->isVisible(); }));
+    QTest::qWait(500);
+    QMetaObject::invokeMethod(rig.find("noteEdit"), "clicked");
+    REQUIRE(QTest::qWaitFor([&] { return rig.find("noteTools")->isVisible(); }));
+    Keyboard::get().setHeight(345);
+    CHECK(rig.find("noteTools")->mapToScene({0, 0}).y() < 560 - 300);
     Keyboard::get().setHeight(0);
 }
 
@@ -1284,6 +1330,7 @@ TEST_CASE("Android: the font of Chinese characters is that of the device's langu
     CHECK(hanFont({"zh-CN", "zh"}) == "Noto Sans CJK SC");
     CHECK(hanFont({"zh-Hant-TW", "zh-TW"}) == "Noto Sans CJK TC");
     CHECK(hanFont({"zh-HK"}) == "Noto Sans CJK TC");
+    CHECK(hanFont({"zh-Hans-HK"}) == "Noto Sans CJK SC");
     CHECK(hanFont({"de-DE", "ko-KR"}) == "Noto Sans CJK KR");
 }
 
@@ -1315,6 +1362,31 @@ TEST_CASE("the library: back, out of a search, then of a tag, then of a collecti
     CHECK(rig.app->collection() == "");
     CHECK(rig.app->items()->rowCount() == 2);
     CHECK_FALSE(back());
+}
+
+TEST_CASE("the tags of an item, then the collections while the list glides: from their top")
+{
+    Rig rig(false);
+    auto key = rig.addPaper("Paper");
+    for (int i = 0; i < 60; ++i) {
+        rig.lib.createCollection(rig.library, "Collection " + std::to_string(i));
+        rig.lib.addTag(rig.library, {key}, "tag " + std::to_string(i));
+    }
+    rig.begin();
+    QMetaObject::invokeMethod(rig.window, "openDetails", Q_ARG(QVariant, qs(key)));
+    REQUIRE(QTest::qWaitFor([&] { return rig.find("addTag") && rig.find("addTag")->isVisible(); }));
+    QTest::qWait(400);
+    QMetaObject::invokeMethod(rig.find("addTag"), "clicked");
+    REQUIRE(QTest::qWaitFor([&] { return !rig.all("filingRow").isEmpty() && rig.find<QObject>("filing")->property("opened").toBool(); }));
+    auto* list = rig.find("filingRows");
+    rig.drag({200, 700}, {200, 420}, 4, 0);
+    QTest::qWait(60);
+    CHECK(list->property("moving").toBool());
+    auto* tabs = rig.find("filingTabs");
+    rig.touch(tabs->mapToScene({tabs->width() * 0.75, tabs->height() / 2}).toPoint());
+    QTest::qWait(700);
+    CHECK(tabs->property("current").toInt() == 1);
+    CHECK(list->property("contentY").toReal() - list->property("originY").toReal() == doctest::Approx(0).epsilon(0.5));
 }
 
 TEST_CASE("an item's tags and collections, changed on its page")
@@ -2056,7 +2128,8 @@ int main(int argc, char** argv)
     TempDir files;
     unpackResources(files.path);
     static QtMessageHandler before = qInstallMessageHandler([](QtMsgType type, const QMessageLogContext& c, const QString& m) {
-        if (type != QtDebugMsg && type != QtInfoMsg && (m.contains("qrc:") || m.contains(".qml")) && !m.contains("Protocol \"math\""))
+        if (type != QtDebugMsg && type != QtInfoMsg && (m.contains("qrc:") || m.contains(".qml")) && !m.contains("Protocol \"math\"")
+            && !m.contains("Material/SplitView.qml"))  // (Qt's own, as it goes)
             complaints << m;
         before(type, c, m);
     });
