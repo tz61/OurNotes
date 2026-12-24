@@ -30,6 +30,7 @@
 #include "gui/app_context.h"
 #include "gui/collection_tree.h"
 #include "gui/common.h"
+#include "gui/even_rows.h"
 #include "gui/icons.h"
 #include "gui/item_pane.h"
 #include "gui/note_editor.h"
@@ -243,6 +244,7 @@ LibraryView::LibraryView(QWidget* parent) : QWidget(parent)
     items_->setSortingEnabled(true);
     items_->sortByColumn(ItemsModel::Title, Qt::AscendingOrder);
     items_->setUniformRowHeights(true);
+    EvenRows::in(items_);
     items_->setDragEnabled(true);
     items_->setAcceptDrops(true);
     items_->setDropIndicatorShown(true);

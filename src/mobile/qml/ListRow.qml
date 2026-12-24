@@ -28,7 +28,10 @@ T.AbstractButton {
     signal remove()
     signal more()
     signal place()  // what was found, where it is
-    implicitHeight: Math.max(76, content.implicitHeight + 20)
+    // (every row the same, whatever its title: the lines under it stay in line from one to the
+    // next. A line's height is given, since that of Chinese would be another)
+    readonly property real titleLine: 21
+    implicitHeight: Math.max(80, content.implicitHeight + 18)
     Accessible.name: title
     background: Item {
         Rectangle {
@@ -113,7 +116,12 @@ T.AbstractButton {
             spacing: 4
             Text {
                 id: heading
+                objectName: "rowTitle"
                 Layout.fillWidth: true
+                Layout.preferredHeight: 2 * row.titleLine
+                verticalAlignment: Text.AlignVCenter
+                lineHeightMode: Text.FixedHeight
+                lineHeight: row.titleLine
                 text: row.title
                 textFormat: Text.PlainText
                 color: Theme.ink
@@ -125,6 +133,8 @@ T.AbstractButton {
             }
             RowLayout {
                 spacing: 5
+                Layout.preferredHeight: 16
+                Layout.maximumHeight: 16
                 Icon {  // the PDF is on the server only
                     visible: row.hasPdf && !row.here
                     name: "cloud-down"
@@ -132,7 +142,9 @@ T.AbstractButton {
                     color: Theme.faint
                 }
                 Text {
+                    objectName: "rowSubtitle"
                     Layout.fillWidth: true
+                    Layout.alignment: Qt.AlignBaseline
                     text: row.subtitle
                     textFormat: Text.PlainText
                     color: Theme.soft
@@ -141,6 +153,7 @@ T.AbstractButton {
                 }
                 Text {  // to the row's end, under the button there: no line more for it
                     objectName: "added"
+                    Layout.alignment: Qt.AlignBaseline
                     Layout.leftMargin: 5
                     Layout.rightMargin: row.more_ ? -33 : 0
                     text: row.added
@@ -182,7 +195,7 @@ T.AbstractButton {
         IconButton {  // its notes, other files, fields
             visible: row.more_
             Layout.alignment: Qt.AlignTop
-            Layout.topMargin: heading.lineCount === 1 && row.found !== "" ? -3 : 7  // beside the title, clear of the date under it
+            Layout.topMargin: 9 + row.titleLine - 22  // (its middle is the title's)
             objectName: "rowInfo"
             name: "info"
             label: qsTr("Details")

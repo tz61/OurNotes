@@ -39,6 +39,7 @@ class App : public QObject {
     Q_PROPERTY(QVariantList tags READ tags NOTIFY libraryChanged)  // {name, color}: those with one first, then the most used
     Q_PROPERTY(QStringList tagged READ tagged WRITE setTagged NOTIFY scopeChanged)  // only what has these
     Q_PROPERTY(QString query READ query WRITE setQuery NOTIFY scopeChanged)
+    Q_PROPERTY(int searchIn READ searchIn WRITE setSearchIn NOTIFY scopeChanged)  // 0 titles, authors and years, 1 every field, 2 PDFs too
     Q_PROPERTY(int sort READ sort WRITE setSort NOTIFY scopeChanged)
     Q_PROPERTY(QAbstractItemModel* items READ items CONSTANT)
     Q_PROPERTY(int revision READ revision NOTIFY revisionChanged)  // of the library: what shows items reads them again
@@ -89,6 +90,8 @@ public:
     void setTagged(const QStringList& tags);
     QString query() const { return query_; }
     void setQuery(const QString& query);
+    int searchIn() const { return (int)searchIn_; }
+    void setSearchIn(int where);
     int sort() const { return sort_; }
     void setSort(int sort);
     QAbstractItemModel* items() { return &items_; }
@@ -155,6 +158,12 @@ public:
     Q_INVOKABLE void signOut(const QString& id = {});
     // How another library is shown: all is made anew (Session)
     static void setReopen(std::function<void()> reopen);
+    // The system may end the app while it is away. What is shown (the collection, and the pages
+    // over the library as Main's pagesOpen() gives them) is kept as the app is left; at the next
+    // start the collection is there again, and the pages are given back, once: should one of them
+    // be what ended the app, the start after that is without them.
+    Q_INVOKABLE void keepPlace(const QString& pages);
+    Q_INVOKABLE QString placeKept();  // JSON; empty: none, or it was in another server's library
     // Said once, where one has come to: the server's address; empty: nowhere new
     Q_INVOKABLE QString arrival();
     Tools* tools() { return &tools_; }
@@ -189,6 +198,7 @@ public:
     gui::SyncController& controller() { return sync_; }
 
 signals:
+    void left();  // the app, for another or for the home screen: what was open has been saved
     void indexChanged();
     void openCollectionsChanged();
     void brightnessChanged();
@@ -211,6 +221,7 @@ private:
     void chooseLibrary();
     void loadItems();
     void goOver();
+    void comeBack();
     bool anythingUnsent() const;
 
     gui::SyncController sync_;
@@ -223,6 +234,8 @@ private:
     bool inTrash_ = false;
     QStringList tagged_;
     int sort_ = 0, revision_ = 0;
+    SearchMode searchIn_ = SearchMode::Everything;
+    QString placeKept_;
     bool signingIn_ = false, syncFailed_ = false;
     bool unsent_ = false;  // changed here since the last sync
     QString syncStatus_;

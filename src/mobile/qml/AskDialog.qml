@@ -35,7 +35,10 @@ T.Popup {
     parent: T.Overlay.overlay
     modal: true
     focus: true
+    property Item writes: null  // the field that has the keyboard as it opens
     onAboutToShow: { answered = false; window.opens(dialog) }
+    // (a menu that it was opened from gives the focus back to the page as it goes)
+    onOpened: if (writes && !writes.activeFocus) writes.forceActiveFocus()
     closePolicy: T.Popup.CloseOnEscape
     width: Math.min(parent.width - 32, 440)
     // (the keyboard counts to the unsafe area at the bottom)

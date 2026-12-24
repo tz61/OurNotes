@@ -18,6 +18,7 @@
 
 #include "gui/app_context.h"
 #include "gui/common.h"
+#include "gui/even_rows.h"
 #include "gui/fancy_progress.h"
 #include "gui/formats_actions.h"
 
@@ -137,6 +138,7 @@ MetadataProgressDialog::MetadataProgressDialog(int64_t libraryId, std::vector<Jo
     list_->setHeaderLabels({tr("PDF"), tr("Item"), tr("Found via")});
     list_->setRootIsDecorated(false);
     list_->setUniformRowHeights(true);
+    EvenRows::in(list_);
     list_->setIconSize(QSize(kIconSize, kIconSize));
     list_->setSelectionMode(QAbstractItemView::SingleSelection);
     list_->setFocusPolicy(Qt::NoFocus);

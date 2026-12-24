@@ -141,6 +141,7 @@ public:
     Q_INVOKABLE void cancel();
     Q_INVOKABLE bool tap(qreal x, qreal y, qreal reach);  // false: there was nothing there
     Q_INVOKABLE void selectWord(qreal x, qreal y);  // held
+    Q_INVOKABLE void extendSelection(qreal x, qreal y);  // from that word on, either way, as far as there
     Q_INVOKABLE void moveSelectionEnd(bool first, qreal x, qreal y);
     const QPolygonF& stroke() const { return stroke_; }
     qreal strokeWidth() const;  // of a new line, in points
@@ -283,7 +284,7 @@ private:
     std::set<QString> picturesAsked_;
     Tool tool_ = Select;
     QString selected_;
-    Selection selection_;
+    Selection selection_, word_;  // (word_: the one held, that a selection grows from)
     Drag drag_ = Drag::None;
     int dragPage_ = -1;
     QPointF dragStart_;

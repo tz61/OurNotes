@@ -23,13 +23,16 @@ bool isLineBreak(QChar c)
 
 } // namespace
 
+QString chosenTranslationTarget()
+{
+    auto* ctx = AppContext::tryGet();
+    return ctx ? qs(ctx->config().get("/translate/target", "").get<std::string>()) : QString();
+}
+
 QString translationTarget()
 {
-    if (auto* ctx = AppContext::tryGet()) {
-        auto code = ctx->config().get("/translate/target", "").get<std::string>();
-        if (!code.empty())
-            return qs(code);
-    }
+    if (auto code = chosenTranslationTarget(); !code.isEmpty())
+        return code;
     auto locale = QLocale::system();
     return qs(formats::translationLanguageFor(ss(locale.uiLanguages().value(0, locale.name()))));
 }
@@ -84,19 +87,21 @@ QString cleanForTranslation(const QString& text, int most, bool* cut)
     return out;
 }
 
-Translated translateText(const std::string& text, const std::string& target, const Translate& translate)
+Translated translateText(const std::string& text, const std::string& target, const Translate& translate,
+                         const std::string& other)
 {
     Translated t;
     try {
         t.answer = translate(text, target);
-        // already in the language asked for: into English then
-        if (formats::sameLanguage(t.answer.source, target) && !formats::sameLanguage(target, "en")) {
+        if (formats::sameLanguage(t.answer.source, target) && !other.empty() && !formats::sameLanguage(target, other)) {
             auto source = t.answer.source;
-            t.answer = translate(text, "en");
+            t.answer = translate(text, other);
             t.answer.source = source;
-            t.intoEnglish = true;
+            t.answer.target = other;
+            t.intoOther = true;
         }
     } catch (const std::exception& e) {
+        t = {};  // (what the first of two said is no translation)
         t.error = QString::fromUtf8(e.what());
     }
     return t;

@@ -20,7 +20,8 @@ Item {
         translator.clear()
         closed()
     }
-    Translator { id: translator; objectName: "translator" }
+    Translator { id: translator_; objectName: "translator" }
+    readonly property Translator translator: translator_
 
     visible: y < parent.height
     anchors.horizontalCenter: parent.horizontalCenter
@@ -69,7 +70,7 @@ Item {
                         width: parent.width - 42
                         elide: Text.ElideRight
                         anchors.verticalCenter: parent.verticalCenter
-                        text: translator.targetName
+                        text: translator.intoName
                         textFormat: Text.PlainText
                         color: Theme.accent
                         font.pixelSize: Theme.small
@@ -133,6 +134,14 @@ Item {
                 lineHeight: 1.15
                 wrapMode: Text.Wrap
             }
+            PillButton {
+                objectName: "translateThere"
+                visible: translator.error !== "" && !translator.busy
+                width: parent.width
+                kind: "quiet"
+                text: qsTr("Open in Google Translate")
+                onClicked: Qt.openUrlExternally(translator.page())
+            }
             Repeater {
                 model: translator.meanings
                 Row {
@@ -168,27 +177,5 @@ Item {
             }
         }
     }
-    Sheet {
-        id: languages
-        objectName: "languages"
-        title: qsTr("Translate Into")
-        list: names
-        ListView {
-            id: names
-            anchors.fill: parent
-            clip: true
-            maximumFlickVelocity: 8000
-            bottomMargin: window.safeBottom + 12
-            model: translator.languages
-            delegate: MenuRow {
-                required property var modelData
-                width: names.width
-                menu: languages
-                text: modelData.name
-                chosen: modelData.code === translator.target
-                onClicked: translator.target = modelData.code
-            }
-            T.ScrollIndicator.vertical: Slim {}
-        }
-    }
+    LanguageSheet { id: languages; objectName: "languages"; translator: translator_ }
 }

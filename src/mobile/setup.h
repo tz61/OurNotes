@@ -25,6 +25,7 @@ void addImages(QQmlEngine* engine, const fs::path& covers);
 #ifdef Q_OS_IOS
 // As many pictures a second as the screen shows; to be called before the QApplication is made
 void askForScreenRate();
+void hideHomeLine();  // iOS: the line at the bottom, away while the screen is not touched
 #endif
 
 } // namespace on::mobile

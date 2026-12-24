@@ -55,6 +55,7 @@ App::App(QObject* parent) : QObject(parent), items_(this)
 {
     auto& ctx = AppContext::get();
     sort_ = ctx.config().get("/mobile/sort", 0).get<int>();
+    searchIn_ = (SearchMode)std::clamp(ctx.config().get("/mobile/searchIn", (int)searchIn_).get<int>(), 0, 2);
     refreshTimer_.setSingleShot(true);
     refreshTimer_.setInterval(100);
     connect(&refreshTimer_, &QTimer::timeout, this, &App::refresh);
@@ -138,6 +139,8 @@ App::App(QObject* parent) : QObject(parent), items_(this)
         connect(app, &QGuiApplication::applicationStateChanged, this, [this](Qt::ApplicationState state) {
             // (once what else hears of it has saved what it had: a note, the page read, its time)
             QMetaObject::invokeMethod(this, [this, state] {
+                if (state != Qt::ApplicationActive)
+                    emit left();
                 if (signedIn() && (state == Qt::ApplicationActive || (unsent_ && !sync_.isRunning())))
                     sync_.syncNow();
             }, Qt::QueuedConnection);
@@ -159,6 +162,7 @@ App::App(QObject* parent) : QObject(parent), items_(this)
     connect(&reading_, &gui::ReadingTimer::changed, this, &App::readingChanged);
     applyAppearance();
     chooseLibrary();
+    comeBack();
     loadItems();
     if (g_arrived && signedIn())
         QTimer::singleShot(0, this, [this] { sync_.syncNow(); });
@@ -193,7 +197,7 @@ void App::chooseLibrary()
 
 void App::loadItems()
 {
-    items_.load(libraryId_, ss(collection_), tagged_, query_, (ItemsModel::Sort)std::clamp(sort_, 0, 3), inTrash_);
+    items_.load(libraryId_, ss(collection_), tagged_, query_, (ItemsModel::Sort)std::clamp(sort_, 0, 3), inTrash_, searchIn_);
 }
 
 QVariantList App::libraries() const
@@ -348,6 +352,19 @@ void App::setQuery(const QString& query)
     emit scopeChanged();
 }
 
+void App::setSearchIn(int where)
+{
+    if (where == searchIn() || where < 0 || where > 2)
+        return;
+    searchIn_ = (SearchMode)where;
+    auto& config = AppContext::get().config();
+    config.set("/mobile/searchIn", where);
+    config.save();
+    if (!query_.trimmed().isEmpty())
+        loadItems();
+    emit scopeChanged();
+}
+
 void App::setSort(int sort)
 {
     if (sort == sort_)
@@ -442,6 +459,7 @@ QVariantMap App::item(const QString& key) const
         if (!value.trimmed().isEmpty() && !elsewhere.count(f) && !elsewhere.count(b))
             fields << QVariantMap{{"name", qs(schema::fieldLabel(f))}, {"value", value}};
     }
+    const auto added = qs(isoToLocalDisplay(jstr(*d, "dateAdded")));  // "2026-12-23 19:12"
     QString pdf = pdfOf(key);
     QVariant reading;
     if (auto it = readAt.constFind(pdf); it != readAt.constEnd() && it->first > 1 && it->first <= it->second)
@@ -452,6 +470,7 @@ QVariantMap App::item(const QString& key) const
             {"type", qs(schema::typeLabel(type))},
             {"creators", creators.join(", ")},
             {"date", dateInWords(jqs(*d, "date"))},
+            {"added", dateInWords(added.section(' ', 0, 0)) + (added.contains(' ') ? ", " + added.section(' ', 1) : QString())},
             {"publication", qs(schema::getField(*d, "publicationTitle"))},
             {"abstract", jqs(*d, "abstractNote")},
             {"doi", jqs(*d, "DOI")},
@@ -799,6 +818,42 @@ static std::function<void()>& reopening()
     return reopen;
 }
 void App::setReopen(std::function<void()> reopen) { reopening() = std::move(reopen); }
+
+void App::keepPlace(const QString& pages)
+{
+    auto& config = AppContext::get().config();
+    Json place{{"dir", accounts::libraryDir(config)}, {"library", (int64_t)libraryId_}, {"collection", ss(collection_)},
+               {"trash", inTrash_}, {"tags", Json::array()}, {"pages", Json::parse(ss(pages), nullptr, false)}};
+    for (auto& t : tagged_)
+        place["tags"].push_back(ss(t));
+    if (config.get("/mobile/place") == place)
+        return;
+    config.set("/mobile/place", place);
+    config.save();
+}
+
+void App::comeBack()
+{
+    auto& config = AppContext::get().config();
+    auto place = config.get("/mobile/place");
+    if (!place.is_object())
+        return;
+    config.set("/mobile/place", nullptr);
+    config.save();
+    if (g_arrived || jstr(place, "dir") != accounts::libraryDir(config) || jint(place, "library") != libraryId_)
+        return;
+    auto collection = jstr(place, "collection");
+    if (!collection.empty() && AppContext::get().library().collection(libraryId_, collection))
+        collection_ = qs(collection);
+    inTrash_ = jbool(place, "trash");
+    for (auto& t : place.value("tags", Json::array()))
+        if (t.is_string())
+            tagged_ << qs(t.get<std::string>());
+    if (auto pages = place.value("pages", Json()); pages.is_array() && !pages.empty())
+        placeKept_ = qs(pages.dump());
+}
+
+QString App::placeKept() { return std::exchange(placeKept_, {}); }
 
 QString App::arrival() { return std::exchange(g_arrived, false) ? shown(ss(server())) : QString(); }
 

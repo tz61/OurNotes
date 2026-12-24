@@ -6,6 +6,7 @@ import OurNotesMobile
 ScrollPage {
     id: page
     objectName: "storagePage"
+    function again() { return ["StoragePage", {}] }
     title: qsTr("Storage and Sync Status")
     Component.onCompleted: App.tools.look()
     Connections {

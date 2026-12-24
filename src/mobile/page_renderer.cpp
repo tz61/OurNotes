@@ -1,6 +1,7 @@
 #include "mobile/page_renderer.h"
 
 #include <algorithm>
+#include <utility>
 
 #include "gui/theme.h"
 #include "pdf/document.h"
@@ -34,6 +35,15 @@ void PageRenderer::setQueue(std::deque<Request> requests)
     wake_.notify_all();
 }
 
+void PageRenderer::releaseMemory()
+{
+    {
+        std::lock_guard lock(mutex_);
+        release_ = true;
+    }
+    wake_.notify_all();
+}
+
 void PageRenderer::run()
 {
     std::unique_ptr<pdf::Document> doc;
@@ -47,9 +57,14 @@ void PageRenderer::run()
         {
             std::unique_lock lock(mutex_);
             rendering_ = false;
-            wake_.wait(lock, [this] { return stop_ || !queue_.empty(); });
+            wake_.wait(lock, [this] { return stop_ || release_ || !queue_.empty(); });
             if (stop_)
                 return;
+            if (std::exchange(release_, false)) {
+                lock.unlock();
+                doc->releaseMemory();
+                continue;
+            }
             r = queue_.front();
             queue_.pop_front();
             busy_ = r;

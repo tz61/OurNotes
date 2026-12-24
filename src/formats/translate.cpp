@@ -163,10 +163,7 @@ Translation translate(const std::string& text, const std::string& target)
     throw MetadataError("HTTPS is unavailable: this build of OurNotes was compiled without OpenSSL, so it cannot "
                         "translate.");
 #else
-    httplib::Client cli("https://translate.googleapis.com");
-    cli.set_connection_timeout(kTimeoutSeconds);
-    cli.set_read_timeout(kTimeoutSeconds);
-    cli.set_write_timeout(kTimeoutSeconds);
+    auto cli = connectTo("https://translate.googleapis.com", kTimeoutSeconds);
     // dt: the translation (t), a word's dictionary entries (bd), how it is said (rm);
     // hl: the parts of speech named in the target language; dj: JSON with names
     auto path = "/translate_a/single?client=gtx&sl=auto&tl=" + urlEncode(target) + "&hl=" + urlEncode(target) +
@@ -177,7 +174,8 @@ Translation translate(const std::string& text, const std::string& target)
     if (!res)
         throwNetworkError(res.error(), "translate.googleapis.com");
     if (res->status == 429 || res->status == 503)
-        throw MetadataError(std::string(kService) + " is refusing for now (too many requests). Please try again later.");
+        throw MetadataError(std::string(kService) + " does not answer OurNotes just now: it takes the request for an automated one. "
+                                                    "Its own page translates the text.");
     if (res->status != 200)
         throw MetadataError(std::string(kService) + " returned an error (HTTP " + std::to_string(res->status) + ").");
     auto t = parseGoogleTranslation(res->body);

@@ -9,6 +9,9 @@ T.Page {
     property real dim: 0        // 0..1: under a page that covers it
     property real reach: width  // how far from the left a swipe back may begin: everywhere
     property color ground: Theme.ground
+    // How it is opened again after the system ended the app: [its file, its properties] (see
+    // Main); null: it is not
+    function again() { return null }
     background: Rectangle {
         color: page.ground
         Rectangle {

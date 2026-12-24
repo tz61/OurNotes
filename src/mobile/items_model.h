@@ -28,7 +28,8 @@ public:
     QHash<int, QByteArray> roleNames() const override;
 
     void load(int64_t libraryId, const std::string& collection, const QStringList& tags, const QString& query, Sort sort,
-              bool trash = false);  // what is in the trash, in place of what is not
+              bool trash = false,  // what is in the trash, in place of what is not
+              SearchMode where = SearchMode::Everything);
     void fileChanged(const QString& attachment);  // downloaded, or replaced; empty: any may be
 
 private:
@@ -53,7 +54,7 @@ private:
     };
     const Found& found(const Row& r) const;
     Found look(const Row& r) const;
-    std::tuple<int64_t, std::string, QStringList, QString, Sort, bool> scope_{0, {}, {}, {}, ByAdded, false};
+    std::tuple<int64_t, std::string, QStringList, QString, Sort, bool, SearchMode> scope_{0, {}, {}, {}, ByAdded, false, SearchMode::Everything};
     std::vector<Row> rows_;
     mutable std::map<QString, Found> found_;  // by key, as they come into sight
 };

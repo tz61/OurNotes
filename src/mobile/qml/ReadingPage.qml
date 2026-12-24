@@ -6,6 +6,7 @@ import OurNotesMobile
 ScrollPage {
     id: page
     objectName: "readingPage"
+    function again() { return ["ReadingPage", {}] }
     title: qsTr("Reading Time")
     property int read: 0
     Connections { target: App; function onReadingChanged() { ++page.read } }

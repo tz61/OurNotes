@@ -1,23 +1,41 @@
-## Merry Christmas!
-
 ## What's new
 
-**On the phone and the tablet**
+**On the iPhone and iPad**
 
-- An item held, or swiped to the left: move it to another collection, or to the trash. Swiped
-  all the way, it is deleted at once. *Undo* takes either back
-- *Trash* and *Duplicate Items* are in the panel, under *All Items*. What is in the trash is
-  restored, or deleted for good after a question
-- Each item says when it was added, to the minute
-- Collections are closed until you open them, with a button at the other end of the row, apart
-  from the collection itself
-- A web page opens in the browser at a touch; ⓘ at the end of its row shows its details
-- Details of the paper you read are a button at the right end of the bar, not a line in the menu
-- *Find* in a PDF says which place it is of how many, such as 3/17
-- Long titles and names of libraries and collections go into two smaller lines before they are
-  cut short; on a small phone the bar over a PDF keeps room for the title
+- The app no longer ends itself when it is opened again after a while. One saw the last page for
+  a moment, then the home screen: the system had taken the connection to the server away
+- Words are translated by the device itself (iOS 18 and later), since Google refuses the app's
+  requests there. The first time, iOS asks to download the languages
+- The line at the bottom of the screen goes away while the screen is not touched
 
-The programs for the computer are as in 0.3.2. The server needs no update.
+**On every phone and tablet**
+
+- Opened again after the system ended it, the app is where it was left: the PDF at its place and
+  zoom, the note, the item
+- Adding a paper by DOI, arXiv ID, ISBN or PMID works, with its PDF. Until now each was refused,
+  because the app did not find the certificates to check the servers with
+- *Translate into* in the settings, English unless you choose another language. What is in it
+  already is translated into the next of your device's languages
+- While you read, scrolling takes the buttons away and no longer brings them back; a tap on the
+  page does. Two taps still zoom, and leave the buttons as they are
+- Hold a word and move on without lifting the finger: the selection follows
+- A search looks in titles, authors and years, in every field, or in everything with the text of
+  the PDFs: choose it under the search field
+- On a turned phone, a PDF is beside the camera and no longer under it; so are menus
+- A collection shows the items in it, as on the computer, and not those of the collections inside it
+- The page of an item says when it was published and when it was added, each by its name
+- The rows of the library are alike whatever the length of a title: authors and dates stay in line
+- A dialog opened from a menu has the keyboard at once
+
+**Everywhere**
+
+- Addresses of arXiv's web pages (`arxiv.org/html/...`) are recognised, not only those of the
+  abstract and the PDF; those of ar5iv and alphaXiv as well
+- On the computer, rows of a list are as high whatever is written in them: sorted so that a
+  Chinese title came first, the whole list was higher
+- A connection that is cut never ends the program
+
+The server needs no update.
 
 ## Downloads
 

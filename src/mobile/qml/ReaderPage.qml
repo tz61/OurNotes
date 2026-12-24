@@ -11,6 +11,10 @@ AppPage {
     property string mark: ""  // the annotation to open it at
     property string words: ""  // or words found in it, and the page they are on
     property int wordsPage: 0
+    property var back: null  // or as it was when the app was left
+    function again() {
+        return ["ReaderPage", placed ? { key: key, back: { x: docX(0), y: topY, fits: fits, zoom: zoom / fitZoom, bars: bars } } : { key: key, back: back }]
+    }
     // from the side only: the rest of the page is for the document
     reach: 32
 
@@ -21,9 +25,15 @@ AppPage {
     // (the whole page, or its text with a little room at its sides)
     property rect span: Qt.rect(0, 0, 0, 0)
     readonly property bool byText: App.fitsText && span.width > 0
-    readonly property real pageZoom: pdf.contentWidth > 0 ? flick.width / pdf.contentWidth : 1
-    readonly property real fitZoom: byText ? Math.max(pageZoom, Math.min(flick.width / (span.width + 2 * beside), pageZoom * 3)) : pageZoom
-    readonly property real fitX: byText ? Math.max(0, (span.x + span.width / 2) * fitZoom - flick.width / 2) : 0
+    // (between what is cut out of a turned phone's screen: words under a camera cannot be read. A
+    // page larger than that goes on under it, and can be moved out from there)
+    readonly property real clearLeft: window.safeLeft
+    readonly property real clear: Math.max(1, flick.width - window.safeLeft - window.safeRight)
+    onClearChanged: Qt.callLater(refit)
+    onClearLeftChanged: Qt.callLater(refit)
+    readonly property real pageZoom: pdf.contentWidth > 0 ? clear / pdf.contentWidth : 1
+    readonly property real fitZoom: byText ? Math.max(pageZoom, Math.min(clear / (span.width + 2 * beside), pageZoom * 3)) : pageZoom
+    readonly property real fitX: byText ? Math.max(0, (span.x + span.width / 2) * fitZoom - clear / 2) : 0
     readonly property real beside: 9  // points
     function fitText(on) {
         App.fitsText = on
@@ -35,7 +45,7 @@ AppPage {
         look()
     }
     function lookForText() { span = App.fitsText && pdf.ready ? pdf.textSpan() : Qt.rect(0, 0, 0, 0) }
-    readonly property real leftEdge: Math.max(0, (flick.width - pdf.contentWidth * zoom) / 2)
+    readonly property real leftEdge: clearLeft + Math.max(0, (clear - pdf.contentWidth * zoom) / 2)
     readonly property real topEdge: bar.height + 6
     readonly property real bottomEdge: window.safeBottom + 92
     property bool placed: false
@@ -70,10 +80,10 @@ AppPage {
     // Two taps: the column under them as wide as the screen; again: the page
     function zoomInto(x, y) {
         const column = zoom < fitZoom * 1.15 || zoom < pageZoom * 1.15 ? pdf.columnAt(docX(x), docY(y)) : Qt.rect(0, 0, 0, 0)
-        const to = column.width > 60 ? Math.min(flick.width / (column.width + 2 * beside), pageZoom * 4) : 0
+        const to = column.width > 60 ? Math.min(clear / (column.width + 2 * beside), pageZoom * 4) : 0
         if (to > zoom * 1.12) {
             // (the point that stays in its place while the column comes to have the screen's width)
-            const at = to * ((flick.contentX - leftEdge) / zoom - (column.x - beside)) / (1 - to / zoom)
+            const at = (clearLeft + to * ((flick.contentX - leftEdge) / zoom - (column.x - beside))) / (1 - to / zoom)
             zoomTo(at, y, to)
         } else {
             zoomTo(x, y, zoom < fitZoom * 1.15 ? pageZoom * 2 : fitZoom)
@@ -92,6 +102,16 @@ AppPage {
             mark = ""
             const found = words
             words = ""
+            const was = back
+            back = null
+            if (was) {
+                bars = was.bars
+                fits = was.fits
+                zoom = fits ? fitZoom : fitZoom * was.zoom
+                scrollTo(fits ? fitX : was.x * zoom + leftEdge, 6 + was.y * zoom)
+                look()
+                return
+            }
             const y = found !== "" ? pdf.pagePlace(wordsPage).y : last.y
             scrollTo(fitX, at ? 6 + at.y * zoom - flick.height * 0.25 : y > 0 ? 6 + y * zoom : 0)
             if (at)
@@ -119,8 +139,8 @@ AppPage {
     }
 
     // --- the bars ----------------------------------------------------------------------------
-    // Away while one reads on, back when one scrolls up; a tap on the page does both. They stay
-    // while there is something to do with them.
+    // Away while one reads: a scroll, up or down, takes them away and never brings them back. A
+    // tap on the page does both. They stay while there is something to do with them.
     property bool bars: true
     readonly property bool needed: !pdf.ready || pdf.tool !== Reader.Select || pdf.hasSelection || pdf.selectedKey !== "" || finding
     property bool finding: false
@@ -128,17 +148,25 @@ AppPage {
     // so that the title keeps some room
     readonly property bool scarce: width < 390 && pdf.editable && pdf.canUndo
     property real travel: 0
-    onNeededChanged: if (needed) bars = true
+    onNeededChanged: {
+        travel = 0
+        if (needed)
+            bars = true
+    }
     function travelled(dy) {
         if (dy === 0)
             return
-        travel = travel * dy < 0 ? dy : travel + dy
-        if (flick.contentY < 60)
-            bars = true
-        else if (travel > 80 && !needed)
+        travel += Math.abs(dy)
+        if (travel > 80 && !needed)
             bars = false
-        else if (travel < -60)
-            bars = true
+    }
+    // The first of two taps is a tap as well: what it does waits for the second a little. (One
+    // that comes later than that still finds the bars as they were before.)
+    Timer {
+        id: toggling
+        property bool were: true
+        interval: 180
+        onTriggered: if (!view.needed) view.bars = !were
     }
 
     // Goes on after the finger has let go, slowing down as iOS's own views do. (Flickable's own
@@ -341,7 +369,7 @@ AppPage {
         objectName: "flick"
         anchors.fill: parent
         interactive: false  // TouchArea scrolls it
-        contentWidth: Math.max(width, pdf.contentWidth * view.zoom)
+        contentWidth: Math.max(width, pdf.contentWidth * view.zoom + window.safeLeft + window.safeRight)
         contentHeight: Math.max(height, pdf.contentHeight * view.zoom + view.topEdge + view.bottomEdge)
         onContentXChanged: view.look()
         onContentYChanged: view.look()
@@ -392,7 +420,9 @@ AppPage {
             onDrawn: (x, y) => pdf.move(view.docX(x), view.docY(y))
             onDrawEnded: pdf.end()
             onDrawCancelled: pdf.cancel()
+            property bool toggles: false  // the bars, by the last tap
             onTapped: (x, y) => {
+                toggles = false
                 if (inkwell.shown) {
                     inkwell.shown = false
                     return
@@ -400,16 +430,25 @@ AppPage {
                 if (!pdf.tap(view.docX(x), view.docY(y), 10 / view.zoom)) {
                     if (translation.shown)
                         translation.close()
-                    else if (!view.needed)
-                        view.bars = !view.bars
+                    else if (!view.needed) {
+                        toggling.were = view.bars
+                        toggling.restart()
+                        toggles = true
+                    }
                 }
                 view.travel = 0
             }
             onDoubleTapped: (x, y) => {
+                if (toggles) {
+                    toggling.stop()
+                    view.bars = toggling.were
+                }
                 if (pdf.tool === Reader.Select)
                     view.zoomInto(x, y)
             }
-            onHeld: (x, y) => { if (pdf.tool === Reader.Select) pdf.selectWord(view.docX(x), view.docY(y)) }
+            // A word, and on from there without lifting the finger; afterwards its ends have handles
+            onHeld: (x, y) => { if (pdf.tool === Reader.Select) { pdf.clearSelection(); pdf.selectWord(view.docX(x), view.docY(y)) } }
+            onHeldMoved: (x, y) => { if (pdf.tool === Reader.Select) pdf.extendSelection(view.docX(x), view.docY(y)) }
             onPanned: (dx, dy) => {
                 glide.stop()
                 if (rail === 0) {
@@ -535,7 +574,7 @@ AppPage {
             Behavior on opacity { NumberAnimation { duration: Theme.quick } }
             width: choices.width + 16
             height: 52
-            x: Math.max(8, Math.min(parent.width - width - 8, (from.x + to.x + to.width) / 2 - width / 2))
+            x: Math.max(8 + window.safeLeft, Math.min(parent.width - width - 8 - window.safeRight, (from.x + to.x + to.width) / 2 - width / 2))
             y: over > (view.bars ? bar.height : window.safeTop) + 4 ? over
                 : Math.min(to.y + to.height + 30, parent.height - height - window.safeBottom - 16)
             Float { anchors.fill: parent; radius: 18 }
@@ -724,7 +763,7 @@ AppPage {
                 MenuRow { menu: menu; objectName: "listsRow"; visible: pdf.ready && !listsButton.visible; icon_: "contents"; text: qsTr("Contents and Annotations"); onClicked: lists.open() }
                 MenuRow { menu: menu; icon_: "moon"; text: qsTr("Dark Pages"); chosen: pdf.dark; onClicked: pdf.dark = !pdf.dark }
                 Brightness { objectName: "brightness"; width: parent.width; dark: pdf.dark }
-                MenuRow { menu: menu; icon_: "goto"; text: qsTr("Go to Page…"); onClicked: { pageNumber.text = ""; pageAsk.open(); pageNumber.forceActiveFocus() } }
+                MenuRow { menu: menu; objectName: "goToRow"; icon_: "goto"; text: qsTr("Go to Page…"); onClicked: { pageNumber.text = ""; pageAsk.open(); pageNumber.forceActiveFocus() } }
                 MenuRow { menu: menu; objectName: "fitText"; visible: pdf.ready; icon_: "fit"; text: qsTr("Fit to Text"); chosen: App.fitsText; onClicked: view.fitText(!App.fitsText) }
                 MenuRow { menu: menu; visible: !view.fits; icon_: "contents"; text: qsTr("Fit the Width"); onClicked: view.zoomTo(view.width / 2, view.height / 2, view.fitZoom) }
                 MenuRow { menu: menu; objectName: "sharePdf"; visible: pdf.ready; icon_: "share"; text: qsTr("Share…"); onClicked: pdf.share() }
@@ -1011,6 +1050,7 @@ AppPage {
         yes: qsTr("Go")
         readonly property int wanted: pdf.pageOf(pageNumber.text.trim())
         ready: wanted >= 0
+        writes: pageNumber
         onAccepted: view.goToPage(wanted)
         Field {
             id: pageNumber

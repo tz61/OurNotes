@@ -45,6 +45,7 @@ qt_add_qml_module(ournotes_mobile
         translator.cpp translator.h
     QML_FILES
         qml/Main.qml
+        qml/LanguageSheet.qml
         qml/LibraryPage.qml
         qml/LibraryPanel.qml
         qml/ItemPage.qml
@@ -89,9 +90,17 @@ qt_add_qml_module(ournotes_mobile
         qml/TranslationCard.qml
         qml/TopBar.qml)
 if(IOS)
-    target_sources(ournotes_mobile PRIVATE ios/keyboard.mm ios/photo_picker.mm ios/screen_rate.mm ios/share.mm ios/top_controller.h photo_picker.h)
-    set_source_files_properties(ios/keyboard.mm ios/photo_picker.mm ios/screen_rate.mm ios/share.mm PROPERTIES COMPILE_OPTIONS "-fobjc-arc" SKIP_PRECOMPILE_HEADERS ON)
+    target_sources(ournotes_mobile PRIVATE ios/home_line.mm ios/keyboard.mm ios/photo_picker.mm ios/screen_rate.mm ios/share.mm ios/system_translation.mm ios/top_controller.h photo_picker.h)
+    set_source_files_properties(ios/home_line.mm ios/keyboard.mm ios/photo_picker.mm ios/screen_rate.mm ios/share.mm ios/system_translation.mm PROPERTIES COMPILE_OPTIONS "-fobjc-arc" SKIP_PRECOMPILE_HEADERS ON)
     target_link_libraries(ournotes_mobile PUBLIC "-framework PhotosUI" "-framework UniformTypeIdentifiers" "-framework UIKit")
+    # The system's translation is for Swift only; a library of its own, that Qt's tools leave alone
+    enable_language(Swift)
+    add_library(ournotes_system_translation STATIC ios/translate.swift)
+    set_target_properties(ournotes_system_translation PROPERTIES XCODE_ATTRIBUTE_SWIFT_VERSION 5.0 AUTOMOC OFF AUTOUIC OFF AUTORCC OFF
+        COMPILE_OPTIONS ""  # (the C++ compiler's)
+        XCODE_ATTRIBUTE_SWIFT_OBJC_INTERFACE_HEADER_NAME "")
+    target_link_libraries(ournotes_mobile PUBLIC ournotes_system_translation "-L$(SDKROOT)/usr/lib/swift"
+        "-weak_framework Translation" "-weak_framework _Translation_SwiftUI")
 endif()
 target_include_directories(ournotes_mobile PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}")
 target_link_libraries(ournotes_mobile PUBLIC ournotes_mobile_shared ournotes_formats Qt6::Quick Qt6::QuickControls2)
@@ -147,6 +156,7 @@ if(IOS)
     target_sources(ournotes_app PRIVATE "${_assets}")
     set_source_files_properties("${_assets}" PROPERTIES MACOSX_PACKAGE_LOCATION Resources)
     set_target_properties(ournotes_app PROPERTIES
+        LINKER_LANGUAGE CXX  # (not Swift, for the part of it that is: its driver does not take the C++ compiler's options)
         MACOSX_BUNDLE TRUE
         MACOSX_BUNDLE_INFO_PLIST "${CMAKE_CURRENT_SOURCE_DIR}/ios/Info.plist.in"
         MACOSX_BUNDLE_GUI_IDENTIFIER "${OURNOTES_BUNDLE_ID}"

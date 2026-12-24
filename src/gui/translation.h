@@ -18,15 +18,18 @@ QString cleanForTranslation(const QString& text, int most = kMaxTranslated, bool
 
 // The language to translate into (Google's code): the one chosen, else the system's
 QString translationTarget();
+QString chosenTranslationTarget();  // empty: none has been
 void setTranslationTarget(const QString& code);
 
 struct Translated {
     formats::Translation answer;
-    bool intoEnglish = false;  // it was in the language asked for already
+    bool intoOther = false;  // it was in the language asked for already: into the other one
     QString error;             // empty: it went well
 };
 using Translate = std::function<formats::Translation(const std::string& text, const std::string& target)>;
-// Goes online: from a worker thread
-Translated translateText(const std::string& text, const std::string& target, const Translate& translate);
+// Goes online: from a worker thread. What is in `target` already is translated into `other`
+// (empty: there is none).
+Translated translateText(const std::string& text, const std::string& target, const Translate& translate,
+                         const std::string& other = "en");
 
 } // namespace on::gui

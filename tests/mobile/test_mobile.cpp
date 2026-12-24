@@ -16,6 +16,8 @@
 #include <QPainter>
 #include <QPointingDevice>
 #include <QQmlApplicationEngine>
+#include <QQmlContext>
+#include <QQmlProperty>
 #include <QQuickItem>
 #include <QQuickStyle>
 #include <QQuickTextDocument>
@@ -29,12 +31,14 @@
 #include <QTextLayout>
 #include <QtPlugin>
 
+#include <atomic>
 #include <map>
 #include <mutex>
 #include <random>
 #include <set>
 #include <thread>
 
+#include "core/fulltext.h"
 #include "core/sync/engine.h"
 #include "gui/app_context.h"
 #include "gui/theme.h"
@@ -44,6 +48,7 @@
 #include "core/reading_log.h"
 #include "mobile/adder.h"
 #include "mobile/app.h"
+#include "mobile/items_model.h"
 #include "mobile/keyboard.h"
 #include "mobile/note_editing.h"
 #include "mobile/page_items.h"
@@ -223,6 +228,15 @@ struct Rig {
         touch(at);
         QTest::qWait(30);
     }
+    // What the system says is cut out of the screen, or under its bars
+    void cutOut(QMarginsF margins)
+    {
+        QQmlProperty out(window, "SafeArea.additionalMargins", qmlContext(window));
+        REQUIRE(out.isValid());
+        REQUIRE(out.write(QVariant::fromValue(margins)));
+        QTest::qWait(50);
+        REQUIRE(window->property("safeLeft").toReal() == margins.left());
+    }
     // What is open over the page
     QObject* popup() const { return window->property("popup").value<QObject*>(); }
     void waitOpened()
@@ -330,8 +344,19 @@ TEST_CASE("library: items, search, collections, sorting, an item's page")
     CHECK(rig.app->collections().size() == 2);
     CHECK(rig.app->collections()[1].toMap()["depth"] == 1);
 
-    rig.app->setCollection(qs(collection));  // with what is in those inside it
+    rig.app->setCollection(qs(collection));  // its own: not what is in those inside it
+    CHECK(rig.app->items()->rowCount() == 0);
+    rig.app->setCollection(qs(inner));
     CHECK(rig.app->items()->rowCount() == 1);
+    rig.lib.addToCollection(rig.library, collection, {a});
+    rig.app->setCollection(qs(collection));
+    REQUIRE(QTest::qWaitFor([&] { return rig.app->items()->rowCount() == 1; }));
+    CHECK(rig.app->items()->index(0, 0).data(ItemsModel::KeyRole) == qs(a));
+    // searched, too
+    rig.app->setQuery("paper");
+    QTest::qWait(300);
+    CHECK(rig.app->items()->rowCount() == 0);
+    rig.app->setQuery("");
     rig.app->setCollection({});
     rig.find("search")->setProperty("text", "wombat");  // in a note of it
     REQUIRE(QTest::qWaitFor([&] { return rig.app->items()->rowCount() == 1; }));
@@ -582,6 +607,147 @@ TEST_CASE("reader: a finger highlights; the highlight is selected, recoloured, c
     CHECK(rig.annotations(pdf).empty());
 }
 
+TEST_CASE("reader: on a turned phone the page is between what is cut out of the screen")
+{
+    Rig rig;
+    std::string pdf;
+    rig.addPaper("Paper", 6, &pdf);
+    rig.openPdf(pdf);
+    auto* flick = rig.find("flick");
+    auto real = [&](const char* name) { return rig.view()->property(name).toReal(); };
+    auto left = [&] { return real("leftEdge") - flick->property("contentX").toReal(); };  // of the page, on the screen
+    auto right = [&] { return left() + rig.reader->property("contentWidth").toReal() * real("zoom"); };
+    CHECK(left() == doctest::Approx(0));
+    CHECK(right() == doctest::Approx(420));
+    QMetaObject::invokeMethod(rig.view(), "goToPage", Q_ARG(QVariant, 3));
+    QTest::qWait(250);
+    const qreal at = real("topY");
+    // turned: as wide as what is left, and at the same place
+    rig.window->resize(874, 402);
+    rig.cutOut({62, 0, 62, 21});
+    QTest::qWait(300);
+    CHECK(left() == doctest::Approx(62));
+    CHECK(right() == doctest::Approx(874 - 62));
+    CHECK(real("topY") == doctest::Approx(at).epsilon(0.01));
+    rig.shot("turned");
+    // larger, it can be moved until its ends are clear, and no further
+    QMetaObject::invokeMethod(rig.view(), "zoomAt", Q_ARG(QVariant, 437), Q_ARG(QVariant, 200), Q_ARG(QVariant, real("zoom") * 2));
+    QTest::qWait(100);
+    CHECK(left() < 0);
+    QMetaObject::invokeMethod(rig.view(), "scrollTo", Q_ARG(QVariant, -500), Q_ARG(QVariant, flick->property("contentY")));
+    CHECK(left() == doctest::Approx(62));
+    QMetaObject::invokeMethod(rig.view(), "scrollTo", Q_ARG(QVariant, 9000), Q_ARG(QVariant, flick->property("contentY")));
+    CHECK(right() == doctest::Approx(874 - 62));
+    QMetaObject::invokeMethod(rig.view(), "zoomAt", Q_ARG(QVariant, 437), Q_ARG(QVariant, 200), Q_ARG(QVariant, real("fitZoom")));
+    // the words as wide as the screen: they are clear, their margins need not be
+    rig.app->setFitsText(true);
+    QMetaObject::invokeMethod(rig.view(), "fitText", Q_ARG(QVariant, true));
+    QTest::qWait(300);
+    const auto span = rig.view()->property("span").toRectF();
+    REQUIRE(span.width() > 0);
+    CHECK(left() + span.left() * real("zoom") >= 62);
+    CHECK(left() + span.right() * real("zoom") <= 874 - 62);
+    rig.shot("turned-text");
+    // the camera at one side only
+    rig.cutOut({40, 0, 0, 21});
+    QTest::qWait(300);
+    CHECK(left() + span.left() * real("zoom") >= 40);
+    CHECK(left() + span.right() * real("zoom") <= 874);
+    rig.app->setFitsText(false);
+    QMetaObject::invokeMethod(rig.view(), "fitText", Q_ARG(QVariant, false));
+    QTest::qWait(200);
+    CHECK(left() == doctest::Approx(40));
+    CHECK(right() == doctest::Approx(874));
+    // a column under two taps
+    QMetaObject::invokeMethod(rig.view(), "zoomInto", Q_ARG(QVariant, 200), Q_ARG(QVariant, 200));
+    QTest::qWait(400);
+    CHECK(real("zoom") > 0);
+    // and upright again
+    rig.cutOut({0, 59, 0, 34});
+    rig.window->resize(402, 874);
+    QTest::qWait(300);
+    CHECK(rig.view()->property("byText").toBool() == false);
+}
+
+TEST_CASE("reader: from a held word on without lifting the finger, either way")
+{
+    Rig rig;
+    std::string pdf;
+    rig.addPaper("Paper", 0, &pdf);  // "Hello World from OurNotes", "second line of text"
+    rig.openPdf(pdf);
+    auto text = [&] { return ss(rig.reader->selectedText().simplified()); };
+    auto press = [&](QPoint at) { QTest::touchEvent(rig.window, rig.finger).press(++touchId, at, rig.window); };
+    auto move = [&](QPoint at) {
+        QTest::touchEvent(rig.window, rig.finger).move(touchId, at, rig.window);
+        QTest::qWait(10);
+    };
+    auto lift = [&](QPoint at) { QTest::touchEvent(rig.window, rig.finger).release(touchId, at, rig.window); };
+    const qreal zoom = rig.view()->property("zoom").toReal(), top = rig.view()->property("topY").toReal();
+    const QPoint hello = rig.at(90, 85), world = rig.at(165, 85), ournotes = rig.at(300, 85), below = rig.at(110, 125);
+
+    press(world);
+    REQUIRE(QTest::qWaitFor([&] { return rig.reader->hasSelection(); }));
+    CHECK(text() == "World");
+    move(world + QPoint(3, 2));  // (a finger is never quite still)
+    CHECK(text() == "World");
+    move((world + ournotes) / 2);
+    move(ournotes);
+    CHECK(startsWith(text(), "World from O"));
+    CHECK(rig.find("bubble")->opacity() < 0.05);  // (not under the finger)
+    move(below);  // the next line
+    CHECK(text().find("OurNotes sec") != std::string::npos);
+    move(world);
+    CHECK(text() == "World");
+    move(hello);  // and to the left: the word stays whole
+    CHECK(endsWith(text(), "lo World"));
+    lift(hello);
+    CHECK(endsWith(text(), "lo World"));
+    REQUIRE(QTest::qWaitFor([&] { return rig.find("bubble")->opacity() == 1; }));
+    rig.shot("held-on");
+    // nothing else has moved, and the handles go on from there
+    CHECK(rig.view()->property("zoom").toReal() == zoom);
+    CHECK(rig.view()->property("topY").toReal() == top);
+    QPoint end = rig.middle(rig.find("lastHandle"));
+    rig.drag(end, end + (ournotes - world));
+    CHECK(text().find("World from") != std::string::npos);
+    rig.touch(rig.at(300, 600));
+    REQUIRE(QTest::qWaitFor([&] { return !rig.reader->hasSelection(); }));
+
+    // the second of two taps, held: sooner, and on from there; no zoom
+    QTest::qWait(400);
+    QElapsedTimer clock;
+    rig.touch(world);
+    QTest::qWait(60);
+    press(world);
+    clock.start();
+    REQUIRE(QTest::qWaitFor([&] { return rig.reader->hasSelection(); }));
+    CHECK(clock.elapsed() < 420);
+    move((world + ournotes) / 2);
+    move(ournotes);
+    lift(ournotes);
+    CHECK(startsWith(text(), "World from O"));
+    QTest::qWait(300);
+    CHECK(rig.view()->property("zoom").toReal() == zoom);
+    // two taps still zoom
+    rig.touch(rig.at(300, 600));
+    QTest::qWait(400);
+    rig.touch(rig.at(300, 300));
+    QTest::qWait(60);
+    rig.touch(rig.at(300, 300));
+    CHECK(QTest::qWaitFor([&] { return std::abs(rig.view()->property("zoom").toReal() - zoom) > zoom * 0.1; }));
+    CHECK_FALSE(rig.reader->hasSelection());
+    // where there are no words: nothing to go on from
+    QTest::qWait(500);
+    const QPoint bare = rig.window->contentItem()->mapToGlobal(QPointF(200, 700)).toPoint() - rig.window->position();
+    press(bare);
+    QTest::qWait(700);
+    if (!rig.reader->hasSelection()) {
+        move(bare - QPoint(40, 200));
+        CHECK_FALSE(rig.reader->hasSelection());
+    }
+    lift(bare - QPoint(40, 200));
+}
+
 TEST_CASE("reader: a held word is selected, its ends moved, and marked")
 {
     Rig rig;
@@ -637,6 +803,9 @@ TEST_CASE("reader: chosen words are translated, at the bottom of the page")
         // the next words as well; what went wrong is said
         rig.reader->selectWord(165, 85);
         REQUIRE(QTest::qWaitFor([&] { return shown() == "no network"; }));
+        CHECK(rig.find("translateThere")->isVisible());  // (Google's own page)
+        QTest::qWait(300);
+        rig.shot("translation-refused");
         // into another language, kept
         rig.reader->selectWord(90, 85);
         REQUIRE(QTest::qWaitFor([&] { return shown() == QString::fromUtf8("你好"); }));
@@ -2164,6 +2333,81 @@ TEST_CASE("the library: back, out of a search, then of a tag, then of a collecti
     CHECK_FALSE(back());
 }
 
+TEST_CASE("the library: searched by title, in every field, or in all there is; as it was chosen")
+{
+    Rig rig(false);
+    std::string pdf, marked;
+    auto titled = rig.addPaper("Ether and motion", 0, &pdf);
+    auto abstract = rig.addPaper("Another", 0);
+    rig.lib.updateItem(rig.library, abstract, [](Json& d) { d["abstractNote"] = "It is about ether."; });
+    auto noted = rig.addPaper("With a note", 0);
+    rig.lib.createNote(rig.library, "<p>Ether is the title of this note</p>", noted);
+    auto highlighted = rig.addPaper("With a mark", 0, &marked);
+    rig.lib.createItem(rig.library, Json{{"itemType", "annotation"}, {"parentItem", marked}, {"annotationType", "highlight"},
+        {"annotationText", "the ether"}, {"annotationColor", "#ffd400"}, {"annotationPageLabel", "1"}, {"annotationSortIndex", "00000|000000|00000"},
+        {"annotationPosition", R"({"pageIndex":0,"rects":[[72,600,200,640]]})"}});
+    auto inside = rig.addPaper("Only in its PDF", 0, &pdf);
+    rig.lib.fulltext().store(rig.library, pdf, "md5", "ether in the text", 1);
+    auto byAuthor = rig.addPaper("By somebody", 0);
+    rig.lib.updateItem(rig.library, byAuthor, [](Json& d) {
+        d["creators"].push_back(Json{{"creatorType", "author"}, {"firstName", "B."}, {"lastName", "Second"}});
+        d["creators"].push_back(Json{{"creatorType", "author"}, {"firstName", "C."}, {"lastName", "Etherington"}});
+        d["abstractNote"] = "Nothing on ether.";
+    });
+    rig.begin();
+    using Keys = std::set<std::string>;
+    auto listed = [&] {
+        QTest::qWait(300);
+        Keys keys;
+        auto* m = rig.app->items();
+        for (int i = 0; i < m->rowCount(); ++i)
+            keys.insert(ss(m->index(i, 0).data(ItemsModel::KeyRole).toString()));
+        return keys;
+    };
+    auto says = [&](const std::string& key) {
+        auto* m = rig.app->items();
+        for (int i = 0; i < m->rowCount(); ++i)
+            if (ss(m->index(i, 0).data(ItemsModel::KeyRole).toString()) == key)
+                return ss(m->index(i, 0).data(ItemsModel::FoundRole).toString());
+        return std::string("not listed");
+    };
+    auto* choice = rig.find("searchIn");
+    REQUIRE(choice);
+    CHECK_FALSE(choice->isVisible());
+    CHECK(rig.app->searchIn() == 2);
+    // it comes with the field
+    rig.touch("search");
+    REQUIRE(QTest::qWaitFor([&] { return choice->isVisible() && choice->parentItem()->height() > 47; }));
+    for (char c : std::string("ether"))
+        QTest::keyClick(rig.window, c);
+    CHECK(listed() == Keys{titled, abstract, noted, highlighted, inside, byAuthor});
+    CHECK(says(inside).find("On page 1") != std::string::npos);
+    rig.shot("search-in-all");
+    auto choose = [&](int i) {
+        const auto at = rig.place(choice);
+        rig.touch(QPointF(at.left() + at.width() * (i + 0.5) / 3, at.center().y()).toPoint());
+        REQUIRE(QTest::qWaitFor([&] { return rig.app->searchIn() == i; }));
+        CHECK(rig.find("search")->hasActiveFocus());  // (one goes on writing)
+    };
+    choose(0);
+    CHECK(listed() == Keys{titled, byAuthor});
+    CHECK(says(titled) == "");
+    CHECK(says(byAuthor).find("By") == 0);  // (not its abstract, where nobody looked)
+    rig.shot("search-in-titles");
+    choose(1);
+    CHECK(listed() == Keys{titled, abstract, noted, highlighted, byAuthor});
+    CHECK(says(abstract).find("In the abstract") == 0);
+    CHECK(says(noted).find("In a note") == 0);
+    rig.shot("search-in-fields");
+    // kept; away with the search
+    rig.touch("searchCancel");
+    REQUIRE(QTest::qWaitFor([&] { return !choice->isVisible(); }));
+    CHECK(listed().size() == 6);
+    CHECK(rig.config.get("/mobile/searchIn", 2).get<int>() == 1);
+    rig.app->setQuery("ether");
+    CHECK(listed().size() == 5);
+}
+
 TEST_CASE("the tags of an item, then the collections while the list glides: from their top")
 {
     Rig rig(false);
@@ -2187,6 +2431,75 @@ TEST_CASE("the tags of an item, then the collections while the list glides: from
     QTest::qWait(700);
     CHECK(tabs->property("current").toInt() == 1);
     CHECK(list->property("contentY").toReal() - list->property("originY").toReal() == doctest::Approx(0).epsilon(0.5));
+}
+
+TEST_CASE("the rows of the library are alike, whatever the length of the title: what is under it stays in line")
+{
+    Rig rig;
+    std::vector<std::string> keys = {
+        rig.addPaper("Short"),
+        rig.addPaper("A title that is so long that it goes on in a second line, and is cut short there because even that is not enough for it"),
+        rig.addPaper("\u4eff\u751f\u5730\u96f7\u4eba\u65e0\u6cd5\u89e6\u78b0\u7535\u5b50\u6ef4\u8721\u718a"),
+        rig.addPaper("\u4eff\u751f\u5730\u96f7\u4eba\u65e0\u6cd5\u89e6\u78b0\u7535\u5b50\u6ef4\u8721\u718a\uff0c\u4eff\u751f\u5730\u96f7\u4eba\u65e0\u6cd5\u89e6\u78b0\u7535\u5b50\u6ef4\u8721\u718a"),
+        rig.addPaper("By somebody"),
+    };
+    rig.lib.updateItem(rig.library, keys[4], [](Json& d) {
+        d["creators"] = Json::array({Json{{"creatorType", "author"}, {"name", "\u5b81\u6ce2\u97f3\u6e38\u540c\u597d\u4f1a"}}});
+    });
+    QTest::qWait(500);
+    auto part = [&](const std::string& key, const char* name) {
+        QList<QQuickItem*> todo{rig.row(key)};
+        while (!todo.isEmpty()) {
+            auto* item = todo.takeFirst();
+            if (item->objectName() == name)
+                return item;
+            todo += item->childItems();
+        }
+        FAIL("no such part");
+        return (QQuickItem*)nullptr;
+    };
+    auto from = [&](const std::string& key, const char* name) { return rig.place(part(key, name)).top() - rig.place(rig.row(key)).top(); };
+    auto baseline = [&](const std::string& key, const char* name) { return from(key, name) + part(key, name)->baselineOffset(); };
+    auto middle = [&](const std::string& key, const char* name) { return from(key, name) + part(key, name)->height() / 2; };
+    CHECK(part(keys[0], "rowTitle")->property("lineCount").toInt() == 1);
+    CHECK(part(keys[1], "rowTitle")->property("lineCount").toInt() == 2);
+    for (auto& key : keys) {
+        INFO(key);
+        CHECK(rig.row(key)->height() == 80);
+        CHECK(baseline(key, "added") == doctest::Approx(baseline(keys[0], "added")).epsilon(0.02));
+        CHECK(baseline(key, "rowSubtitle") == doctest::Approx(baseline(key, "added")).epsilon(0.02));
+        CHECK(middle(key, "rowInfo") == doctest::Approx(middle(key, "rowTitle")).epsilon(0.02));
+    }
+    rig.shot("rows-alike");
+}
+
+TEST_CASE("an item's page says when it was published and when it was added, each by its name")
+{
+    Rig rig;
+    auto key = rig.addPaper("Paper");
+    rig.lib.updateItem(rig.library, key, [](Json& d) {
+        d["date"] = "2017-06-12";
+        d["publicationTitle"] = "A Journal";
+        d["dateAdded"] = "2026-12-24T19:02:33Z";
+    });
+    auto shown = ss(qs(isoToLocalDisplay("2026-12-24T19:02:33Z")).section(' ', 1));  // (in this computer's time zone)
+    auto open = [&](const std::string& which) {
+        rig.call("openDetails", which);
+        REQUIRE(QTest::qWaitFor([&] { return rig.find("itemDates") != nullptr; }));
+        QTest::qWait(400);
+        return ss(rig.find("itemDates")->property("text").toString());
+    };
+    auto dates = open(key);
+    CHECK(startsWith(dates, "Published 12 June 2017\nAdded "));
+    CHECK(endsWith(dates, " December 2026, " + shown));
+    rig.shot("item-dates");
+    rig.call("back");
+    QTest::qWait(450);
+    // without a date of its own: when it was added alone
+    auto note = jstr(rig.lib.createNote(rig.library, "<p>A note</p>"), "key");
+    dates = open(note);
+    CHECK(startsWith(dates, "Added "));
+    CHECK(dates.find('\n') == std::string::npos);
 }
 
 TEST_CASE("an item's tags and collections, changed on its page")
@@ -2599,6 +2912,9 @@ TEST_CASE("reader: a key after a button; Find in the menu; back closes the colou
     QTest::qWait(400);
     CHECK(rig.annotations(pdf).size() == 2);  // (a page on, no second undo)
     CHECK(y() > before + 400);
+    CHECK_FALSE(rig.view()->property("bars").toBool());  // (read on: they are away until a tap)
+    rig.view()->setProperty("bars", true);
+    QTest::qWait(300);
     // no room for the button: it is in the menu
     CHECK_FALSE(rig.find("findButton")->isVisible());
     rig.touch("readerMenu");
@@ -2631,6 +2947,100 @@ TEST_CASE("reader: a key after a button; Find in the menu; back closes the colou
     CHECK_FALSE(rig.find("colors")->property("shown").toBool());
     QTest::qWait(500);
     CHECK(rig.find("readerPage"));
+}
+
+TEST_CASE("translated into English, and English into the device's other language; the choice in the settings")
+{
+    std::vector<std::string> asked;
+    std::atomic<bool> fails{false};
+    auto before = std::exchange(Translator::service(), [&](const std::string& text, const std::string& target) {
+        if (fails && target != "en")
+            throw Error("not into that");
+        QMetaObject::invokeMethod(qApp, [&asked, target] { asked.push_back(target); }, Qt::QueuedConnection);
+        formats::Translation t;
+        t.text = target + " of " + text;
+        t.source = "en";
+        t.target = target;
+        return t;
+    });
+    auto device = Translator::deviceLanguages();
+    using Asked = std::vector<std::string>;
+    auto name = [](const char* code) { return qs(formats::languageName(code)); };
+    {
+        Rig rig;
+        std::string pdf;
+        rig.addPaper("Paper", 0, &pdf);
+        auto said = [&] {
+            QStringList all;
+            for (auto* i : rig.find("translationCard")->findChildren<QQuickItem*>())
+                if (i->isVisible() && i->property("text").isValid())
+                    all << i->property("text").toString();
+            return all.join('|');
+        };
+        auto translates = [&](const char* expected) {
+            asked.clear();
+            rig.openPdf(pdf);
+            rig.reader->selectWord(90, 85);
+            rig.touch("translateSelection");
+            CHECK(QTest::qWaitFor([&] { return rig.find("translation")->property("text") == QString(expected) + " of Hello"; }));
+            QTest::qWait(300);
+        };
+        auto leave = [&] {
+            for (int i = 0; i < 5 && rig.find("readerPage"); ++i) {
+                rig.call("back");
+                QTest::qWait(450);
+            }
+        };
+        // English first, then Chinese: an English word comes in Chinese
+        Translator::deviceLanguages() = {"en-US", "zh-Hans-US"};
+        translates("zh-CN");
+        CHECK(asked == Asked{"en", "zh-CN"});
+        CHECK(said().contains("into " + name("zh-CN")));
+        rig.shot("translated-other");
+        leave();
+        // the second of the two went wrong: that alone is said, and there is nothing to copy
+        fails = true;
+        rig.openPdf(pdf);
+        rig.reader->selectWord(90, 85);
+        rig.touch("translateSelection");
+        CHECK(QTest::qWaitFor([&] { return rig.find("translation")->property("text") == "not into that"; }));
+        CHECK_FALSE(said().contains("already"));
+        CHECK_FALSE(rig.find("translationCopy")->isEnabled());
+        fails = false;
+        leave();
+        // nothing but English: it is said
+        Translator::deviceLanguages() = {"en-US", "en-GB"};
+        translates("en");
+        CHECK(asked == Asked{"en"});
+        CHECK(said().contains("choose another language"));
+        rig.shot("translated-same");
+        leave();
+        // another one, in the settings; kept, and shown there
+        rig.call("openSettings");
+        QTest::qWait(500);
+        CHECK(rig.find("translateTo")->property("value") == name("en"));
+        auto* page = rig.find("settingsPage");
+        for (auto* f : page->findChildren<QQuickItem*>())
+            if (f->inherits("QQuickFlickable") && f->height() > 400)
+                f->setProperty("contentY", rig.find("translateTo")->mapToItem(f, {0, 0}).y() + f->property("contentY").toReal() - 300);
+        QTest::qWait(200);
+        rig.shot("settings-translation");
+        rig.touch("translateTo");
+        rig.waitOpened();
+        QTest::qWait(400);
+        rig.shot("settings-languages");
+        rig.touch("language-ja");
+        REQUIRE(QTest::qWaitFor([&] { return rig.popup() == nullptr; }));
+        CHECK(rig.find("translateTo")->property("value") == name("ja"));
+        CHECK(rig.config.get("/translate/target", "").get<std::string>() == "ja");
+        rig.call("back");
+        QTest::qWait(500);
+        translates("ja");
+        CHECK(asked == Asked{"ja"});
+        CHECK_FALSE(said().contains("already"));
+    }
+    Translator::service() = before;
+    Translator::deviceLanguages() = device;
 }
 
 TEST_CASE("narrow phones: a translation's languages beside its buttons, the state of the sync beside the bar's")
@@ -2906,6 +3316,180 @@ TEST_CASE("a finger from the left side takes a page back, and is followed by it"
     CHECK(rig.window->isVisible());
 }
 
+TEST_CASE("a dialog opened from a menu can be written in at once")
+{
+    Rig rig;
+    std::string pdf;
+    rig.addPaper("Paper", 12, &pdf);
+    auto writes = [&](const char* field) {  // also once the menu has gone, and given back the focus it had
+        REQUIRE(QTest::qWaitFor([&] { return rig.find(field) && rig.find(field)->isVisible(); }));
+        QTest::qWait(700);
+        INFO(field);
+        auto* has = rig.window->activeFocusItem();
+        std::string who = has ? has->metaObject()->className() : "nothing";
+        INFO(who);
+        CHECK(rig.find(field)->hasActiveFocus());
+        for (char c : std::string("17"))
+            QTest::keyClick(rig.window, c);
+        CHECK(rig.find(field)->property("text").toString().contains("17"));
+        rig.call("back");
+        QTest::qWait(300);
+    };
+    rig.touch("addButton");
+    rig.waitOpened();
+    rig.touch("addById");
+    writes("dialogText");
+    rig.openPdf(pdf);
+    rig.touch("readerMenu");
+    rig.waitOpened();
+    rig.touch("goToRow");
+    writes("pageNumber");
+}
+
+TEST_CASE("the system ended the app while it was away: the page it was left at is there again")
+{
+    Rig rig(false);
+    std::string pdf, gone;
+    auto paper = rig.addPaper("The paper", 12, &pdf);
+    auto other = rig.addPaper("Another", 3, &gone);
+    auto note = jstr(rig.lib.createItem(rig.library, Json{{"itemType", "note"}, {"note", [] {
+        std::string text;
+        for (int i = 0; i < 90; ++i)
+            text += "<p>Line " + std::to_string(i) + "</p>";
+        return text;
+    }()}}), "key");
+    auto shelf = jstr(rig.lib.createCollection(rig.library, "Shelf"), "key");
+    rig.lib.addToCollection(rig.library, shelf, {paper, other});
+    auto leave = [&] {
+        emit qApp->applicationStateChanged(Qt::ApplicationInactive);
+        emit qApp->applicationStateChanged(Qt::ApplicationSuspended);
+        QTest::qWait(30);
+    };
+    auto start = [&] {
+        rig.session.reset();
+        rig.beginSession();
+    };
+    auto page = [&] { return rig.window->findChild<QObject*>("stack")->property("currentItem").value<QQuickItem*>(); };
+    auto depth = [&] { return rig.window->findChild<QObject*>("stack")->property("depth").toInt(); };
+    auto view = [&] { return QPointF(rig.find("readerPage")->property("topY").toReal(), rig.find("readerPage")->property("zoom").toReal()); };
+    auto ready = [&] {
+        rig.reader = rig.find("readerPage")->findChild<Reader*>("reader");
+        return rig.reader && rig.reader->ready() && rig.find("readerPage")->property("placed").toBool();
+    };
+    rig.beginSession();
+    CHECK(depth() == 1);
+
+    // a PDF, over its item, in a collection; in the middle of a page, larger
+    rig.app->setCollection(qs(shelf));
+    rig.call("openDetails", paper);
+    rig.call("openPdf", pdf);
+    REQUIRE(QTest::qWaitFor([&] { return rig.find("readerPage") && ready(); }));
+    QTest::qWait(400);
+    QMetaObject::invokeMethod(rig.view(), "goToPage", Q_ARG(QVariant, 6));
+    QMetaObject::invokeMethod(rig.view(), "zoomAt", Q_ARG(QVariant, 120), Q_ARG(QVariant, 300),
+                              Q_ARG(QVariant, view().y() * 1.7));
+    QTest::qWait(300);
+    rig.view()->setProperty("bars", false);
+    auto before = view();
+    auto beside = rig.view()->property("leftEdge").toReal() - rig.find("readerPage")->findChild<QQuickItem*>("flick")->property("contentX").toReal();
+    CHECK(rig.view()->property("page").toInt() == 6);
+    rig.shot("left-pdf");
+    leave();
+    start();
+    CHECK(depth() == 3);  // (at once: nothing else is seen first)
+    CHECK(page()->objectName() == "readerPage");
+    CHECK(page()->x() == 0);
+    REQUIRE(QTest::qWaitFor(ready));
+    QTest::qWait(300);
+    CHECK(view().x() == doctest::Approx(before.x()).epsilon(0.002));
+    CHECK(view().y() == doctest::Approx(before.y()).epsilon(0.002));
+    CHECK(rig.view()->property("leftEdge").toReal() - rig.find("readerPage")->findChild<QQuickItem*>("flick")->property("contentX").toReal()
+          == doctest::Approx(beside).epsilon(0.02));
+    CHECK_FALSE(rig.view()->property("bars").toBool());
+    rig.shot("back-pdf");
+    // and what it was opened from
+    rig.call("back");
+    REQUIRE(QTest::qWaitFor([&] { return depth() == 2 && page()->objectName() == "itemPage"; }));
+    QTest::qWait(450);
+    rig.call("back");
+    REQUIRE(QTest::qWaitFor([&] { return depth() == 1; }));
+    CHECK(rig.app->collection() == qs(shelf));
+
+    // once: a start after one that it was the end of is without it
+    leave();
+    rig.call("openPdf", pdf);
+    REQUIRE(QTest::qWaitFor([&] { return rig.find("readerPage") && ready(); }));
+    leave();
+    start();
+    CHECK(depth() == 2);
+    REQUIRE(QTest::qWaitFor(ready));
+    start();
+    CHECK(depth() == 1);
+
+    // a note, where it was read
+    rig.call("openNote", note);
+    REQUIRE(QTest::qWaitFor([&] { return rig.find("notePage") && rig.find("noteText")->height() > 2000; }));
+    QTest::qWait(400);
+    auto* text = rig.find("noteText")->parentItem()->parentItem();
+    text->setProperty("contentY", 900);
+    QTest::qWait(50);
+    leave();
+    start();
+    REQUIRE(page()->objectName() == "notePage");
+    QTest::qWait(100);
+    CHECK(rig.find("noteText")->parentItem()->parentItem()->property("contentY").toReal() == doctest::Approx(900).epsilon(0.01));
+    rig.shot("back-note");
+
+    // one just begun, with its words
+    rig.call("back");
+    REQUIRE(QTest::qWaitFor([&] { return depth() == 1; }));
+    QMetaObject::invokeMethod(rig.window, "newNote", Q_ARG(QVariant, QString()));
+    REQUIRE(QTest::qWaitFor([&] { return rig.find("notePage") && rig.find("noteEdit"); }));
+    QTest::qWait(450);
+    for (char c : std::string("Just begun"))
+        QTest::keyClick(rig.window, c);
+    leave();
+    start();
+    REQUIRE(page()->objectName() == "notePage");
+    CHECK(rig.find("noteText")->property("text").toString().contains("Just begun"));
+
+    // the other pages
+    for (std::string what : {"openSettings", "openTools"}) {
+        rig.call(what.c_str());
+        leave();
+        start();
+        CHECK(page()->objectName() == (what == "openTools" ? "toolsPage" : "settingsPage"));
+    }
+    for (QString tool : {"HistoryPage", "ConflictsPage", "StoragePage", "ReadingPage", "DuplicatesPage"}) {
+        QMetaObject::invokeMethod(rig.window, "openTool", Q_ARG(QVariant, tool), Q_ARG(QVariant, QVariant()));
+        leave();
+        start();
+        CHECK(page()->objectName().compare(tool, Qt::CaseInsensitive) == 0);
+        CHECK(depth() == 5);  // (over the note, the settings and the tools)
+        rig.call("back");
+        QTest::qWait(450);
+    }
+
+    // what is gone meanwhile is not opened; what cannot be read is passed over
+    start();
+    rig.call("openDetails", other);
+    rig.call("openPdf", gone);
+    QTest::qWait(500);
+    leave();
+    rig.session.reset();
+    rig.lib.eraseItems(rig.library, {other});
+    rig.beginSession();
+    CHECK(depth() == 1);
+    rig.session.reset();
+    for (auto bad : {Json("words"), Json{{"dir", "library"}, {"library", rig.library}, {"pages", "x"}},
+                     Json{{"dir", "library-of-another"}, {"library", rig.library}, {"pages", Json::array({Json::array({"SettingsPage", Json::object()})})}}}) {
+        rig.config.set("/mobile/place", bad);
+        rig.beginSession();
+        CHECK(depth() == 1);
+        rig.session.reset();
+    }
+}
+
 TEST_CASE("what was read last, at its place; light and dark by choice")
 {
     Rig rig;
@@ -2974,7 +3558,7 @@ TEST_CASE("what was read last, at its place; light and dark by choice")
     rig.app->setAppearance(0);
 }
 
-TEST_CASE("reader: the bars leave while one reads on, and come back; to a page by its number")
+TEST_CASE("reader: the bars leave while one reads, and only a tap brings them back; to a page by its number")
 {
     Rig rig;
     std::string pdf;
@@ -2987,13 +3571,57 @@ TEST_CASE("reader: the bars leave while one reads on, and come back; to a page b
     QTest::qWait(350);
     CHECK_FALSE(rig.find("tools")->isVisible());
     rig.shot("bare");
+    // back up, also to the very top
+    QSignalSpy shown(rig.view(), SIGNAL(barsChanged()));
     rig.drag({200, 300}, {200, 450}, 10, 150);
-    CHECK(bars());
+    rig.drag({200, 200}, {200, 800}, 10, 150);
+    rig.drag({200, 200}, {200, 800}, 10, 150);
+    CHECK(rig.find("flick")->property("contentY").toReal() == 0);
+    QTest::qWait(300);
+    CHECK_FALSE(bars());
+    CHECK(shown.isEmpty());
     // a tap on the page
-    QTest::qWait(400);
+    rig.touch(QPoint(300, 500));
+    REQUIRE(QTest::qWaitFor([&] { return bars(); }));
+    QTest::qWait(400);  // (not a double tap)
     rig.touch(QPoint(300, 500));
     REQUIRE(QTest::qWaitFor([&] { return !bars(); }));
-    QTest::qWait(400);  // (not a double tap)
+    // two taps: the words larger, and the page again; the bars stay as they are, not even for a moment
+    auto zoom = [&] { return rig.view()->property("zoom").toReal(); };
+    for (bool on : {false, true}) {
+        QTest::qWait(400);
+        if (bars() != on)
+            rig.touch(QPoint(300, 500));
+        REQUIRE(QTest::qWaitFor([&] { return bars() == on; }));
+        for (int i = 0; i < 2; ++i) {
+            QTest::qWait(400);
+            shown.clear();
+            auto before = zoom();
+            rig.touch(QPoint(300, 500));
+            QTest::qWait(60);
+            rig.touch(QPoint(300, 500));
+            QTest::qWait(500);
+            CHECK(std::abs(zoom() - before) > before * 0.1);
+            CHECK(bars() == on);
+            CHECK(shown.isEmpty());
+        }
+        // slow ones: the first has done what it does; undone
+        QTest::qWait(400);
+        auto before = zoom();
+        rig.touch(QPoint(300, 500));
+        QTest::qWait(230);
+        rig.touch(QPoint(300, 500));
+        QTest::qWait(500);
+        if (std::abs(zoom() - before) > before * 0.1)  // (else the machine was slow, and they were two)
+            CHECK(bars() == on);
+    }
+    // a scroll up takes them away as well
+    REQUIRE(bars());
+    QMetaObject::invokeMethod(rig.view(), "goToPage", Q_ARG(QVariant, 5));
+    QTest::qWait(300);
+    rig.drag({200, 300}, {200, 600}, 10, 150);
+    CHECK_FALSE(bars());
+    QTest::qWait(400);
     rig.touch(QPoint(300, 500));
     REQUIRE(QTest::qWaitFor([&] { return bars(); }));
     // with a tool they stay
@@ -4142,6 +4770,10 @@ TEST_CASE("a row moved to the left: Move and Delete at its end; all the way, it 
     std::vector<std::string> papers;
     for (int i = 0; i < 9; ++i)
         papers.push_back(rig.addPaper("Paper " + std::to_string(i)));
+    // (one after the other: added in the same second they are in any order, and the last is out of the window)
+    for (int i = 0; i < 9; ++i)
+        rig.lib.updateItem(rig.library, papers[i], [i](Json& d) { d["dateAdded"] = "2026-12-24T10:00:0" + std::to_string(i) + "Z"; });
+    REQUIRE(QTest::qWaitFor([&] { return rig.app->items()->index(0, 0).data(ItemsModel::KeyRole) == qs(papers[8]); }));
     RowTouch finger{rig};
     auto trashed = [&](const std::string& key) { auto i = rig.lib.item(rig.library, key); return i && (i->value("deleted", Json(false)) == Json(true) || i->value("deleted", Json(0)) == Json(1)); };
     auto &a = papers[7], &b = papers[8], &c = papers[6];
@@ -4319,7 +4951,9 @@ TEST_CASE("the trash, in the panel: what is in it, found, restored, deleted for 
 
 // What does not fit: words wider or higher than their place, outside of the window, cut to
 // nothing, or over other words and icons of the same row
-static QStringList crowded(QQuickWindow* window)
+// (`cut`: so much of the screen at each side is not to be seen, as on a turned phone with its
+// camera there)
+static QStringList crowded(QQuickWindow* window, qreal cut = 0)
 {
     struct Seen { QQuickItem* item; QRectF at; QString what; };
     std::vector<Seen> all;
@@ -4350,12 +4984,16 @@ static QStringList crowded(QQuickWindow* window)
                     out << QString("higher than its place (%1 in %2): %3").arg(h).arg(item->height()).arg(text);
                 if (!sideways && (words.left() < -1 || words.right() > screen.right() + 1))
                     out << QString("out of the window (%1 to %2): %3").arg(words.left()).arg(words.right()).arg(text);
+                else if (cut > 0 && !sideways && (words.left() < cut || words.right() > screen.right() - cut))
+                    out << QString("under the camera (%1 to %2): %3").arg(words.left()).arg(words.right()).arg(text);
                 if (item->property("truncated").toBool() && room < 48)
                     out << QString("no room (%1): %2").arg(room).arg(text);
                 all.push_back({item, words & clip, text});
             }
         } else if (name.startsWith("Icon_") && item->property("name").isValid()) {
             all.push_back({item, at & clip, "icon " + item->property("name").toString()});
+            if (cut > 0 && !sideways && !(at & clip & screen).isEmpty() && (at.left() < cut || at.right() > screen.right() - cut))
+                out << QString("under the camera (%1 to %2): icon %3").arg(at.left()).arg(at.right()).arg(item->property("name").toString());
         }
         for (auto* c : item->childItems())
             walk(c, clip, sideways, page);
@@ -4384,7 +5022,7 @@ static QStringList crowded(QQuickWindow* window)
 }
 
 // Every page with the longest names, in a window of a size
-static void lookAtRoom(QSize size)
+static void lookAtRoom(QSize size, int cut = 0)
 {
     const std::string longWord = "Loco-Manipulation_with_underscores_and_no_spaces_that_goes_on_and_on";
     const std::string longTitle = "A Very Long Title about " + longWord + " Whole-Body Control of Humanoid Robots under External Forces, with Appendices";
@@ -4436,13 +5074,13 @@ static void lookAtRoom(QSize size)
     rig.begin();
     auto look = [&](const QString& where) {
         QTest::qWait(450);
-        for (auto& c : crowded(rig.window)) {
+        for (auto& c : crowded(rig.window, cut)) {
             if (where == "row-aside" && c.startsWith("out of the window"))
                 continue;  // (its words go aside, to the left)
             INFO(ss(where), " ", rig.window->width(), "x", rig.window->height(), ": ", ss(c));
             CHECK(false);
         }
-        if (rig.window->width() == 320 || rig.window->width() == 402)
+        if (rig.window->width() == 320 || rig.window->width() == 402 || cut)
             rig.shot(ss(QString("room-%1-%2").arg(rig.window->width()).arg(where)).c_str());
     };
     auto pushed = [&](const char* page) {
@@ -4453,6 +5091,8 @@ static void lookAtRoom(QSize size)
         QTest::qWait(450);
     };
     rig.window->resize(size);
+    if (cut)
+        rig.cutOut({qreal(cut), 0, qreal(cut), 21});
     QTest::qWait(300);
     look("library");
     rig.app->setCollection(qs(deepest));
@@ -4598,4 +5238,6 @@ static void lookAtRoom(QSize size)
 TEST_CASE("everything has room: the longest names on a small phone") { lookAtRoom({320, 640}); }
 TEST_CASE("everything has room: the longest names on a phone") { lookAtRoom({402, 874}); }
 TEST_CASE("everything has room: the longest names on a phone turned") { lookAtRoom({740, 360}); }
+TEST_CASE("everything has room: the longest names on a phone turned, with its camera at the side") { lookAtRoom({874, 402}, 62); }
+TEST_CASE("everything has room: the longest names on a smaller phone turned, with its camera at the side") { lookAtRoom({780, 360}, 50); }
 TEST_CASE("everything has room: the longest names on a tablet") { lookAtRoom({1180, 820}); }

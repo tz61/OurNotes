@@ -5,6 +5,7 @@ import OurNotesMobile
 ScrollPage {
     id: page
     objectName: "toolsPage"
+    function again() { return ["ToolsPage", {}] }
     title: qsTr("Tools")
     Card {
         title: qsTr("Sync")

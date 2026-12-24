@@ -8,6 +8,7 @@
 #include <QVBoxLayout>
 
 #include "gui/common.h"
+#include "gui/even_rows.h"
 #include "gui/icons.h"
 #include "gui/sync_texts.h"
 
@@ -48,6 +49,7 @@ SyncHistoryWindow::SyncHistoryWindow(QWidget* parent) : QDialog(parent)
                                           "ournotes-cli, which AI agents and scripts use"));
     tree_->setRootIsDecorated(true);
     tree_->setUniformRowHeights(true);
+    EvenRows::in(tree_);
     tree_->header()->setStretchLastSection(false);
     tree_->header()->setSectionResizeMode(0, QHeaderView::Stretch);
     tree_->header()->setSectionResizeMode(1, QHeaderView::ResizeToContents);

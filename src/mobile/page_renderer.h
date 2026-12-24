@@ -34,6 +34,7 @@ public:
     ~PageRenderer() override;
 
     void setQueue(std::deque<Request> requests);
+    void releaseMemory();  // what the document keeps to draw faster: the app is left
 
 signals:
     void rendered(const on::mobile::PageRenderer::Request& request, const QImage& image);
@@ -47,7 +48,7 @@ private:
     std::deque<Request> queue_;
     Request busy_;
     bool rendering_ = false;
-    bool stop_ = false;
+    bool stop_ = false, release_ = false;
     std::thread thread_;
 };
 

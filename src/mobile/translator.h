@@ -1,6 +1,7 @@
 #pragma once
 
 #include <QObject>
+#include <QStringList>
 #include <QVariantList>
 #include <QtQmlIntegration/qqmlintegration.h>
 
@@ -8,7 +9,10 @@
 
 namespace on::mobile {
 
-// Words out of a PDF, translated by Google Translate as on the desktop (gui/translation.h).
+// Words out of a PDF, translated by Google Translate as on the desktop (gui/translation.h), on
+// iOS by the system itself (Google takes the app's requests there for automated ones): into
+// the language that was chosen, else into English; what is in it already, into the next of the
+// device's own languages (else an English paper would be given back as it is).
 class Translator : public QObject {
     Q_OBJECT
     QML_ELEMENT
@@ -22,10 +26,14 @@ class Translator : public QObject {
     Q_PROPERTY(QVariantList meanings READ meanings NOTIFY changed)  // [{kind, terms}]
     Q_PROPERTY(QString target READ target WRITE setTarget NOTIFY changed)  // into which, its code
     Q_PROPERTY(QString targetName READ targetName NOTIFY changed)
+    Q_PROPERTY(QString otherName READ otherName NOTIFY changed)  // for what is in that one already; empty: none
+    Q_PROPERTY(QString intoName READ intoName NOTIFY changed)    // which of the two it was put into
     Q_PROPERTY(QVariantList languages READ languages CONSTANT)  // [{code, name}]
+    Q_PROPERTY(QString by READ by CONSTANT)  // whom it is translated by
 public:
     using QObject::QObject;
-    static gui::Translate& service();  // formats::translate (tests put one of their own)
+    static gui::Translate& service();  // (tests put one of their own)
+    static QStringList& deviceLanguages();  // as the user has put them in order
 
     bool busy() const { return busy_; }
     QString text() const { return text_; }
@@ -35,10 +43,14 @@ public:
     QString from() const;
     QString remark() const;
     QVariantList meanings() const;
-    QString target() const { return gui::translationTarget(); }
+    QString target() const;
+    QString other() const;
     void setTarget(const QString& code);
     QString targetName() const;
+    QString otherName() const;
+    QString intoName() const;
     QVariantList languages() const;
+    QString by() const;
 
     Q_INVOKABLE void translate(const QString& text);
     Q_INVOKABLE void clear();
@@ -54,5 +66,9 @@ private:
     quint64 turn_ = 0;
     gui::Translated result_;
 };
+
+#ifdef Q_OS_IOS
+formats::Translation systemTranslate(const std::string& text, const std::string& target);  // or an Error
+#endif
 
 } // namespace on::mobile

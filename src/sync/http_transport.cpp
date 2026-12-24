@@ -1,11 +1,11 @@
 #include "sync/http_transport.h"
 
-#include <cstdlib>
 #include <fstream>
 
 #include <httplib.h>
 
 #include "core/hash.h"
+#include "core/net.h"
 
 namespace on::sync {
 
@@ -110,6 +110,7 @@ HttpTransport::HttpTransport(const std::string& baseUrl, const std::string& toke
     auto b = parseBaseUrl(baseUrl);
     baseUrl_ = b.scheme + "://" + b.hostPort + b.prefix;
     prefix_ = b.prefix;
+    outliveBrokenConnections();
     client_ = std::make_unique<httplib::Client>(b.scheme + "://" + b.hostPort);
     if (!client_->is_valid())
         throw SyncError("invalid server URL '" + baseUrl + "'", 400);
@@ -122,9 +123,7 @@ HttpTransport::HttpTransport(const std::string& baseUrl, const std::string& toke
 #ifdef CPPHTTPLIB_SSL_ENABLED
     if (b.scheme == "https") {
         client_->enable_server_certificate_verification(verifyTls);
-        // the mobile app's own list of authorities (OpenSSL finds none on a phone, and does
-        // not read SSL_CERT_FILE there)
-        if (const char* file = std::getenv("OURNOTES_CA_FILE"); verifyTls && file && *file)
+        if (auto file = certificateAuthorities(); verifyTls && !file.empty())
             client_->set_ca_cert_path(file);
         client_->enable_server_hostname_verification(verifyTls);
     }
