@@ -13,6 +13,7 @@
 #include <QThreadPool>
 
 #include <algorithm>
+#include <numeric>
 #include <cmath>
 
 #include "core/hash.h"
@@ -148,21 +149,37 @@ Reader::Reader(QObject* parent) : QObject(parent), model_(this)
             });
     connect(&findTimer_, &QTimer::timeout, this, [this] {
         // a page at a time, so that a long document does not hold up the screen
-        if (!doc_ || findText_.isEmpty()) {
+        if (!doc_ || findText_.isEmpty() || (int)findCounts_.size() != pageCount()) {
             findTimer_.stop();
             return;
         }
-        auto hits = doc_->search(findPage_, ss(findText_));
+        auto places = [this](int page) {
+            auto hits = findCounts_[page] == 0 ? std::vector<std::vector<pdf::Rect>>() : doc_->search(page, ss(findText_));
+            hits.erase(std::remove_if(hits.begin(), hits.end(), [](auto& hit) { return hit.empty(); }), hits.end());
+            findCounts_[page] = (int)hits.size();
+            return hits;
+        };
+        if (findLeft_ < 0) {  // the place is found: how many there are, page by page
+            while (findCounted_ < pageCount() && findCounts_[findCounted_] >= 0)
+                ++findCounted_;
+            if (findCounted_ < pageCount())
+                places(findCounted_);
+            else
+                findTimer_.stop();
+            sayFound();
+            return;
+        }
+        auto hits = places(findPage_);
         int n = (int)hits.size();
         int next = findHit_ == -1 ? (findBackwards_ ? n - 1 : 0) : findHit_ + (findBackwards_ ? -1 : 1);
-        if (next >= 0 && next < n && !hits[next].empty()) {
-            findTimer_.stop();
+        if (next >= 0 && next < n) {
+            findLeft_ = -1;
             findHit_ = next;
             QRectF r;
             for (auto& part : hits[next])
                 r = r.united(toQ(part));
             foundPlace_ = onDocument(findPage_, r);
-            findStatus_ = tr("Page %1").arg(pageLabel(findPage_));
+            sayFound();
             emit findChanged();
             emit goTo(foundPlace_.top());
             return;
@@ -214,6 +231,7 @@ void Reader::close()
 void Reader::open(qint64 libraryId, const QString& key)
 {
     close();
+    clearFind();  // (another file, or this one replaced: its places are others)
     libraryId_ = libraryId;
     key_ = key;
     error_.clear();
@@ -1726,16 +1744,42 @@ void Reader::find(const QString& text, bool backwards, int from)
         clearFind();
         return;
     }
-    if (text != findText_ || from >= 0) {
+    if (text != findText_ || (int)findCounts_.size() != pageCount()) {
         findText_ = text;
-        findPage_ = from >= 0 && from < pageCount() ? from : pageAt(view_.center().y());
+        findCounts_.assign(pageCount(), -1);
+        findCounted_ = 0;
+        findPage_ = pageAt(view_.center().y());
+        findHit_ = -1;
+    }
+    if (from >= 0) {
+        findPage_ = from < pageCount() ? from : pageAt(view_.center().y());
         findHit_ = -1;
     }
     findBackwards_ = backwards;
     findLeft_ = pageCount();
-    findStatus_ = tr("Searching…");
+    if (findCounted_ < pageCount()) {
+        findStatus_ = tr("Searching…");
+        findSince_.start();
+    }
     emit findChanged();
     findTimer_.start(0);
+}
+
+// Which of all the places this is, "3/17", once they are counted. A long book takes a moment:
+// until then the page it is on.
+void Reader::sayFound()
+{
+    QString says = findStatus_;
+    if (std::find(findCounts_.begin(), findCounts_.end(), -1) == findCounts_.end())
+        says = QStringLiteral("%1/%2")
+                   .arg(std::accumulate(findCounts_.begin(), findCounts_.begin() + findPage_, findHit_ + 1))
+                   .arg(std::accumulate(findCounts_.begin(), findCounts_.end(), 0));
+    else if (findSince_.elapsed() > 400)
+        says = tr("Page %1").arg(pageLabel(findPage_));
+    if (says == findStatus_)
+        return;
+    findStatus_ = says;
+    emit findChanged();
 }
 
 void Reader::clearFind()
@@ -1744,7 +1788,10 @@ void Reader::clearFind()
     findText_.clear();
     findStatus_.clear();
     foundPlace_ = {};
+    findCounts_.clear();
+    findCounted_ = 0;
     findHit_ = -1;
+    findLeft_ = -1;
     emit findChanged();
 }
 

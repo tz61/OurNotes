@@ -369,6 +369,7 @@ TEST_CASE("library: items, search, collections, sorting, an item's page")
     QTest::touchEvent(rig.window, rig.finger).press(++touchId, row, rig.window);
     QTest::qWait(1000);
     QTest::touchEvent(rig.window, rig.finger).release(touchId, row, rig.window);
+    rig.touch("rowDetails");
     REQUIRE(QTest::qWaitFor([&] { return rig.find("itemPage") != nullptr; }));
     QTest::qWait(500);
     CHECK(rig.find("itemTitle")->property("text") == "A Second Paper");
@@ -987,8 +988,36 @@ TEST_CASE("reader: finding, links, dark pages")
     QTest::qWait(300);
     CHECK(rig.reader->pageAt(rig.view()->property("topY").toReal()+ 200) == 22);
     rig.shot("found");
+    // which of all the places it is, and how many there are; round at the ends
+    auto says = [&](const char* what) {
+        bool so = QTest::qWaitFor([&] { return rig.reader->findStatus() == what; }, 5000);
+        if (!so)
+            MESSAGE(ss(rig.reader->findStatus()) << " and not " << what);
+        return so;
+    };
+    CHECK(says("1/1"));
+    rig.reader->find("page", false, 0);
+    CHECK(says("1/40"));
+    rig.reader->find("page", false);
+    CHECK(says("2/40"));
+    rig.reader->find("page", true);
+    CHECK(says("1/40"));
+    rig.reader->find("page", true);
+    CHECK(says("40/40"));
+    CHECK(rig.reader->pageAt(rig.reader->foundPlace().y()) == 39);
+    rig.reader->find("page", false);
+    CHECK(says("1/40"));
+    rig.reader->find("page 1", false, 0);  // 1 and 10 to 19
+    CHECK(says("1/11"));
+    rig.reader->find("page 1", false, 15);
+    CHECK(says("8/11"));
     rig.reader->find("no such words", false);
-    REQUIRE(QTest::qWaitFor([&] { return rig.reader->findStatus() == "Not found"; }));
+    CHECK(says("Not found"));
+    rig.reader->find("no such words", true);
+    CHECK(says("Not found"));
+    CHECK(!rig.reader->foundPlace().isValid());
+    rig.reader->clearFind();
+    CHECK(rig.reader->findStatus().isEmpty());
     rig.reader->setDark(true);
     int page = rig.reader->pageAt(rig.view()->property("topY").toReal() + 200);
     REQUIRE(QTest::qWaitFor([&] { return !rig.reader->pageImage(page).isNull(); }));
@@ -2977,6 +3006,14 @@ TEST_CASE("reader: the bars leave while one reads on, and come back; to a page b
     CHECK(rig.view()->property("page").toInt() == 22);
 }
 
+class WebHandler : public QObject {  // in place of a browser
+    Q_OBJECT
+public:
+    QList<QUrl> asked;
+public slots:
+    void open(const QUrl& u) { asked << u; }
+};
+
 // Touches, writing and changes at random, to find what breaks: nothing may crash or complain.
 // OURNOTES_FUZZ=<seed> OURNOTES_FUZZ_SECONDS=<60> OURNOTES_DEMO=<a library's directory, copied
 // first> test_mobile -tc=fuzz -ns
@@ -3838,3 +3875,687 @@ TEST_CASE("reader: how bright the paper is, of dark pages and of light ones, for
     CHECK(rig.app->property("lightBrightness").toInt() >= 97);
     CHECK(rig.find("settingsPage"));
 }
+
+TEST_CASE("the collections are closed until one is opened, by a button apart from its name; and when an item was added")
+{
+    Rig rig(false);
+    auto collection = [&](const char* name, const std::string& parent = {}) {
+        return jstr(rig.lib.createCollection(rig.library, name, parent), "key");
+    };
+    collection("Misc-Tool"), collection("R1"), collection("R2");
+    auto robotics = collection("Robotics");
+    collection("Agent", robotics);
+    auto dataset = collection("DataSet", robotics);
+    auto hoi = collection("HOI/Human-Object", dataset);
+    collection("Manipulation", dataset), collection("DexHand", robotics);
+    auto paper = rig.addPaper("SuperMimic: Scaling Humanoid Whole-Body Control with One Differentiable World Model", 1);
+    rig.lib.updateItem(rig.library, paper, [](Json& d) { d["publicationTitle"] = "Proceedings of a Conference with a Long Name"; });
+    rig.lib.createItem(rig.library, Json{{"itemType", "book"}, {"title", "A Book without a File"}, {"date", "2019"}, {"publisher", "Press"}});
+    rig.lib.addToCollection(rig.library, hoi, {paper});
+    rig.begin({402, 874});
+    QTest::qWait(300);
+    rig.shot("added");
+    auto added = rig.all("added");
+    REQUIRE(added.size() == 2);
+    for (auto* a : added) {  // whole, to the minute, and inside the window
+        CHECK(QRegularExpression("^\\d{4}-\\d\\d-\\d\\d \\d\\d:\\d\\d$").match(a->property("text").toString()).hasMatch());
+        CHECK(a->width() >= a->implicitWidth() - 0.5);
+        CHECK(a->mapToScene(QPointF(a->width(), 0)).x() <= 402 - 14);
+    }
+
+    auto names = [&] {
+        QStringList out;
+        auto entries = rig.all("collectionEntry");
+        std::sort(entries.begin(), entries.end(), [](auto* a, auto* b) { return a->mapToScene({}).y() < b->mapToScene({}).y(); });
+        for (auto* e : entries)
+            if (e->isVisible())
+                out << e->property("text").toString();
+        return out;
+    };
+    auto opener = [&](const QString& of) -> QQuickItem* {
+        for (auto* e : rig.all("collectionEntry"))
+            if (e->isVisible() && e->property("text") == of)
+                for (auto* s : e->parentItem()->childItems())
+                    if (s->objectName() == "opener" && s->isVisible())
+                        return s;
+        return nullptr;
+    };
+    rig.touch("menuButton");
+    rig.waitOpened();
+    CHECK(names() == QStringList{"Misc-Tool", "R1", "R2", "Robotics"});
+    CHECK(!opener("R1"));  // (nothing in it)
+    REQUIRE(opener("Robotics"));
+    CHECK(opener("Robotics")->width() >= 48);
+    rig.shot("tree-closed");
+    rig.tap(opener("Robotics"));
+    QTest::qWait(400);
+    CHECK(names() == QStringList{"Misc-Tool", "R1", "R2", "Robotics", "Agent", "DataSet", "DexHand"});
+    CHECK(rig.popup());  // the panel stays, and what is listed
+    CHECK(rig.app->collection().isEmpty());
+    rig.tap(opener("DataSet"));
+    QTest::qWait(400);
+    CHECK(names().contains("HOI/Human-Object"));
+    rig.shot("tree-open");
+    // the name: that collection is listed
+    for (auto* e : rig.all("collectionEntry"))
+        if (e->property("text") == "HOI/Human-Object")
+            rig.tap(e);
+    REQUIRE(QTest::qWaitFor([&] { return rig.app->collection() == qs(hoi) && !rig.popup(); }));
+    CHECK(rig.config.get("/mobile/openCollections", 0).size() == 2);  // (kept)
+    rig.touch("menuButton");
+    rig.waitOpened();
+    CHECK(names().contains("HOI/Human-Object"));
+    // closed over the one looked at: it goes with what is above it, which says so
+    rig.tap(opener("Robotics"));
+    QTest::qWait(400);
+    CHECK(names() == QStringList{"Misc-Tool", "R1", "R2", "Robotics"});
+    CHECK(rig.app->collection() == qs(hoi));
+    rig.shot("tree-over");
+    // opened again, what was open in it is
+    rig.tap(opener("Robotics"));
+    QTest::qWait(400);
+    CHECK(names().contains("HOI/Human-Object"));
+}
+
+TEST_CASE("a web page is opened in the browser by a touch, its details by the button at the end")
+{
+    Rig rig(false);
+    auto page = jstr(rig.lib.createItem(rig.library, Json{{"itemType", "webpage"}, {"title", "Newton Papers"}, {"url", "https://example.org/newton"}}), "key");
+    auto blank = jstr(rig.lib.createItem(rig.library, Json{{"itemType", "webpage"}, {"title", "No address"}}), "key");
+    auto odd = jstr(rig.lib.createItem(rig.library, Json{{"itemType", "webpage"}, {"title", "Not a page"}, {"url", "file:///etc/passwd"}}), "key");
+    auto article = jstr(rig.lib.createItem(rig.library, Json{{"itemType", "journalArticle"}, {"title", "An article"}, {"url", "https://example.org/a"}}), "key");
+    rig.begin();
+    CHECK(rig.app->webOf(qs(page)) == "https://example.org/newton");
+    CHECK(rig.app->webOf(qs(blank)).isEmpty());
+    CHECK(rig.app->webOf(qs(odd)).isEmpty());      // (only what a browser is for)
+    CHECK(rig.app->webOf(qs(article)).isEmpty());  // (its details, with where to get it)
+    std::map<std::string, bool> button;
+    for (int i = 0; i < rig.app->items()->rowCount(); ++i) {
+        auto at = rig.app->items()->index(i, 0);
+        button[ss(at.data(ItemsModel::KeyRole).toString())] = !at.data(ItemsModel::WebRole).toString().isEmpty();
+    }
+    CHECK(button[page]);
+    CHECK_FALSE(button[article]);
+    WebHandler web;
+    QDesktopServices::setUrlHandler("https", &web, "open");
+    QMetaObject::invokeMethod(rig.window, "openItem", Q_ARG(QVariant, qs(page)));
+    CHECK(web.asked == QList<QUrl>{QUrl("https://example.org/newton")});
+    QTest::qWait(300);
+    CHECK(!rig.find("itemPage"));
+    QDesktopServices::unsetUrlHandler("https");
+    // the button at the row's end: the details
+    rig.shot("web-row");
+    QMetaObject::invokeMethod(rig.window, "openItem", Q_ARG(QVariant, qs(blank)));
+    REQUIRE(QTest::qWaitFor([&] { return rig.find("itemPage") != nullptr; }));
+}
+
+// A finger on a row of the list
+struct RowTouch {
+    Rig& rig;
+    QQuickItem* row(const std::string& key) const
+    {
+        QList<QQuickItem*> todo{rig.find("items")};
+        while (!todo.isEmpty()) {
+            auto* r = todo.takeFirst();
+            if (r->property("aside").isValid() && r->property("key").toString() == qs(key) && r->isVisible())
+                return r;
+            todo += r->childItems();
+        }
+        return nullptr;
+    }
+    QPoint at(const std::string& key) const
+    {
+        REQUIRE(QTest::qWaitFor([&] { return row(key) != nullptr && rig.popup() == nullptr; }));  // (no sheet on its way out)
+        QTest::qWait(60);
+        return rig.middle(row(key));
+    }
+    void hold(const std::string& key) const
+    {
+        QPoint p = at(key);
+        QTest::touchEvent(rig.window, rig.finger).press(++touchId, p, rig.window);
+        QTest::qWait(950);
+        QTest::touchEvent(rig.window, rig.finger).release(touchId, p, rig.window);
+        rig.waitOpened();
+    }
+    // To the left by so much, slowly (it is not flung)
+    void aside(const std::string& key, int by) const
+    {
+        QPoint p = at(key) + QPoint(by > 0 ? 130 : -60, 0);
+        rig.drag(p, p - QPoint(by, 0), 14, 120);
+        QTest::qWait(320);
+    }
+    qreal out(const std::string& key) const { return -row(key)->property("aside").toReal(); }
+};
+
+TEST_CASE("a row that is held: its details, another collection, the trash; each undone by the line that tells of it")
+{
+    Rig rig;
+    auto& lib = rig.lib;
+    auto lab = jstr(lib.createCollection(rig.library, "Lab"), "key");
+    auto deep = jstr(lib.createCollection(rig.library, "Deep", lab), "key");
+    auto done = jstr(lib.createCollection(rig.library, "Done"), "key");
+    auto one = rig.addPaper("One"), two = rig.addPaper("Two"), three = rig.addPaper("Three");
+    lib.addToCollection(rig.library, lab, {one});
+    lib.addToCollection(rig.library, deep, {two});
+    lib.addToCollection(rig.library, lab, {three});
+    lib.addToCollection(rig.library, done, {three});
+    auto in = [&](const std::string& key) {
+        std::set<std::string> out;
+        for (auto& c : lib.item(rig.library, key)->value("collections", Json::array()))
+            out.insert(c.get<std::string>());
+        return out;
+    };
+    using Set = std::set<std::string>;
+    auto* app = rig.app;
+    // which collection an item leaves
+    CHECK(app->movesFrom(qs(one)) == qs(lab));
+    CHECK(app->movesFrom(qs(three)).isEmpty());  // (of all items: not clear which)
+    app->setCollection(qs(done));
+    CHECK(app->movesFrom(qs(three)) == qs(done));
+    app->setCollection(qs(lab));
+    CHECK(app->movesFrom(qs(three)) == qs(lab));
+    CHECK(app->movesFrom(qs(two)) == qs(deep));  // (listed as it is in a collection of this one)
+    app->setCollection("");
+    auto moved = app->move(qs(three), qs(deep));
+    CHECK(moved["from"].toString().isEmpty());
+    CHECK(in(three) == Set{lab, done, deep});  // put there too, taken from nowhere
+    app->moveBack(qs(three), moved);
+    CHECK(in(three) == Set{lab, done});
+    app->setCollection(qs(lab));
+    moved = app->move(qs(three), qs(done));  // it is there already: it leaves this one
+    CHECK(in(three) == Set{done});
+    app->moveBack(qs(three), moved);
+    CHECK(in(three) == Set{lab, done});
+    CHECK(app->move(qs(three), qs(lab)).isEmpty());  // (from here to here)
+    CHECK(in(three) == Set{lab, done});
+
+    // by touch: held, Move, the collection
+    RowTouch finger{rig};
+    finger.hold(one);
+    CHECK(finger.row(one)->property("held").toBool());
+    CHECK(rig.find("itemPage") == nullptr);
+    rig.shot("row-menu");
+    rig.touch("rowMove");
+    rig.waitOpened();
+    QTest::qWait(350);
+    rig.shot("move-to");
+    QQuickItem* there = nullptr;
+    for (auto* r : rig.all("filingRow")) {
+        if (r->property("text").toString() == "Lab")
+            CHECK_FALSE(r->isEnabled());  // (it is there)
+        if (r->property("text").toString() == "Done")
+            there = r;
+    }
+    REQUIRE(there);
+    rig.touch(rig.middle(there));
+    REQUIRE(QTest::qWaitFor([&] { return in(one) == Set{done}; }));
+    REQUIRE(QTest::qWaitFor([&] { return rig.find("toast") || rig.popup() == nullptr; }));
+    REQUIRE(QTest::qWaitFor([&] { return finger.row(one) == nullptr; }));  // (gone from this one)
+    QTest::qWait(400);
+    rig.shot("moved");
+    rig.touch("toastAction");
+    REQUIRE(QTest::qWaitFor([&] { return in(one) == Set{lab}; }));
+
+    // to a new one
+    finger.hold(one);
+    rig.touch("rowMove");
+    rig.waitOpened();
+    rig.find("filingWanted")->setProperty("text", "Fresh");
+    rig.touch("filingMake");
+    REQUIRE(QTest::qWaitFor([&] { return in(one).size() == 1 && !in(one).count(lab); }));
+    app->setCollection("");
+
+    // to the trash, and back
+    finger.hold(two);
+    rig.touch("rowTrash");
+    REQUIRE(QTest::qWaitFor([&] { return finger.row(two) == nullptr; }));
+    QTest::qWait(400);
+    rig.touch("toastAction");
+    REQUIRE(QTest::qWaitFor([&] { return finger.row(two) != nullptr; }));
+    CHECK(in(two) == Set{deep});
+    finger.hold(two);
+    rig.touch("rowDetails");
+    REQUIRE(QTest::qWaitFor([&] { return rig.find("itemPage") != nullptr; }));
+}
+
+TEST_CASE("a row moved to the left: Move and Delete at its end; all the way, it is deleted")
+{
+    Rig rig;
+    std::vector<std::string> papers;
+    for (int i = 0; i < 9; ++i)
+        papers.push_back(rig.addPaper("Paper " + std::to_string(i)));
+    RowTouch finger{rig};
+    auto trashed = [&](const std::string& key) { auto i = rig.lib.item(rig.library, key); return i && (i->value("deleted", Json(false)) == Json(true) || i->value("deleted", Json(0)) == Json(1)); };
+    auto &a = papers[7], &b = papers[8], &c = papers[6];
+    // a little: it goes back, and nothing is opened
+    finger.aside(a, 34);
+    CHECK(finger.out(a) == 0);
+    CHECK_FALSE(rig.find("rowSwipe")->property("swiping").toBool());
+    // more: the buttons stay
+    finger.aside(a, 120);
+    CHECK(finger.out(a) == doctest::Approx(156));
+    rig.shot("row-aside");
+    // another row: only one is out at a time
+    finger.aside(b, 120);
+    CHECK(finger.out(a) == 0);
+    CHECK(finger.out(b) == doctest::Approx(156));
+    // back to the right with a finger; a touch anywhere on the rows
+    finger.aside(b, -150);
+    CHECK(finger.out(b) == 0);
+    finger.aside(b, 120);
+    rig.touch(finger.at(c));
+    REQUIRE(QTest::qWaitFor([&] { return finger.out(b) == 0; }));
+    QTest::qWait(300);
+    CHECK(rig.find("readerPage") == nullptr);  // (that touch put the buttons away, no more)
+    CHECK(rig.find("itemPage") == nullptr);
+    // the list still goes up and down, also with a finger that is not quite straight, and that puts them away
+    finger.aside(b, 120);
+    auto* list = rig.find("items");
+    const qreal before = list->property("contentY").toReal();
+    QPoint p = finger.at(c);
+    rig.drag(p, p - QPoint(50, 170));
+    CHECK(list->property("contentY").toReal() > before + 60);
+    REQUIRE(QTest::qWaitFor([&] { return rig.find("rowSwipe")->property("row").value<QQuickItem*>() == nullptr; }));
+    QMetaObject::invokeMethod(list, "again");
+    QTest::qWait(300);
+    for (auto& k : papers)
+        CHECK_FALSE(trashed(k));
+
+    // the button
+    finger.aside(a, 120);
+    for (auto* d : rig.all("sideDelete"))
+        rig.touch(rig.middle(d));
+    REQUIRE(QTest::qWaitFor([&] { return trashed(a); }));
+    REQUIRE(QTest::qWaitFor([&] { return finger.row(a) == nullptr; }));
+    QTest::qWait(400);
+    rig.touch("toastAction");
+    REQUIRE(QTest::qWaitFor([&] { return !trashed(a) && finger.row(a) != nullptr; }));
+    CHECK(finger.out(a) == 0);
+    // the other: where to
+    rig.lib.createCollection(rig.library, "Somewhere");
+    finger.aside(a, 120);
+    for (auto* m : rig.all("sideMove"))
+        rig.touch(rig.middle(m));
+    rig.waitOpened();
+    CHECK(rig.popup()->objectName() == "filing");
+    QMetaObject::invokeMethod(rig.window, "back");
+    QTest::qWait(400);
+    CHECK(finger.out(a) == 0);
+
+    // all the way, and undone. On the way back it is not
+    p = finger.at(b) + QPoint(170, 0);
+    QTest::touchEvent(rig.window, rig.finger).press(++touchId, p, rig.window);
+    for (int x = 0; x <= 330; x += 15) {
+        QTest::touchEvent(rig.window, rig.finger).move(touchId, p - QPoint(x, 0), rig.window);
+        QTest::qWait(8);
+    }
+    CHECK(finger.row(b)->property("far").toBool());
+    rig.shot("row-far");
+    for (int x = 330; x >= 40; x -= 15) {
+        QTest::touchEvent(rig.window, rig.finger).move(touchId, p - QPoint(x, 0), rig.window);
+        QTest::qWait(8);
+    }
+    QTest::qWait(120);
+    QTest::touchEvent(rig.window, rig.finger).release(touchId, p - QPoint(40, 0), rig.window);
+    QTest::qWait(350);
+    CHECK_FALSE(trashed(b));
+    CHECK(finger.out(b) == 0);
+    p = finger.at(b) + QPoint(170, 0);
+    rig.drag(p, p - QPoint(330, 0), 20, 100);
+    REQUIRE(QTest::qWaitFor([&] { return trashed(b); }));
+    QTest::qWait(400);
+    rig.touch("toastAction");
+    REQUIRE(QTest::qWaitFor([&] { return !trashed(b) && finger.row(b) != nullptr; }));
+    CHECK(finger.out(b) == 0);
+
+    // what was read last goes sideways itself
+    auto pdf = jstr(rig.lib.children(rig.library, a)[0], "key");
+    rig.app->reading(qs(pdf), 0, 3);
+    REQUIRE(QTest::qWaitFor([&] { return rig.find("recent")->isVisible(); }));
+    QTest::qWait(300);
+    p = rig.middle(rig.find("recent"));
+    rig.drag(p + QPoint(100, 20), p + QPoint(-60, 20));
+    CHECK(rig.find("rowSwipe")->property("row").value<QQuickItem*>() == nullptr);
+}
+
+TEST_CASE("the trash, in the panel: what is in it, found, restored, deleted for good; and the items that are there twice")
+{
+    Rig rig;
+    auto gone = rig.addPaper("Gone Paper"), kept = rig.addPaper("Kept Paper"), other = rig.addPaper("Other Gone");
+    auto note = jstr(rig.lib.createNote(rig.library, "<p>A lone note</p>", kept), "key");
+    rig.lib.trashItems(rig.library, {gone, other, note});
+    auto listed = [&] {
+        std::set<std::string> out;
+        for (int i = 0; i < rig.app->items()->rowCount(); ++i)
+            out.insert(ss(rig.app->items()->index(i, 0).data(ItemsModel::KeyRole).toString()));
+        return out;
+    };
+    using Set = std::set<std::string>;
+    REQUIRE(QTest::qWaitFor([&] { return listed() == Set{kept}; }));
+    rig.touch("menuButton");
+    rig.waitOpened();
+    QTest::qWait(350);
+    rig.shot("panel-trash");
+    rig.touch("trashItem");
+    REQUIRE(QTest::qWaitFor([&] { return rig.app->inTrash() && rig.popup() == nullptr; }));
+    CHECK(listed() == Set{gone, other, note});  // (the note too, whose paper is not there)
+    CHECK(rig.find("scopeTitle")->property("text").toString() == "Trash");
+    CHECK_FALSE(rig.find("addButton")->isVisible());
+    QTest::qWait(300);
+    rig.shot("trash");
+    rig.app->setQuery("lone");
+    CHECK(QTest::qWaitFor([&] { return listed() == Set{note}; }));
+    rig.app->setQuery("gone");
+    CHECK(QTest::qWaitFor([&] { return listed() == Set{gone, other}; }));
+    rig.app->setQuery("kept");
+    CHECK(QTest::qWaitFor([&] { return listed().empty(); }));
+    rig.app->setQuery("");
+    // a touch asks what to do; restored, and that undone
+    RowTouch finger{rig};
+    rig.touch(finger.at(gone));
+    rig.waitOpened();
+    rig.shot("trash-menu");
+    rig.touch("rowRestore");
+    REQUIRE(QTest::qWaitFor([&] { return listed() == Set{other, note}; }));
+    QTest::qWait(400);
+    rig.touch("toastAction");
+    REQUIRE(QTest::qWaitFor([&] { return listed() == Set{gone, other, note}; }));
+    // for good: only after a question, also by a finger that goes all the way
+    auto p = finger.at(other) + QPoint(170, 0);
+    rig.drag(p, p - QPoint(330, 0), 20, 100);
+    QTest::qWait(400);
+    CHECK(listed().count(other));
+    CHECK(finger.out(other) == doctest::Approx(156));
+    for (auto* d : rig.all("sideDelete"))
+        rig.touch(rig.middle(d));
+    rig.waitOpened();
+    rig.shot("erase");
+    QMetaObject::invokeMethod(rig.window, "back");
+    QTest::qWait(400);
+    CHECK(rig.lib.item(rig.library, other));
+    finger.hold(other);
+    rig.touch("rowErase");
+    rig.accept();
+    REQUIRE(QTest::qWaitFor([&] { return !rig.lib.item(rig.library, other); }));
+    CHECK(rig.lib.item(rig.library, gone));
+    // (and nothing that is not in the trash)
+    rig.app->erase(qs(kept));
+    CHECK(rig.lib.item(rig.library, kept));
+    QTest::qWait(300);
+    rig.touch("emptyTrash");
+    rig.accept();
+    REQUIRE(QTest::qWaitFor([&] { return !rig.lib.item(rig.library, gone) && !rig.lib.item(rig.library, note); }));
+    CHECK(rig.lib.item(rig.library, kept));
+    REQUIRE(QTest::qWaitFor([&] { return listed().empty(); }));
+    QTest::qWait(300);
+    rig.shot("trash-empty");
+    // back: all the items
+    QMetaObject::invokeMethod(rig.window, "back");
+    REQUIRE(QTest::qWaitFor([&] { return listed() == Set{kept}; }));
+    CHECK_FALSE(rig.app->inTrash());
+    rig.touch("menuButton");
+    rig.waitOpened();
+    rig.touch("duplicatesItem");
+    REQUIRE(QTest::qWaitFor([&] { return rig.find("duplicatesPage") != nullptr; }));
+}
+
+// What does not fit: words wider or higher than their place, outside of the window, cut to
+// nothing, or over other words and icons of the same row
+static QStringList crowded(QQuickWindow* window)
+{
+    struct Seen { QQuickItem* item; QRectF at; QString what; };
+    std::vector<Seen> all;
+    QStringList out;
+    const QRectF screen(0, 0, window->width(), window->height());
+    std::function<void(QQuickItem*, QRectF, bool, bool)> walk = [&](QQuickItem* item, QRectF clip, bool sideways, bool page) {
+        if (!item->isVisible() || item->opacity() < 0.05)
+            return;
+        const QRectF at = item->mapRectToScene({0, 0, item->width(), item->height()});
+        if (item->clip())
+            clip &= at;
+        if (item->inherits("QQuickFlickable") && item->property("contentWidth").toReal() > item->width() + 2)
+            sideways = true;
+        const QString name = item->metaObject()->className();
+        if (name.startsWith("QQuickText") && !name.startsWith("QQuickTextInput") && !name.startsWith("QQuickTextEdit") && !name.startsWith("QQuickTextM") &&
+            !item->property("text").toString().trimmed().isEmpty() && item->width() > 0) {
+            const qreal w = item->property("contentWidth").toReal(), h = item->property("contentHeight").toReal();
+            const QString text = item->property("text").toString().left(40) + " [" + item->objectName() + "]";
+            const int align = item->property("effectiveHorizontalAlignment").toInt();
+            const qreal pad = item->property("leftPadding").toReal(), end = item->property("rightPadding").toReal();
+            const qreal room = item->width() - pad - end;
+            qreal x = pad + (align == Qt::AlignRight ? room - w : align == Qt::AlignHCenter ? (room - w) / 2 : 0);
+            QRectF words = item->mapRectToScene({x, 0, w, std::min(h, item->height())});
+            if ((words & clip & screen).height() > 4) {
+                if (w > room + 1.5)
+                    out << QString("wider than its place (%1 in %2): %3").arg(w).arg(room).arg(text);
+                if (h > item->height() + 3)
+                    out << QString("higher than its place (%1 in %2): %3").arg(h).arg(item->height()).arg(text);
+                if (!sideways && (words.left() < -1 || words.right() > screen.right() + 1))
+                    out << QString("out of the window (%1 to %2): %3").arg(words.left()).arg(words.right()).arg(text);
+                if (item->property("truncated").toBool() && room < 48)
+                    out << QString("no room (%1): %2").arg(room).arg(text);
+                all.push_back({item, words & clip, text});
+            }
+        } else if (name.startsWith("Icon_") && item->property("name").isValid()) {
+            all.push_back({item, at & clip, "icon " + item->property("name").toString()});
+        }
+        for (auto* c : item->childItems())
+            walk(c, clip, sideways, page);
+    };
+    walk(window->contentItem(), screen, false, false);
+    auto up = [](QQuickItem* i) {
+        QList<QQuickItem*> chain;
+        for (int n = 0; i && n < 7; ++n, i = i->parentItem())
+            chain << i;
+        return chain;
+    };
+    for (size_t i = 0; i < all.size(); ++i)
+        for (size_t j = i + 1; j < all.size(); ++j) {
+            auto both = all[i].at & all[j].at;
+            if (both.width() < 3 || both.height() < 4)
+                continue;
+            auto a = up(all[i].item), b = up(all[j].item);
+            for (auto* p : a)
+                if (b.contains(p)) {
+                    if (!p->inherits("QQuickFlickable") && p != window->contentItem() && p->height() < 220)
+                        out << QString("over each other: %1 and %2 at %3, %4").arg(all[i].what, all[j].what).arg(both.x()).arg(both.y());
+                    break;
+                }
+        }
+    return out;
+}
+
+// Every page with the longest names, in a window of a size
+static void lookAtRoom(QSize size)
+{
+    const std::string longWord = "Loco-Manipulation_with_underscores_and_no_spaces_that_goes_on_and_on";
+    const std::string longTitle = "A Very Long Title about " + longWord + " Whole-Body Control of Humanoid Robots under External Forces, with Appendices";
+    Rig rig(false);
+    std::string pdf, parent, deepest;
+    rig.lib.renameLibrary(rig.library, "The Library of a Department with Quite a Long Name");
+    rig.lib.createLibrary("Another Library whose Name Is Not Short Either");
+    auto paper = rig.addPaper(longTitle, 4, &pdf);
+    rig.lib.updateItem(rig.library, paper, [&](Json& d) {
+        d["publicationTitle"] = "Proceedings of the International Conference on " + longWord;
+        d["DOI"] = "10.1000/" + longWord;
+        d["url"] = "https://example.org/" + longWord + "/" + longWord;
+        d["abstractNote"] = "It is known that " + longWord + " has many parts. " + longTitle;
+        for (int i = 0; i < 5; ++i)
+            d["creators"].push_back(Json{{"creatorType", "author"}, {"firstName", "Hubert Blaine"}, {"lastName", "Wolfeschlegelsteinhausenbergerdorff"}});
+    });
+    rig.lib.updateItem(rig.library, pdf, [&](Json& d) { d["title"] = longTitle; });
+    for (int i = 0; i < 6; ++i) {
+        deepest = jstr(rig.lib.createCollection(rig.library, "A Collection for " + longWord + std::to_string(i), parent), "key");
+        parent = deepest;
+    }
+    rig.lib.addToCollection(rig.library, deepest, {paper});
+    rig.lib.addTag(rig.library, {paper}, "a tag that is a whole sentence about " + longWord);
+    rig.lib.addTag(rig.library, {paper}, "short");
+    auto note = jstr(rig.lib.createNote(rig.library, "<h1>" + longWord + longWord + "</h1><p>" + longTitle + "</p>", paper), "key");
+    rig.lib.createItem(rig.library, Json{{"itemType", "annotation"}, {"parentItem", pdf}, {"annotationType", "highlight"},
+        {"annotationText", longTitle}, {"annotationComment", "About " + longWord}, {"annotationColor", "#ffd400"}, {"annotationPageLabel", "1"},
+        {"annotationSortIndex", "00000|000000|00000"}, {"annotationPosition", R"({"pageIndex":0,"rects":[[72,600,200,640]]})"}});
+    auto twin = rig.addPaper(longTitle, 1);
+    auto mine = *rig.lib.item(rig.library, paper), theirs = mine;
+    theirs["title"] = longTitle + " " + longTitle;
+    rig.lib.recordConflict(rig.library, "item", paper, mine, theirs, "local");
+    rig.config.set("/mobile/recent", Json::array({Json{{"library", rig.library}, {"key", pdf}, {"page", 1}, {"pages", 4}}}));
+    SyncTarget other;
+    other.id = "other";
+    other.kind = "remote";
+    other.url = "https://a-very-long-host-name.of-a-department.of-a-university.example.org:8642";
+    other.username = "a-very-long-user-name.of-somebody@department.example.edu";
+    rig.config.upsertTarget(other);
+    other.id = "used";
+    other.url = "http://127.0.0.1:9";
+    rig.config.upsertTarget(other);
+    rig.config.setActiveTarget("used");
+    rig.config.set("/sync/auto", false);
+    rig.config.set("/mobile/library", rig.library);
+    rig.begin();
+    auto look = [&](const QString& where) {
+        QTest::qWait(450);
+        for (auto& c : crowded(rig.window)) {
+            if (where == "row-aside" && c.startsWith("out of the window"))
+                continue;  // (its words go aside, to the left)
+            INFO(ss(where), " ", rig.window->width(), "x", rig.window->height(), ": ", ss(c));
+            CHECK(false);
+        }
+        if (rig.window->width() == 320 || rig.window->width() == 402)
+            rig.shot(ss(QString("room-%1-%2").arg(rig.window->width()).arg(where)).c_str());
+    };
+    auto pushed = [&](const char* page) {
+        QMetaObject::invokeMethod(rig.window, "openTool", Q_ARG(QVariant, page), Q_ARG(QVariant, QVariantMap()));
+    };
+    auto back = [&] {
+        QMetaObject::invokeMethod(rig.window, "back");
+        QTest::qWait(450);
+    };
+    rig.window->resize(size);
+    QTest::qWait(300);
+    look("library");
+    rig.app->setCollection(qs(deepest));
+    look("collection");
+    if (auto* m = rig.find("menuButton"); m && m->isVisible()) {
+        for (auto& c : rig.app->collections())
+            rig.app->openCollection(c.toMap()["key"].toString(), true);
+        rig.touch("menuButton");
+        rig.waitOpened();
+        look("panel");
+        back();
+    }
+    rig.app->setCollection("");
+    rig.app->setQuery("underscores");
+    look("search");
+    rig.app->setQuery("");
+    {
+        RowTouch finger{rig};
+        // (as a finger that stays on it does; in a low window it may be further down)
+        auto held = [&](const std::string& key) {
+            REQUIRE(QTest::qWaitFor([&] { return finger.row(key) != nullptr && rig.popup() == nullptr; }));
+            QMetaObject::invokeMethod(finger.row(key), "pressAndHold");
+            rig.waitOpened();
+        };
+        held(paper);
+        look("row-menu");
+        rig.touch("rowMove");
+        rig.waitOpened();
+        look("move-to");
+        back();
+        finger.row(paper)->setProperty("aside", -156);
+        look("row-aside");
+        finger.row(paper)->setProperty("aside", 0);
+        rig.lib.trashItems(rig.library, {twin});
+        rig.app->setInTrash(true);
+        look("trash");
+        held(twin);
+        look("trash-menu");
+        rig.touch("rowErase");
+        rig.waitOpened();
+        look("erase");
+        back();
+        rig.app->setInTrash(false);
+        rig.lib.trashItems(rig.library, {twin}, false);
+    }
+    QTest::qWait(250);
+    rig.call("openDetails", paper);
+    look("item");
+    back();
+    rig.openPdf(pdf);
+    look("reader");
+    rig.touch("readerMenu");
+    rig.waitOpened();
+    look("reader-menu");
+    back();
+    // with something to undo, and to do again, the bar is at its fullest
+    auto bar = [&](const char* what) {
+        INFO(what);
+        auto* details = rig.find("detailsButton");
+        REQUIRE(details);
+        CHECK(details->isVisible());
+        for (const char* other : {"undo", "redo", "findButton", "listsButton", "readerMenu"})
+            if (auto* b = rig.find(other); b && b->isVisible())
+                CHECK(rig.place(b).right() <= rig.place(details).left() + 1);
+        QQuickItem* title = nullptr;  // (of the page in front)
+        for (auto* t : rig.all("barTitle"))
+            title = t;
+        REQUIRE(title);
+        CHECK(title->width() >= 60);
+    };
+    bar("nothing to undo");
+    rig.reader->addNote(300, 300, "one");
+    rig.reader->addNote(300, 400, "two");
+    rig.reader->select("");
+    look("reader-undo");
+    bar("undo");
+    rig.touch("undo");
+    REQUIRE(QTest::qWaitFor([&] { return rig.reader->canRedo(); }));
+    look("reader-redo");
+    bar("undo and redo");
+    rig.touch("readerMenu");
+    rig.waitOpened();
+    look("reader-redo-menu");
+    back();
+    QMetaObject::invokeMethod(rig.view(), "find");
+    rig.find("findText")->setProperty("text", "Page of a long, long question that has no room");
+    rig.reader->find("Page", false);
+    REQUIRE(QTest::qWaitFor([&] { return rig.reader->findStatus().contains('/'); }));
+    look("reader-find");
+    CHECK(rig.place(rig.find("foundWords")).left() > rig.place(rig.find("findText")).left() + 60);
+    back();
+    if (rig.find("listsButton")->isVisible()) {
+        rig.touch("listsButton");
+    } else {  // (in the menu, where the bar has no room)
+        rig.touch("readerMenu");
+        rig.waitOpened();
+        rig.touch("listsRow");
+    }
+    rig.waitOpened();
+    look("lists");
+    back();
+    if (rig.find("readerPage"))
+        back();
+    rig.call("openNote", note);
+    look("note");
+    back();
+    rig.call("openSettings");
+    look("settings");
+    QMetaObject::invokeMethod(rig.find("signOut"), "click");
+    rig.waitOpened();
+    look("sign-out");
+    back();
+    back();
+    for (auto* page : {"ToolsPage", "HistoryPage", "ConflictsPage", "StoragePage", "ReadingPage", "DuplicatesPage"}) {
+        pushed(page);
+        look(page);
+        back();
+    }
+    QMetaObject::invokeMethod(rig.window, "say", Q_ARG(QVariant, qs(longTitle)), Q_ARG(QVariant, "Undo"), Q_ARG(QVariant, QVariant()));
+    look("toast");
+    QTest::qWait(200);
+}
+
+TEST_CASE("everything has room: the longest names on a small phone") { lookAtRoom({320, 640}); }
+TEST_CASE("everything has room: the longest names on a phone") { lookAtRoom({402, 874}); }
+TEST_CASE("everything has room: the longest names on a phone turned") { lookAtRoom({740, 360}); }
+TEST_CASE("everything has room: the longest names on a tablet") { lookAtRoom({1180, 820}); }

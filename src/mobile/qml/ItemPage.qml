@@ -83,7 +83,7 @@ AppPage {
                         textFormat: Text.PlainText
                         wrapMode: Text.Wrap
                         color: Theme.ink
-                        font.pixelSize: Theme.title
+                        font.pixelSize: text.length > 110 || (text.length > 70 && width < 220) ? 17 : Theme.title
                         font.weight: Font.Bold
                         lineHeight: 1.08
                     }

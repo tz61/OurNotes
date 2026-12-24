@@ -99,9 +99,10 @@ bool SwipeBack::look(QPointerEvent* e, QQuickItem* receiver)
         QPointF at = mapFromScene(p.scenePosition());
         if (at.x() < inset_ || at.x() > reach_)
             return false;
-        // (what is itself moved sideways, a slider, as it says)
-        if (receiver && receiver->property("movesSideways").toBool())
-            return false;
+        // (what is itself moved sideways, a slider, or is in what is, as it says)
+        for (auto* i = receiver; i && i != this; i = i->parentItem())
+            if (i->property("movesSideways").toBool())
+                return false;
         finger_ = p.id();
         first_ = last_ = at;
         samples_.clear();
@@ -123,12 +124,13 @@ bool SwipeBack::look(QPointerEvent* e, QQuickItem* receiver)
         QPointF d = at - first_;
         const qreal least = QGuiApplication::styleHints()->startDragDistance();
         // from the very side it is meant for this; elsewhere it must be plainly sideways
-        const bool side = first_.x() <= inset_ + 32;
-        if (d.x() < -least || std::abs(d.y()) > std::max(least, std::abs(d.x()) * (side ? 1.2 : 0.6))) {
+        const bool side = ways_ == Rightwards && first_.x() <= inset_ + 32;
+        const qreal way = ways_ == Rightwards ? d.x() : ways_ == Leftwards ? -d.x() : std::abs(d.x());
+        if (way < -least || std::abs(d.y()) > std::max(least, std::abs(d.x()) * (side ? 1.2 : 0.6))) {
             set(Idle);
             return false;
         }
-        if (d.x() < (side ? least * 0.8 : least * 1.5))
+        if (way < (side ? least * 0.8 : least * 1.5))
             return false;
         from_ = at.x();  // (no jump by the way it took to be sure)
         setKeepTouchGrab(true);
@@ -142,7 +144,7 @@ bool SwipeBack::look(QPointerEvent* e, QQuickItem* receiver)
     while (samples_.size() > 2 && samples_.front().at < samples_.back().at - 100)
         samples_.pop_front();
     if (point->state() != QEventPoint::Released) {
-        emit moved(std::max(0.0, at.x() - from_));
+        emit moved(ways_ == Rightwards ? std::max(0.0, at.x() - from_) : at.x() - from_);
         return true;
     }
     qint64 ms = samples_.back().at - samples_.front().at;

@@ -52,6 +52,8 @@ ApplicationWindow {
             openPdf(pdf)
         else if (App.item(key).kind === "note")
             openNote(key)
+        else if (App.webOf(key) !== "")
+            Qt.openUrlExternally(App.webOf(key))
         else
             openDetails(key)
     }
@@ -79,6 +81,15 @@ ApplicationWindow {
     function trash(key) {
         App.trash(key)
         say(qsTr("Moved to the trash"), qsTr("Undo"), () => App.trash(key, false))
+    }
+    function restore(key) {
+        App.trash(key, false)
+        say(qsTr("Restored"), qsTr("Undo"), () => App.trash(key))
+    }
+    function moveTo(key, collection) {  // another collection
+        const moved = App.move(key, collection)
+        if (moved.to !== undefined)
+            say((moved.from === "" ? qsTr("Added to %1") : qsTr("Moved to %1")).arg(moved.name), qsTr("Undo"), () => App.moveBack(key, moved))
     }
     // --- what is put into the library --------------------------------------------------------
     Adder {

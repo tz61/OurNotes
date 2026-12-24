@@ -186,13 +186,14 @@ void App::chooseLibrary()
     auto all = ctx.library().libraries();
     libraryId_ = all.empty() ? ctx.library().defaultLibrary() : all.front().id;
     collection_.clear();
+    inTrash_ = false;
     tagged_.clear();
     emit scopeChanged();
 }
 
 void App::loadItems()
 {
-    items_.load(libraryId_, ss(collection_), tagged_, query_, (ItemsModel::Sort)std::clamp(sort_, 0, 3));
+    items_.load(libraryId_, ss(collection_), tagged_, query_, (ItemsModel::Sort)std::clamp(sort_, 0, 3), inTrash_);
 }
 
 QVariantList App::libraries() const
@@ -209,6 +210,7 @@ void App::setLibraryId(qint64 id)
         return;
     libraryId_ = id;
     collection_.clear();
+    inTrash_ = false;
     tagged_.clear();
     auto& config = AppContext::get().config();
     config.set("/mobile/library", (int64_t)id);
@@ -248,7 +250,8 @@ QVariantList App::collections() const
         for (auto* c : here) {
             if (depth > 30)
                 return;  // (two inside each other)
-            out << QVariantMap{{"key", jqs(*c, "key")}, {"name", jqs(*c, "name")}, {"depth", depth}};
+            out << QVariantMap{{"key", jqs(*c, "key")}, {"name", jqs(*c, "name")}, {"depth", depth},
+                               {"parent", qs(parent)}, {"children", (int)under.count(jstr(*c, "key"))}};
             add(jstr(*c, "key"), depth + 1);
         }
     };
@@ -256,11 +259,51 @@ QVariantList App::collections() const
     return out;
 }
 
+QStringList App::openCollections() const
+{
+    QStringList out;
+    for (auto& k : AppContext::get().config().get("/mobile/openCollections", Json::array()))
+        if (k.is_string())
+            out << qs(k.get<std::string>());
+    return out;
+}
+
+void App::openCollection(const QString& key, bool open)
+{
+    auto keys = openCollections();
+    if (keys.contains(key) == open)
+        return;
+    keys.removeAll(key);
+    if (open)
+        keys << key;
+    while (keys.size() > 500)  // (those deleted since, and of servers no longer used)
+        keys.removeFirst();
+    Json all = Json::array();
+    for (auto& k : keys)
+        all.push_back(ss(k));
+    auto& config = AppContext::get().config();
+    config.set("/mobile/openCollections", all);
+    config.save();
+    emit openCollectionsChanged();
+}
+
 void App::setCollection(const QString& key)
 {
-    if (key == collection_)
+    if (key == collection_ && !inTrash_)
         return;
+    inTrash_ = false;
     collection_ = key;
+    loadItems();
+    emit scopeChanged();
+}
+
+void App::setInTrash(bool on)
+{
+    if (on == inTrash_)
+        return;
+    inTrash_ = on;
+    collection_.clear();
+    tagged_.clear();
     loadItems();
     emit scopeChanged();
 }
@@ -291,6 +334,7 @@ void App::setTagged(const QStringList& tags)
     if (tags == tagged_)
         return;
     tagged_ = tags;
+    inTrash_ = false;
     loadItems();
     emit scopeChanged();
 }
@@ -436,6 +480,12 @@ QString App::pdfOf(const QString& key) const
     return best && jstr(*best, "contentType") == "application/pdf" ? jqs(*best, "key") : QString();
 }
 
+QString App::webOf(const QString& key) const
+{
+    auto d = AppContext::get().library().item(libraryId_, ss(key));
+    return d ? webAddress(*d) : QString();
+}
+
 bool App::fileHere(const QString& key) const
 {
     auto& lib = AppContext::get().library();
@@ -568,6 +618,20 @@ void App::trash(const QString& key, bool trashed)
         AppContext::get().library().trashItems(libraryId_, {ss(key)}, trashed);
 }
 
+void App::erase(const QString& key)
+{
+    auto& lib = AppContext::get().library();
+    auto item = lib.item(libraryId_, ss(key));
+    if (editable() && item && (jbool(*item, "deleted") || jint(*item, "deleted")))
+        lib.eraseItems(libraryId_, {ss(key)});
+}
+
+void App::emptyTrash()
+{
+    if (editable())
+        AppContext::get().library().emptyTrash(libraryId_);
+}
+
 void App::setTag(const QString& key, const QString& tag, bool on)
 {
     auto name = ss(tag.trimmed());
@@ -584,6 +648,57 @@ void App::setFiled(const QString& key, const QString& collection, bool on)
     auto& lib = AppContext::get().library();
     on ? lib.addToCollection(libraryId_, ss(collection), {ss(key)})
        : lib.removeFromCollection(libraryId_, ss(collection), {ss(key)});
+}
+
+QString App::movesFrom(const QString& key) const
+{
+    auto item = AppContext::get().library().item(libraryId_, ss(key));
+    if (!item)
+        return {};
+    std::set<QString> in;
+    for (auto& c : item->value("collections", Json::array()))
+        if (c.is_string())
+            in.insert(qs(c.get<std::string>()));
+    if (in.count(collection_))
+        return collection_;
+    // those there are, and of these the ones in what is shown
+    QStringList some;
+    std::set<QString> shown;
+    for (auto& v : collections()) {  // (each after the one it is in)
+        auto c = v.toMap();
+        auto its = c["key"].toString();
+        if (collection_.isEmpty() || its == collection_ || shown.count(c["parent"].toString()))
+            shown.insert(its);
+        if (in.count(its) && shown.count(its))
+            some << its;
+    }
+    return some.size() == 1 ? some.first() : QString();
+}
+
+QVariantMap App::move(const QString& key, const QString& to)
+{
+    auto item = AppContext::get().library().item(libraryId_, ss(key));
+    const QString from = movesFrom(key);
+    if (!editable() || !item || to.isEmpty() || to == from)
+        return {};
+    auto in = item->value("collections", Json::array());
+    const bool was = std::find(in.begin(), in.end(), Json(ss(to))) != in.end();
+    // (first there, then away: never in none)
+    if (!was)
+        setFiled(key, to, true);
+    setFiled(key, from, false);
+    QString name;
+    for (auto& c : collections())
+        if (c.toMap()["key"].toString() == to)
+            name = c.toMap()["name"].toString();
+    return {{"from", from}, {"to", to}, {"name", name}, {"was", was}};
+}
+
+void App::moveBack(const QString& key, const QVariantMap& moved)
+{
+    setFiled(key, moved["from"].toString(), true);
+    if (!moved["was"].toBool())
+        setFiled(key, moved["to"].toString(), false);
 }
 
 QString App::newCollection(const QString& name)

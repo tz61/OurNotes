@@ -54,16 +54,14 @@ Item {
             width: centred ? parent.width - 2 * side : parent.width - start.width - end.width - 16
             opacity: bar.titleShown
             visible: opacity > 0
-            Text {
+            Name {
                 objectName: "barTitle"
                 width: parent.width
                 horizontalAlignment: parent.centred ? Text.AlignHCenter : Text.AlignLeft
                 text: bar.title
-                textFormat: Text.PlainText
-                color: Theme.ink
-                font.pixelSize: bar.subtitle === "" ? Theme.head : 15
+                usual: bar.subtitle === "" ? Theme.head : 15
+                small: 13
                 font.weight: Font.DemiBold
-                elide: Text.ElideRight
             }
             Text {
                 width: parent.width

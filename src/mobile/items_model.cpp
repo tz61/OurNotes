@@ -18,6 +18,21 @@ namespace on::mobile {
 
 using gui::qs;
 
+static bool isWebKind(const std::string& type)
+{
+    static const std::set<std::string> kinds{"webpage", "blogPost", "forumPost", "computerProgram", "videoRecording", "podcast"};
+    return kinds.count(type) > 0;
+}
+
+QString webAddress(const Json& item)
+{
+    auto type = jstr(item, "itemType");
+    if (!isWebKind(type) && !(type == "attachment" && jstr(item, "linkMode") == "linked_url"))
+        return {};
+    auto url = gui::jqs(item, "url").trimmed();
+    return url.startsWith("https://", Qt::CaseInsensitive) || url.startsWith("http://", Qt::CaseInsensitive) ? url : QString();
+}
+
 int ItemsModel::rowCount(const QModelIndex& parent) const { return parent.isValid() ? 0 : (int)rows_.size(); }
 
 QVariant ItemsModel::data(const QModelIndex& index, int role) const
@@ -37,6 +52,8 @@ QVariant ItemsModel::data(const QModelIndex& index, int role) const
         auto file = fileOf(r);
         return !file.empty() && fs::is_regular_file(file, ec);
     }
+    case AddedRole: return r.added;
+    case WebRole: return r.web;
     case FoundRole: return found(r).text;
     case FoundAtRole: return found(r).at;
     case CoverRole: return r.pdf ? Covers::url(qs(r.file), fileOf(r)) : QString();
@@ -47,7 +64,7 @@ QVariant ItemsModel::data(const QModelIndex& index, int role) const
 QHash<int, QByteArray> ItemsModel::roleNames() const
 {
     return {{KeyRole, "key"}, {TitleRole, "title"}, {SubtitleRole, "subtitle"}, {KindRole, "kind"},
-            {HasPdfRole, "hasPdf"}, {HereRole, "here"}, {CoverRole, "cover"}, {FoundRole, "found"}, {FoundAtRole, "foundAt"}};
+            {HasPdfRole, "hasPdf"}, {HereRole, "here"}, {CoverRole, "cover"}, {FoundRole, "found"}, {FoundAtRole, "foundAt"}, {AddedRole, "added"}, {WebRole, "web"}};
 }
 
 const ItemsModel::Found& ItemsModel::found(const Row& r) const
@@ -165,7 +182,8 @@ void ItemsModel::fileChanged(const QString& attachment)
             emit dataChanged(index((int)i), index((int)i), {HereRole, CoverRole});
 }
 
-void ItemsModel::load(int64_t libraryId, const std::string& collection, const QStringList& tags, const QString& query, Sort sort)
+void ItemsModel::load(int64_t libraryId, const std::string& collection, const QStringList& tags, const QString& query, Sort sort,
+                      bool trash)
 {
     auto& lib = gui::AppContext::get().library();
     auto all = lib.itemRows(libraryId);
@@ -183,7 +201,7 @@ void ItemsModel::load(int64_t libraryId, const std::string& collection, const QS
     bool searched = !query.trimmed().isEmpty();
     if (searched)  // what is found under an item (a note, a PDF, a comment) finds the item
         for (auto& key : lib.search(libraryId, gui::ss(query), SearchMode::Everything))
-            found.insert(lib.topLevelKey(libraryId, key));
+            found.insert(trash && byKey.count(key) && byKey[key]->trashed ? key : lib.topLevelKey(libraryId, key));
     std::set<std::string> in;
     if (!collection.empty())
         in = lib.collectionItemKeys(libraryId, collection, true);
@@ -200,7 +218,10 @@ void ItemsModel::load(int64_t libraryId, const std::string& collection, const QS
     std::vector<const ItemRow*> shown;
     for (auto& r : all) {
         // (a child whose parent is not here is shown, so that it is not lost)
-        if (r.trashed || (!r.parentKey.empty() && byKey.count(r.parentKey)) || r.linkMode == "embedded_image")
+        auto parent = r.parentKey.empty() ? byKey.end() : byKey.find(r.parentKey);
+        // (in the trash also a note or a file alone, of an item that is not there)
+        if (r.linkMode == "embedded_image" || r.trashed != trash ||
+            (parent != byKey.end() && (!trash || parent->second->trashed)))
             continue;
         if ((!collection.empty() && !in.count(r.key)) || (searched && !found.count(r.key)) ||
             (!tags.isEmpty() && !tagged.count(r.key)))
@@ -233,19 +254,24 @@ void ItemsModel::load(int64_t libraryId, const std::string& collection, const QS
         for (auto& s : {r->creator, r->year, r->publication})
             if (!s.empty())
                 parts << qs(s);
+        if (auto parent = byKey.find(r->parentKey); !r->parentKey.empty() && parent != byKey.end())
+            parts = {QObject::tr("of \"%1\"").arg(qs(parent->second->title))};
         if (parts.isEmpty())
             parts << qs(r->itemType == "attachment" ? r->filename : schema::typeLabel(r->itemType));
-        Row row{qs(r->key), r->title.empty() ? QObject::tr("(untitled)") : qs(r->title), parts.join(" · "), qs(r->itemType)};
+        Row row{qs(r->key), r->title.empty() ? QObject::tr("(untitled)") : qs(r->title), parts.join(" · "), qs(r->itemType), qs(isoToLocalDisplay(r->dateAdded))};
         if (auto pdf = pdfOf.find(r->key); pdf != pdfOf.end()) {
             row.pdf = true;
             row.file = pdf->second->key;
             row.filename = pdf->second->filename;
             row.linkMode = pdf->second->linkMode;
             row.path = pdf->second->path;
+        } else if (isWebKind(r->itemType) || r->linkMode == "linked_url") {
+            if (auto item = lib.item(libraryId, r->key))
+                row.web = webAddress(*item);
         }
         rows.push_back(std::move(row));
     }
-    auto scope = std::tuple(libraryId, collection, tags, query, sort);
+    auto scope = std::tuple(libraryId, collection, tags, query, sort, trash);
     const bool same = scope == scope_ && !rows_.empty();
     if (!found_.empty()) {  // (what they show of it may be another text now)
         found_.clear();
