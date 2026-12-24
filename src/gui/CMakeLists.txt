@@ -31,6 +31,7 @@ set(OURNOTES_GUI_SOURCES
     reading_timer.cpp
     reading_window.cpp
     shift_wheel.cpp
+    shortcuts_window.cpp
     search_field.cpp
     side_pane.cpp
     sync_controller.cpp
@@ -56,6 +57,7 @@ set(OURNOTES_GUI_SOURCES
 
 # Everything but main() is a library so tests can drive the widgets.
 add_library(ournotes_gui STATIC ${OURNOTES_GUI_SOURCES})
+on_embed_file(ournotes_gui "${PROJECT_SOURCE_DIR}/resources/shortcuts.json" on_shortcuts_json)
 set_target_properties(ournotes_gui PROPERTIES AUTOMOC ON AUTORCC ON)
 target_link_libraries(ournotes_gui PUBLIC ournotes_core ournotes_sync ournotes_pdf ournotes_formats Qt6::Widgets Qt6::Svg
     PRIVATE on_microtex)

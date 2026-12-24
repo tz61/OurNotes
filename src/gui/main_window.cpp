@@ -60,6 +60,7 @@
 #include "gui/reading_window.h"
 #include "gui/theme.h"
 #include "gui/sync_controller.h"
+#include "gui/shortcuts_window.h"
 #include "gui/storage_window.h"
 #include "gui/sync_history.h"
 #include "gui/tab_widget.h"
@@ -490,6 +491,14 @@ void MainWindow::buildActions()
     });
 
     auto* help = menuBar()->addMenu(tr("&Help"));
+    help->addAction(tr("Keyboard Shortcuts"), QKeySequence::HelpContents, this, [this] {
+        if (!shortcuts_)
+            shortcuts_ = new ShortcutsWindow(this);
+        shortcuts_->show();
+        shortcuts_->raise();
+        shortcuts_->activateWindow();
+    });
+    help->addSeparator();
     help->addAction(tr("Check for Updates…"), updates_, &UpdateCheck::asked);
     auto* about = help->addAction(tr("About OurNotes"), this, &MainWindow::showAbout);
     about->setMenuRole(QAction::AboutRole);

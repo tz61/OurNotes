@@ -102,6 +102,7 @@
 #include "gui/note_tab.h"
 #include "gui/note_html.h"
 #include "gui/rich_text_images.h"
+#include "gui/shortcuts_window.h"
 #include "gui/search_field.h"
 #include "gui/storage_window.h"
 #include "gui/shift_wheel.h"
@@ -9806,6 +9807,40 @@ TEST_CASE("main window: the tabs make room for the title bar macOS slides over a
     window.setTitleBarOverlap(0);
     QApplication::processEvents();
     CHECK(strip->mapTo(&window, QPoint(0, 0)).y() == top);
+}
+
+TEST_CASE("help: the window of shortcuts, with every one of the menus' in it")
+{
+    app();
+    Env env;
+    MainWindow window;
+    window.show();
+    QAction* help = nullptr;
+    QStringList menus;
+    for (auto* a : window.findChildren<QAction*>()) {
+        if (a->text() == "Keyboard Shortcuts")
+            help = a;
+        if (auto keys = a->shortcut().toString(QKeySequence::PortableText); keys.startsWith("Ctrl+Shift+") && a->shortcut().count() == 1)
+            menus << keys;
+    }
+    REQUIRE(help);
+    help->trigger();
+    auto* shortcuts = window.findChild<ShortcutsWindow*>();
+    REQUIRE(shortcuts);
+    CHECK(shortcuts->isVisible());
+    if (auto dir = qEnvironmentVariable("OURNOTES_TEST_SNAPSHOT_DIR"); !dir.isEmpty())
+        shortcuts->grab().save(dir + "/shortcuts.png");
+    QStringList listed;
+    for (auto* w : shortcuts->findChildren<QWidget*>())
+        listed << w->accessibleName().split(" / ");
+    CHECK(listed.contains("Ctrl+Shift+T"));
+    CHECK(menus.size() >= 8);
+    for (auto& keys : menus) {
+        if (keys == "Ctrl+Shift+Backtab" || keys == "Ctrl+Shift+,")  // (the platform's Previous Tab and Preferences)
+            continue;
+        CAPTURE(keys.toStdString());
+        CHECK(listed.contains(keys));
+    }
 }
 
 TEST_CASE("main window: no menu item is taken for Quit, Preferences or About because of its text")
