@@ -41,6 +41,7 @@ void setHighlightPdfLinks(bool on);
 // The page colour, 0..100, for light pages (white .. gray) and dark ones (black .. gray),
 // shared by all PDFs: "/reader/pageTone/light" and "/reader/pageTone/dark".
 int pageTone(bool darkPages);
+void setDefaultPageTones(int light, int dark);  // where none is chosen yet (0 and 0)
 void setPageTone(bool darkPages, int tone);
 // The three colours of Q, W and E on a page (yellow, red and green to begin with), the
 // same for all PDFs: "/reader/palette", in this computer's settings only.

@@ -55,6 +55,10 @@ class App : public QObject {
     Q_PROPERTY(QDateTime lastSync READ lastSync NOTIFY syncChanged)  // the last one that went well
     Q_PROPERTY(bool downloadAll READ downloadAll WRITE setDownloadAll NOTIFY settingsChanged)
     Q_PROPERTY(bool fitsText READ fitsText WRITE setFitsText NOTIFY settingsChanged)
+    // Of the paper of a PDF's pages, 0 to 100, for every PDF: light ones (gray .. white), dark
+    // ones (black .. gray). The desktop's page colour, by how bright it is.
+    Q_PROPERTY(int lightBrightness READ lightBrightness WRITE setLightBrightness NOTIFY brightnessChanged)
+    Q_PROPERTY(int darkBrightness READ darkBrightness WRITE setDarkBrightness NOTIFY brightnessChanged)
     Q_PROPERTY(bool penOnly READ penOnly WRITE setPenOnly NOTIFY settingsChanged)
     Q_PROPERTY(int appearance READ appearance WRITE setAppearance NOTIFY settingsChanged)  // 0 the system's, 1 light, 2 dark, 3 HUD
     Q_PROPERTY(QVariantList recent READ recent NOTIFY recentChanged)  // the PDFs read last
@@ -152,6 +156,11 @@ public:
     void setDownloadAll(bool all);
     bool fitsText() const;  // a PDF's words are as wide as the screen, not its page
     void setFitsText(bool on);
+    int lightBrightness() const;
+    int darkBrightness() const;
+    void setLightBrightness(int brightness);
+    void setDarkBrightness(int brightness);
+    Q_INVOKABLE void keepBrightness();  // in the settings: once it is let go
     bool penOnly() const;  // a finger scrolls, only a pen draws
     void setPenOnly(bool on);
     QString version() const;
@@ -166,6 +175,7 @@ public:
 
 signals:
     void indexChanged();
+    void brightnessChanged();
     void libraryChanged();
     void scopeChanged();
     void revisionChanged();

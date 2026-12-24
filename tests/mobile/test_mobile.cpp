@@ -37,6 +37,7 @@
 
 #include "core/sync/engine.h"
 #include "gui/app_context.h"
+#include "gui/theme.h"
 #include "gui/common.h"
 #include "gui/note_html.h"
 #include "gui/note_text.h"
@@ -3767,4 +3768,73 @@ TEST_CASE("words in the text of a PDF are found, and the line leads to them; the
     CHECK(rig.find("findText")->property("text").toString() == "drone");
     QTest::qWait(400);
     rig.shot("found-pdf-there");
+}
+
+TEST_CASE("reader: how bright the paper is, of dark pages and of light ones, for every PDF and kept")
+{
+    Rig rig;
+    std::string pdf;
+    rig.addPaper("Bees", 1, &pdf);  // (one page: Qt's software renderer, of tests only, now and then draws another over it)
+    rig.openPdf(pdf);
+    auto* reader = rig.view()->findChild<Reader*>("reader");
+    REQUIRE(reader);
+    auto paper = [&] {  // beside the words, at the page's edge
+        QTest::qWait(250);
+        auto shot = rig.window->grabWindow();
+        return qGray(shot.pixel(QPoint(8, 400) * shot.devicePixelRatio()));
+    };
+    reader->setDark(false);
+    CHECK(rig.app->property("lightBrightness").toInt() == 100);
+    CHECK(rig.app->property("darkBrightness").toInt() == 45);  // (to begin with)
+    CHECK(paper() == 255);
+    rig.touch("readerMenu");
+    rig.waitOpened();
+    auto* slider = rig.find("brightness");
+    REQUIRE(slider);
+    auto at = [&](double part) {
+        double left = 44 + 12, wide = slider->width() - 44 - 46 - 24;
+        return slider->mapToScene(QPointF(left + wide * part, slider->height() / 2)).toPoint();
+    };
+    rig.drag(at(1), at(0), 12);
+    CHECK(rig.app->property("lightBrightness").toInt() <= 3);
+    rig.shot("brightness-light");
+    CHECK(rig.popup());  // (the menu stays)
+    CHECK(Config(rig.config.path()).get("/reader/pageTone/light", 0).get<int>() >= 97);
+    QMetaObject::invokeMethod(rig.popup(), "close");
+    QTest::qWait(300);
+    CHECK(std::abs(paper() - 130) < 6);
+    reader->setDark(true);
+    CHECK(std::abs(paper() - 58) < 3);
+    rig.touch("readerMenu");
+    rig.waitOpened();
+    slider = rig.find("brightness");
+    rig.shot("brightness-dark");
+    rig.drag(at(0.45), at(1), 12);
+    CHECK(rig.app->property("darkBrightness").toInt() >= 97);
+    QMetaObject::invokeMethod(rig.popup(), "close");
+    QTest::qWait(300);
+    CHECK(std::abs(paper() - 126) < 6);
+    CHECK(rig.app->property("lightBrightness").toInt() <= 3);  // (each its own)
+    // HUD is dark: its pages are as bright as the dark theme's
+    rig.app->setAppearance(3);
+    QTest::qWait(200);
+    CHECK(gui::darkPdfPages());
+    CHECK(rig.app->property("darkBrightness").toInt() >= 97);
+    CHECK(std::abs(paper() - 126) < 6);
+    rig.app->setAppearance(0);
+    // and in the settings, both; a drag there is not a swipe back
+    rig.call("openSettings");
+    REQUIRE(QTest::qWaitFor([&] { return rig.find("darkBrightness") != nullptr; }));
+    QTest::qWait(500);
+    slider = rig.find("lightBrightness");
+    auto* flick = slider->parentItem();
+    while (flick && !flick->inherits("QQuickFlickable"))
+        flick = flick->parentItem();
+    REQUIRE(flick);
+    flick->setProperty("contentY", flick->property("contentY").toReal() + 260);
+    QTest::qWait(200);
+    rig.shot("brightness-settings");
+    rig.drag(at(0), at(1), 12);
+    CHECK(rig.app->property("lightBrightness").toInt() >= 97);
+    CHECK(rig.find("settingsPage"));
 }

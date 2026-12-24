@@ -69,6 +69,10 @@ App::App(QObject* parent) : QObject(parent), items_(this)
             unsent_ = true;
     });
 
+    // (black paper smears as it scrolls on a phone's screen, and is hard on the eyes beside it)
+    gui::setDefaultPageTones(0, 45);
+    connect(&ctx, &AppContext::pageToneChanged, this, &App::brightnessChanged);
+
     connect(&sync_, &gui::SyncController::started, this, [this] {
         syncStatus_ = tr("Syncing…");
         syncFailed_ = false;
@@ -860,6 +864,12 @@ void App::setFitsText(bool on)
     config.save();
     emit settingsChanged();
 }
+
+int App::lightBrightness() const { return 100 - gui::pageTone(false); }
+int App::darkBrightness() const { return gui::pageTone(true); }
+void App::setLightBrightness(int brightness) { gui::setPageTone(false, 100 - brightness); }
+void App::setDarkBrightness(int brightness) { gui::setPageTone(true, brightness); }
+void App::keepBrightness() { AppContext::get().config().save(); }
 
 bool App::penOnly() const { return AppContext::get().config().get("/mobile/penOnly", false).get<bool>(); }
 

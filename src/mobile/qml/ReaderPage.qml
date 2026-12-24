@@ -620,11 +620,12 @@ AppPage {
             name: view.fetching ? "sync" : "cloud-alert"
             size: 40
             color: view.fetching ? Theme.accent : Theme.soft
-            RotationAnimation on rotation {
+            property real turn: 0
+            rotation: view.fetching ? turn : 0  // (upright once it ends, wherever it was)
+            NumberAnimation on turn {
                 running: view.fetching
                 from: 0; to: 360; duration: 1200
                 loops: Animation.Infinite
-                onStopped: parent.rotation = 0
             }
         }
         Text {
@@ -712,6 +713,7 @@ AppPage {
                 y: parent.height + 4
                 MenuRow { menu: menu; objectName: "findRow"; visible: pdf.ready && !findButton.visible; icon_: "search"; text: qsTr("Find"); onClicked: view.find() }
                 MenuRow { menu: menu; icon_: "moon"; text: qsTr("Dark Pages"); chosen: pdf.dark; onClicked: pdf.dark = !pdf.dark }
+                Brightness { objectName: "brightness"; width: parent.width; dark: pdf.dark }
                 MenuRow { menu: menu; icon_: "goto"; text: qsTr("Go to Page…"); onClicked: { pageNumber.text = ""; pageAsk.open(); pageNumber.forceActiveFocus() } }
                 MenuRow { menu: menu; objectName: "fitText"; visible: pdf.ready; icon_: "fit"; text: qsTr("Fit to Text"); chosen: App.fitsText; onClicked: view.fitText(!App.fitsText) }
                 MenuRow { menu: menu; visible: !view.fits; icon_: "contents"; text: qsTr("Fit the Width"); onClicked: view.zoomTo(view.width / 2, view.height / 2, view.fitZoom) }

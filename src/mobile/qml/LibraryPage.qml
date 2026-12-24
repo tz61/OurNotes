@@ -373,11 +373,12 @@ AppPage {
                                 name: App.query !== "" ? "search" : App.signedIn ? App.syncing ? "sync" : "folder" : "cloud"
                                 size: 38
                                 color: Theme.accent
-                                RotationAnimation on rotation {
+                                property real turn: 0
+                                rotation: App.syncing && list.count === 0 && App.query === "" ? turn : 0  // (upright once it ends, wherever it was)
+                                NumberAnimation on turn {
                                     running: App.syncing && list.count === 0 && App.query === ""
                                     from: 0; to: 360; duration: 1300
                                     loops: Animation.Infinite
-                                    onStopped: parent.rotation = 0
                                 }
                             }
                         }
@@ -503,11 +504,12 @@ AppPage {
                     color: App.syncFailed ? Theme.danger : Theme.ink
                     label: qsTr("Sync")
                     onClicked: App.syncing ? window.say(App.syncStatus) : App.syncFailed ? window.openSettings() : App.sync()
-                    RotationAnimation on rotation {
+                    property real turn: 0
+                    rotation: App.syncing ? turn : 0  // (upright once it ends, wherever it was)
+                    NumberAnimation on turn {
                         running: App.syncing
                         from: 0; to: 360; duration: 1200
                         loops: Animation.Infinite
-                        onStopped: parent.rotation = 0
                     }
                 }
             }

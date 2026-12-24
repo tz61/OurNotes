@@ -245,6 +245,35 @@ AppPage {
             }
 
             Card {
+                title: qsTr("Brightness of PDFs")
+                remark: qsTr("Of the paper, for every PDF; also in a PDF's menu.")
+                component Pages: Item {
+                    id: pages
+                    property string text
+                    property bool dark: false
+                    property bool line: false
+                    width: parent.width
+                    height: 54
+                    Rectangle { visible: pages.line; x: 16; width: parent.width - x; height: 1; color: Theme.line }
+                    Text {
+                        x: 16
+                        anchors.verticalCenter: parent.verticalCenter
+                        text: pages.text
+                        color: Theme.ink
+                        font.pixelSize: Theme.body
+                    }
+                    Brightness {
+                        objectName: pages.dark ? "darkBrightness" : "lightBrightness"
+                        anchors.right: parent.right
+                        anchors.verticalCenter: parent.verticalCenter
+                        width: parent.width * 0.66
+                        dark: pages.dark
+                    }
+                }
+                Pages { text: qsTr("Light pages") }
+                Pages { text: qsTr("Dark pages"); dark: true; line: true }
+            }
+            Card {
                 title: qsTr("Reading")
                 remark: qsTr("With a pen only: a finger scrolls with any tool, and a palm on the screen draws nothing. The time you read is kept in your own library, with your computers'.")
                 CardRow {

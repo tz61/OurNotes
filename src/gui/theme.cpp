@@ -176,13 +176,21 @@ void setHighlightPdfLinks(bool on)
     emit ctx.appearanceChanged();
 }
 
+static int g_defaultTones[2] = {0, 0};
+void setDefaultPageTones(int light, int dark)
+{
+    g_defaultTones[0] = light;
+    g_defaultTones[1] = dark;
+}
+
 int pageTone(bool darkPages)
 {
+    const int none = g_defaultTones[darkPages];
     auto* ctx = AppContext::tryGet();
     if (!ctx)
-        return 0;
-    auto v = ctx->config().get(darkPages ? "/reader/pageTone/dark" : "/reader/pageTone/light", 0);
-    return v.is_number_integer() ? std::clamp(v.get<int>(), 0, 100) : 0;
+        return none;
+    auto v = ctx->config().get(darkPages ? "/reader/pageTone/dark" : "/reader/pageTone/light", none);
+    return v.is_number_integer() ? std::clamp(v.get<int>(), 0, 100) : none;
 }
 
 void setPageTone(bool darkPages, int tone)

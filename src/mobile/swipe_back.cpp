@@ -99,6 +99,9 @@ bool SwipeBack::look(QPointerEvent* e, QQuickItem* receiver)
         QPointF at = mapFromScene(p.scenePosition());
         if (at.x() < inset_ || at.x() > reach_)
             return false;
+        // (what is itself moved sideways, a slider, as it says)
+        if (receiver && receiver->property("movesSideways").toBool())
+            return false;
         finger_ = p.id();
         first_ = last_ = at;
         samples_.clear();

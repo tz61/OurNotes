@@ -25,11 +25,12 @@ T.AbstractButton {
                 name: button.waits ? "sync" : button.icon_
                 size: 20
                 color: button.ink
-                RotationAnimation on rotation {
+                property real turn: 0
+                rotation: button.waits ? turn : 0  // (upright once it ends, wherever it was)
+                NumberAnimation on turn {
                     running: button.waits
                     from: 0; to: 360; duration: 1100
                     loops: Animation.Infinite
-                    onStopped: parent.rotation = 0
                 }
             }
             Text {

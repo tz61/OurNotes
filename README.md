@@ -346,8 +346,8 @@ certificate*). A PDF is downloaded when it is first opened and stays on the devi
   collections are changed on its page.
 - Notes, written there too: headings, lists, quotes, pictures, links and formulas, which are
   drawn as they are typed (`$…$`), saved as the desktop saves them (with its tables).
-- PDFs: scroll, pinch to zoom, find, contents, all pages at a glance, links, dark pages, a
-  selected sentence translated. Two taps make the column under them as wide as the screen, and
+- PDFs: scroll, pinch to zoom, find, contents, all pages at a glance, links, dark pages, the
+  paper as bright as you like it, a selected sentence translated. Two taps make the column under them as wide as the screen, and
   *Fit to Text* leaves out the margins of every page. Each opens at the page it was left at, on the computer as well,
   and the time read counts together with the computer's. *Share…* sends a PDF with its
   annotations in it.

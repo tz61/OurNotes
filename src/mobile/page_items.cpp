@@ -8,6 +8,7 @@
 
 #include <cmath>
 
+#include "gui/app_context.h"
 #include "gui/theme.h"
 
 namespace on::mobile {
@@ -19,11 +20,14 @@ struct PageNode : QSGNode {
     QSGSimpleTextureNode* image = nullptr;
     QSGSimpleTextureNode* detail = nullptr;
     QRectF detailPlace;
+    QSGSimpleRectNode tone;  // over it all: light paper darker, dark paper lighter
 
     PageNode()
     {
         paper.setFlag(OwnedByParent, false);
         appendChildNode(&paper);
+        tone.setFlag(OwnedByParent, false);
+        appendChildNode(&tone);
     }
     ~PageNode() override { removeAllChildNodes(); delete image; delete detail; }
 
@@ -48,7 +52,7 @@ struct PageNode : QSGNode {
             if (node == image)
                 insertChildNodeAfter(node, &paper);
             else
-                appendChildNode(node);
+                insertChildNodeBefore(node, &tone);
         } else {
             node->setTexture(texture);
         }
@@ -57,7 +61,12 @@ struct PageNode : QSGNode {
 
 } // namespace
 
-PageItem::PageItem(QQuickItem* parent) : QQuickItem(parent) { setFlag(ItemHasContents); }
+PageItem::PageItem(QQuickItem* parent) : QQuickItem(parent)
+{
+    setFlag(ItemHasContents);
+    if (auto* ctx = gui::AppContext::tryGet())
+        connect(ctx, &gui::AppContext::pageToneChanged, this, &QQuickItem::update);
+}
 
 void PageItem::setReader(Reader* reader)
 {
@@ -119,6 +128,14 @@ QSGNode* PageItem::updatePaintNode(QSGNode* old, UpdatePaintNodeData*)
         qreal s = width() / reader_->places()[page_].width();
         node->detail->setRect(QRectF(node->detailPlace.topLeft() * s, node->detailPlace.size() * s));
     }
+    // What the desktop does by multiplying light pages with a gray, and by screening dark ones
+    // with it: black, or white, over them as thick as that
+    const bool dark = reader_ && reader_->dark();
+    const double gray = gui::pageToneColor(dark, gui::pageTone(dark)).redF();
+    QColor over(dark ? Qt::white : Qt::black);
+    over.setAlphaF(float(dark ? gray : 1 - gray));
+    node->tone.setRect(over.alpha() > 0 ? boundingRect() : QRectF());
+    node->tone.setColor(over);
     return node;
 }
 

@@ -67,7 +67,7 @@ qt_add_qml_module(ournotes_mobile
         qml/Theme.qml
         qml/AppPage.qml
         qml/AskDialog.qml
-        qml/Card.qml
+        qml/Brightness.qml qml/Card.qml
         qml/CardRow.qml qml/Chip.qml
         qml/Cover.qml
         qml/Dots.qml

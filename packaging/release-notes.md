@@ -22,6 +22,7 @@
   time, duplicates to merge, the full-text index
 - Several servers, each with a library of its own on the device: add them in *Settings*, touch
   one to go to its library
+- How bright the paper is, of light pages and of dark ones, in a PDF's menu and in *Settings*
 - Two taps make a column as wide as the screen; *Fit to Text* leaves out the margins of every
   page; all pages of a PDF at a glance; a selection translated; a PDF shared with its annotations
 - On a tablet the contents stay beside the page, and a keyboard's keys work
