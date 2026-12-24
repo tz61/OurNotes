@@ -22,7 +22,6 @@ AppPage {
         ground: Theme.paper
         linkColor: Theme.accent
         lineColor: Theme.dark ? "#3b3f49" : "#d3d7de"
-        headColor: Theme.dark ? "#1e2026" : "#f3f4f7"
         ink: Theme.ink
         target: text
         onFailed: message => window.say(message)

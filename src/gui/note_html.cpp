@@ -170,7 +170,6 @@ void styleNoteTable(QTextTable* table)
     want.setBorderStyle(QTextFrameFormat::BorderStyle_Solid);
     // a grey that shows on light and dark; on the phone there is more room, and a fainter line
     auto line = table->document()->property(kTableLineProperty).value<QColor>();
-    auto head = table->document()->property(kTableHeadProperty).value<QColor>();
     want.setBorderBrush(line.isValid() ? line : QColor(128, 128, 128));
     want.setBorderCollapse(true);
     want.setCellSpacing(0);
@@ -184,16 +183,11 @@ void styleNoteTable(QTextTable* table)
     for (int r = 0; r < table->rows(); ++r)
         for (int c = 0; c < table->columns(); ++c) {
             auto cell = table->cellAt(r, c);
-            auto was = cell.format().toTableCellFormat(), cf = was;
-            if (cell.row() != r || cell.column() != c)
-                continue;  // (a span's)
+            auto cf = cell.format().toTableCellFormat();
+            if (cell.row() != r || cell.column() != c || !cf.hasProperty(QTextFormat::TextVerticalAlignment))
+                continue;  // (a span's, or as it should be)
             cf.clearProperty(QTextFormat::TextVerticalAlignment);
-            if (head.isValid() && r < f.headerRowCount())
-                cf.setBackground(head);
-            else if (head.isValid())
-                cf.clearBackground();
-            if (cf != was)
-                cell.setFormat(cf);
+            cell.setFormat(cf);
         }
 }
 

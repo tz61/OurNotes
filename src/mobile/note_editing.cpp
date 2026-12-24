@@ -282,7 +282,6 @@ void NoteEditing::dressTables()
 {
     auto* doc = document();
     doc->setProperty(gui::kTableLineProperty, line_);
-    doc->setProperty(gui::kTableHeadProperty, head_);
     gui::styleNoteTables(doc);
 }
 
