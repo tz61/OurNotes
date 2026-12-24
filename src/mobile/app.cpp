@@ -369,6 +369,14 @@ QVariantList App::recent() const
     return out;
 }
 
+bool App::editable() const { return libraryId_ && AppContext::get().editable(libraryId_); }
+
+void App::trash(const QString& key, bool trashed)
+{
+    if (editable())
+        AppContext::get().library().trashItems(libraryId_, {ss(key)}, trashed);
+}
+
 bool App::copyReference(const QString& key)
 {
     auto& ctx = AppContext::get();
@@ -398,37 +406,6 @@ void App::fetchFile(const QString& key)
         emit fileReady(key);
     else
         sync_.downloadFile(libraryId_, key);
-}
-
-void App::showNote(QQuickTextDocument* document, const QString& key, const QColor& textColor)
-{
-    auto* doc = document ? document->textDocument() : nullptr;
-    if (!doc)
-        return;
-    auto& lib = AppContext::get().library();
-    auto note = lib.item(libraryId_, ss(key));
-    // pictures not on this device yet: fetched, and the note shown again
-    std::vector<std::string> missing;
-    if (note)
-        for (auto& c : lib.children(libraryId_, ss(key), "attachment"))
-            if (jstr(c, "linkMode") == "embedded_image" && !lib.attachmentFileExists(libraryId_, c))
-                missing.push_back(jstr(c, "key"));
-    auto* images = doc->findChild<gui::FittedImageHandler*>();
-    if (!images)
-        images = gui::FittedImageHandler::install(doc, doc);
-    images->setColorSource([textColor] { return gui::formulaColor(textColor); });
-    auto html = note ? gui::noteHtmlForEditor(jqs(*note, "note"), libraryId_, doc) : QString();
-    doc->setHtml(html);
-    gui::styleNoteTables(doc);
-    gui::markCaptions(doc);
-    if (!missing.empty() && signedIn() && !property("fetched").toStringList().contains(key)) {
-        setProperty("fetched", property("fetched").toStringList() << key);  // (once: what the server lacks stays missing)
-        gui::SyncController::downloadFiles(libraryId_, missing, document,
-                                           [this](const std::map<std::string, std::string>&) {
-                                               ++revision_;
-                                               emit revisionChanged();
-                                           });
-    }
 }
 
 QString App::noteTitle(const QString& key) const

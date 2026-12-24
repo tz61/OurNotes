@@ -32,12 +32,21 @@ ApplicationWindow {
         const pdf = App.pdfOf(key)
         if (pdf !== "")
             openPdf(pdf)
+        else if (App.item(key).kind === "note")
+            openNote(key)
         else
             openDetails(key)
     }
     function openDetails(key) { stack.push("ItemPage.qml", { key: key }) }
     function openPdf(key) { stack.push("ReaderPage.qml", { key: key }) }
     function openNote(key) { stack.push("NotePage.qml", { key: key }) }
+    function newNote(about) {  // of an item, or in the collection shown
+        stack.push("NotePage.qml", { parentKey: about, collection: about === "" ? App.collection : "" })
+    }
+    function trash(key) {
+        App.trash(key)
+        say(qsTr("Moved to the trash"), qsTr("Undo"), () => App.trash(key, false))
+    }
     function openSettings() { stack.push("SettingsPage.qml") }
     function leave() { if (!stack.busy && stack.depth > 1) stack.pop() }
     // What a page shows is no more: it goes, and what is over it
@@ -61,8 +70,10 @@ ApplicationWindow {
         target: App
         function onSyncChanged() { window.now = new Date() }
     }
-    function say(message) {
+    function say(message, action, run) {
         toast.text = message
+        toast.action = action ?? ""
+        toast.run = run ?? null
         toast.open()
     }
 
@@ -180,26 +191,54 @@ ApplicationWindow {
         id: toast
         objectName: "toast"
         property alias text: message.text
+        property string action: ""  // what can be done about it
+        property var run: null
         parent: Overlay.overlay
         x: (parent.width - width) / 2
         y: parent.height - height - 84 - window.safeBottom
-        width: Math.min(parent.width - 32, 460, message.implicitWidth + 36)
+        width: Math.min(parent.width - 32, 460, message.implicitWidth + 36 + (action === "" ? 0 : act.width + 8))
         topPadding: 12; bottomPadding: 12; leftPadding: 18; rightPadding: 18
         closePolicy: Popup.CloseOnPressOutside
         onOpened: timer.restart()
         onTextChanged: timer.restart()
-        Timer { id: timer; interval: Math.max(2200, message.text.length * 60); onTriggered: toast.close() }
+        Timer { id: timer; interval: Math.max(toast.action === "" ? 2200 : 5000, message.text.length * 60); onTriggered: toast.close() }
         background: Item {
             RectangularShadow { anchors.fill: parent; offset.y: 6; radius: 16; blur: 24; color: "#40000000" }
             Rectangle { anchors.fill: parent; radius: 16; color: Theme.dark ? "#e9ebf0" : "#24272e" }
         }
-        contentItem: Text {
-            id: message
-            wrapMode: Text.Wrap
-            textFormat: Text.PlainText
-            color: Theme.dark ? "#15171c" : "#ffffff"
-            font.pixelSize: 15
-            horizontalAlignment: lineCount > 1 ? Text.AlignLeft : Text.AlignHCenter
+        contentItem: Item {
+            implicitHeight: message.implicitHeight
+            Text {
+                id: message
+                width: parent.width - (act.visible ? act.width : 0)
+                wrapMode: Text.Wrap
+                textFormat: Text.PlainText
+                color: Theme.dark ? "#15171c" : "#ffffff"
+                font.pixelSize: 15
+                horizontalAlignment: lineCount > 1 || act.visible ? Text.AlignLeft : Text.AlignHCenter
+            }
+            AbstractButton {
+                id: act
+                objectName: "toastAction"
+                visible: toast.action !== ""
+                anchors.right: parent.right
+                anchors.rightMargin: -10
+                anchors.verticalCenter: parent.verticalCenter
+                implicitWidth: actWords.implicitWidth + 24
+                implicitHeight: 44
+                Accessible.name: toast.action
+                onClicked: { toast.close(); if (toast.run) toast.run() }
+                contentItem: Item {
+                    Text {
+                        id: actWords
+                        anchors.centerIn: parent
+                        text: toast.action
+                        color: Theme.dark ? "#2b5fdd" : "#9dbaff"
+                        font.pixelSize: 15
+                        font.weight: Font.DemiBold
+                    }
+                }
+            }
         }
         enter: Transition {
             NumberAnimation { property: "opacity"; from: 0; to: 1; duration: 160 }

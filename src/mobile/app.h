@@ -2,7 +2,6 @@
 
 #include <QDateTime>
 #include <QObject>
-#include <QQuickTextDocument>
 #include <QTimer>
 #include <QVariantList>
 #include <QVariantMap>
@@ -23,6 +22,7 @@ class App : public QObject {
     QML_SINGLETON
     Q_PROPERTY(QVariantList libraries READ libraries NOTIFY libraryChanged)
     Q_PROPERTY(qint64 libraryId READ libraryId WRITE setLibraryId NOTIFY libraryChanged)
+    Q_PROPERTY(bool editable READ editable NOTIFY libraryChanged)  // (a group's may be read only)
     Q_PROPERTY(QString libraryName READ libraryName NOTIFY libraryChanged)
     Q_PROPERTY(QVariantList collections READ collections NOTIFY libraryChanged)
     Q_PROPERTY(QString collection READ collection WRITE setCollection NOTIFY scopeChanged)
@@ -54,6 +54,7 @@ public:
     QVariantList libraries() const;
     qint64 libraryId() const { return libraryId_; }
     void setLibraryId(qint64 id);
+    bool editable() const;
     QString libraryName() const;
     QVariantList collections() const;  // {key, name, depth}, in order
     QString collection() const { return collection_; }
@@ -77,9 +78,8 @@ public:
     // The item as a reference (in the style of the computer's Copy Bibliography), to the clipboard
     Q_INVOKABLE bool copyReference(const QString& key);
     Q_INVOKABLE void copy(const QString& text);
+    Q_INVOKABLE void trash(const QString& key, bool trashed = true);  // an item or a note, or back from there
     Q_INVOKABLE void fetchFile(const QString& key);  // then fileReady or fileFailed
-    // A note's text into a TextEdit: with its pictures and formulas.
-    Q_INVOKABLE void showNote(QQuickTextDocument* document, const QString& key, const QColor& textColor);
     Q_INVOKABLE QString noteTitle(const QString& key) const;
 
     bool signedIn() const { return sync_.hasTarget(); }

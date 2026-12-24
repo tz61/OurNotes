@@ -6,6 +6,8 @@
 
 #include <QApplication>
 #include <QClipboard>
+#include <QInputMethodEvent>
+#include <QMimeData>
 #include <QPainter>
 #include <QPointingDevice>
 #include <QQmlApplicationEngine>
@@ -13,9 +15,12 @@
 #include <QQuickStyle>
 #include <QQuickTextDocument>
 #include <QQuickWindow>
+#include <QRegularExpression>
 #include <QStyleHints>
 #include <QTest>
+#include <QTextBlock>
 #include <QTextDocument>
+#include <QTextLayout>
 #include <QtPlugin>
 
 #include <mutex>
@@ -24,7 +29,10 @@
 #include "core/sync/engine.h"
 #include "gui/app_context.h"
 #include "gui/common.h"
+#include "gui/note_html.h"
+#include "gui/note_text.h"
 #include "mobile/app.h"
+#include "mobile/note_editing.h"
 #include "mobile/page_items.h"
 #include "mobile/setup.h"
 #include "mobile/touch_area.h"
@@ -39,6 +47,7 @@ using namespace on;
 using namespace on::mobile;
 using gui::qs;
 using gui::ss;
+using gui::qpath;
 using on::test::TempDir;
 
 Q_IMPORT_PLUGIN(OurNotesMobilePlugin)
@@ -698,9 +707,7 @@ TEST_CASE("a note, with a formula")
         {"note", "<h1>Lecture 4</h1><p>Energy <span class=\"math\">$E=mc^2$</span> of <b>it</b>.</p>"
                  "<table><tr><td>a</td><td>b</td></tr></table>"}}), "key");
     QMetaObject::invokeMethod(rig.window, "openItem", Q_ARG(QVariant, qs(key)));
-    REQUIRE(QTest::qWaitFor([&] { return rig.find("itemPage") != nullptr; }));
-    QMetaObject::invokeMethod(rig.window, "openNote", Q_ARG(QVariant, qs(key)));
-    REQUIRE(QTest::qWaitFor([&] { return rig.find("noteText") != nullptr; }));
+    REQUIRE(QTest::qWaitFor([&] { return rig.find("noteText") != nullptr; }));  // (its own page)
     QTest::qWait(500);
     auto* text = rig.find("noteText");
     auto* doc = text->property("textDocument").value<QQuickTextDocument*>()->textDocument();
@@ -711,6 +718,196 @@ TEST_CASE("a note, with a formula")
     d["note"] = "<p>Changed</p>";
     rig.lib.saveItem(rig.library, d);
     REQUIRE(QTest::qWaitFor([&] { return doc->toPlainText() == "Changed"; }));
+}
+
+namespace {
+// What a phone's keyboard sends: words at once
+void commit(Rig& rig, const QString& words)
+{
+    for (auto& word : words.split(QRegularExpression("(?<= )"), Qt::SkipEmptyParts)) {
+        QInputMethodEvent e;
+        e.setCommitString(word);
+        QCoreApplication::sendEvent(rig.window->activeFocusItem(), &e);
+        QCoreApplication::processEvents();
+    }
+}
+void enter(Rig& rig)
+{
+    QTest::keyClick(rig.window, Qt::Key_Return);
+    QCoreApplication::processEvents();
+}
+std::string noteOf(Rig& rig, const std::string& key) { return jstr(*rig.lib.item(rig.library, key), "note"); }
+} // namespace
+
+TEST_CASE("a note written on the phone: headings, lists, formulas, as the desktop saves them")
+{
+    Rig rig;
+    auto paper = rig.addPaper("Paper");
+    QMetaObject::invokeMethod(rig.window, "openDetails", Q_ARG(QVariant, qs(paper)));
+    REQUIRE(QTest::qWaitFor([&] { return rig.find("itemPage") != nullptr; }));
+    QTest::qWait(450);
+    rig.touch("addNote");
+    REQUIRE(QTest::qWaitFor([&] { return rig.find("noteText") && rig.find("noteText")->hasActiveFocus(); }));
+    auto* note = rig.find("notePage")->findChild<NoteEditing*>("noteEditing");
+    auto notes = [&] { return rig.lib.children(rig.library, paper, "note"); };
+    CHECK(notes().empty());  // (with its first words only)
+    QTest::qWait(400);
+    rig.shot("note-new");
+    commit(rig, "# Lecture 4");
+    CHECK(note->heading() == 1);
+    enter(rig);
+    CHECK(note->heading() == 0);
+    commit(rig, "$$\\int_0^1 x\\,dx$$");
+    commit(rig, "Energy is $E=mc^2$");
+    commit(rig, " and so on");
+    enter(rig);
+    commit(rig, "- first");
+    CHECK(note->list() == 1);
+    enter(rig);
+    commit(rig, "second");
+    enter(rig);
+    enter(rig);
+    CHECK(note->list() == 0);
+    rig.touch("noteBold");
+    CHECK(note->bold());
+    commit(rig, "strong");
+    CHECK(note->bold());
+    rig.touch("noteBold");
+    commit(rig, " words");
+    CHECK_FALSE(note->bold());
+    REQUIRE(QTest::qWaitFor([&] { return notes().size() == 1; }));
+    rig.shot("note-writing");
+    rig.touch("noteDone");
+    CHECK_FALSE(rig.find("noteTools")->isVisible());
+    CHECK(jstr(notes()[0], "note") ==
+          "<div data-schema-version=\"9\"><h1>Lecture 4</h1><pre class=\"math\">$$\\int_0^1 x\\,dx$$</pre><p>Energy is <span class=\"math\">$E=mc^2$</span> and so on</p>"
+          "<ul><li>first</li><li>second</li></ul><p><strong>strong</strong> words</p></div>");
+    // back at the paper, with the note in its list
+    QMetaObject::invokeMethod(rig.window, "back");
+    REQUIRE(QTest::qWaitFor([&] { return rig.app->item(qs(paper))["notes"].toList().size() == 1; }));
+    // one left empty is none
+    QTest::qWait(450);
+    rig.touch("addNote");
+    REQUIRE(QTest::qWaitFor([&] { return rig.find("noteText") && rig.find("noteText")->hasActiveFocus(); }));
+    QTest::qWait(400);
+    QMetaObject::invokeMethod(rig.window, "back");
+    REQUIRE(QTest::qWaitFor([&] { return rig.find("notePage") == nullptr; }));
+    CHECK(notes().size() == 1);
+}
+
+TEST_CASE("a note of the desktop's changed on the phone: what is not touched stays as it is")
+{
+    Rig rig;
+    std::string before =
+        "<div data-schema-version=\"9\"><h2>Notes</h2><p>Text with <em>style</em>, <span style=\"color: #ff2020\">red</span> and "
+        "<a href=\"https://example.org/\">a link</a></p><pre class=\"math\">$$\\int_0^1 x\\,dx$$</pre><blockquote><p>said</p></blockquote>"
+        "<table><tbody><tr><th>a</th><th>b</th></tr><tr><td>1</td><td><span class=\"math\">$x$</span></td></tr></tbody></table>"
+        "<ol><li>one<ul><li>inner</li></ul></li><li>two</li></ol><p>x<sup>2</sup> and <code>code</code> here</p>";
+    auto key = jstr(rig.lib.createItem(rig.library, Json{{"itemType", "note"}, {"note", before + "</div>"}}), "key");
+    QMetaObject::invokeMethod(rig.window, "openNote", Q_ARG(QVariant, qs(key)));
+    REQUIRE(QTest::qWaitFor([&] { return rig.find("noteText") != nullptr; }));
+    QTest::qWait(500);
+    auto* text = rig.find("noteText");
+    auto* note = rig.find("notePage")->findChild<NoteEditing*>("noteEditing");
+    auto* doc = text->property("textDocument").value<QQuickTextDocument*>()->textDocument();
+    // looked at, and left: as it was
+    rig.touch("noteEdit");
+    REQUIRE(QTest::qWaitFor([&] { return text->hasActiveFocus(); }));
+    rig.touch("noteDone");
+    CHECK(noteOf(rig, key) == before + "</div>");
+    // what the desktop's editor makes of the same note, and a word at its end
+    QTextDocument there;
+    there.setHtml(gui::noteHtmlForEditor(qs(before), rig.library, &there));
+    gui::prepareNote(&there);
+    auto same = ss(gui::documentToNoteHtml(&there));
+    REQUIRE(same.substr(same.size() - 10) == "</p></div>");
+    rig.touch("noteEdit");
+    text->setProperty("cursorPosition", doc->characterCount() - 1);
+    commit(rig, " more");
+    rig.shot("note-edit");
+    note->save();
+    CHECK(noteOf(rig, key) == same.substr(0, same.size() - 10) + " more</p></div>");
+    // undone: as it was
+    while (text->property("canUndo").toBool())
+        QMetaObject::invokeMethod(text, "undo");
+    note->save();
+    CHECK(noteOf(rig, key) == same);
+    // a sync changes it while it is open
+    auto d = *rig.lib.item(rig.library, key);
+    d["note"] = "<p>Changed there</p>";
+    rig.lib.saveItem(rig.library, d);
+    REQUIRE(QTest::qWaitFor([&] { return doc->toPlainText() == "Changed there"; }));
+    // into the trash, and back from there
+    rig.touch("noteDone");
+    rig.touch("noteMore");
+    rig.touch("noteTrash");
+    REQUIRE(QTest::qWaitFor([&] { return rig.find("notePage") == nullptr; }));
+    CHECK(rig.app->items()->rowCount() == 0);
+    QTest::qWait(500);
+    rig.shot("note-trashed");
+    rig.touch("toastAction");
+    CHECK(QTest::qWaitFor([&] { return rig.app->items()->rowCount() == 1; }));
+}
+
+TEST_CASE("a note: formulas by the dialog, what is pasted, pictures, links")
+{
+    Rig rig;
+    auto key = jstr(rig.lib.createItem(rig.library, Json{{"itemType", "note"}, {"note", "<p>Text</p>"}}), "key");
+    QMetaObject::invokeMethod(rig.window, "openNote", Q_ARG(QVariant, qs(key)));
+    REQUIRE(QTest::qWaitFor([&] { return rig.find("noteText") != nullptr; }));
+    QTest::qWait(500);
+    auto* text = rig.find("noteText");
+    auto* note = rig.find("notePage")->findChild<NoteEditing*>("noteEditing");
+    rig.touch("noteEdit");
+    REQUIRE(QTest::qWaitFor([&] { return text->hasActiveFocus(); }));
+    text->setProperty("cursorPosition", 4);
+    enter(rig);
+    rig.touch("noteFormula");
+    auto* source = rig.find("formulaText");
+    REQUIRE(QTest::qWaitFor([&] { return source->hasActiveFocus(); }));
+    source->setProperty("text", "\\frac{a}{b}");
+    rig.shot("note-formula");
+    rig.accept();
+    note->save();
+    CHECK(noteOf(rig, key) == "<div data-schema-version=\"9\"><p>Text</p><p><span class=\"math\">$\\frac{a}{b}$</span></p></div>");
+    // touched: changed, on a line of its own
+    REQUIRE(QTest::qWaitFor([&] { return text->hasActiveFocus(); }));
+    QVariantMap there;
+    QPointF where;
+    for (int y = 0; y < text->height() && there.isEmpty(); y += 4)
+        there = note->formulaAt((where = {8, qreal(y)}).x(), y);
+    REQUIRE(there["latex"] == "\\frac{a}{b}");
+    QTest::qWait(400);
+    rig.touch(text->mapToScene(where).toPoint());
+    REQUIRE(QTest::qWaitFor([&] { return source->hasActiveFocus() && source->property("text") == "\\frac{a}{b}"; }));
+    source->setProperty("text", "x");
+    rig.find<QObject>("formulaDialog")->setProperty("display", true);
+    rig.accept();
+    note->save();
+    CHECK(noteOf(rig, key) == "<div data-schema-version=\"9\"><p>Text</p><pre class=\"math\">$$x$$</pre></div>");
+    // a page's text, without its look; LaTeX in it
+    auto* mime = new QMimeData;
+    mime->setHtml("<p style=\"font-family: Georgia; font-size: 30px; color: #141413; line-height: 200%\">Copied <b>words</b> with $y^2$</p>");
+    QGuiApplication::clipboard()->setMimeData(mime);
+    note->paste();
+    note->save();
+    CHECK(noteOf(rig, key) ==
+          "<div data-schema-version=\"9\"><p>Text</p><pre class=\"math\">$$x$$</pre><p>Copied <strong>words</strong> with "
+          "<span class=\"math\">$y^2$</span></p></div>");
+    note->setLink("example.org");
+    note->save();
+    CHECK(noteOf(rig, key).find("<a href=\"https://example.org\">example.org</a>") != std::string::npos);
+    // a picture: stored beside the note
+    QImage big(3000, 1500, QImage::Format_RGB32);
+    big.fill(QColor(120, 160, 210));
+    big.save(qpath(rig.dir / "big.png"));
+    note->addPicture(QUrl::fromLocalFile(qpath(rig.dir / "big.png")));
+    note->save();
+    auto pictures = rig.lib.children(rig.library, key, "attachment");
+    REQUIRE(pictures.size() == 1);
+    CHECK(QImage(qpath(rig.lib.attachmentFile(rig.library, pictures[0]))).size() == QSize(2000, 1000));
+    CHECK(noteOf(rig, key).find("<img data-attachment-key=\"" + jstr(pictures[0], "key") + "\">") != std::string::npos);
+    rig.shot("note-picture");
 }
 
 TEST_CASE("signing in, syncing, a file when it is opened, and an annotation back to the server")

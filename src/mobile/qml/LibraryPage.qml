@@ -378,6 +378,13 @@ AppPage {
                     }
                 }
                 IconButton {
+                    objectName: "addButton"
+                    visible: App.editable
+                    name: "plus"
+                    label: qsTr("Add")
+                    onClicked: window.newNote("")
+                }
+                IconButton {
                     objectName: "syncButton"
                     visible: App.signedIn
                     name: App.syncFailed ? "cloud-alert" : "sync"

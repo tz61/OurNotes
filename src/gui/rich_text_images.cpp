@@ -228,6 +228,13 @@ FittedImageHandler::Geometry FittedImageHandler::geometry(QTextDocument* doc, in
         g.size *= g.scale;
         g.top *= g.scale;
     }
+    if (fillsLine_ && !latex.isEmpty()) {
+        auto block = doc->findBlock(pos);
+        if (block.length() == 2 && (block.blockFormat().alignment() & Qt::AlignHCenter) && avail - 1 > g.size.width()) {
+            g.left = (avail - 1 - g.size.width()) / 2;
+            g.size.setWidth(avail - 1);
+        }
+    }
     return g;
 }
 
@@ -249,7 +256,7 @@ void FittedImageHandler::drawObject(QPainter* painter, const QRectF& rect, QText
     if (parseMathResourceName(img.name(), &latex, &display)) {
         QFont font = formatFont(doc, format);
         auto m = renderMath(latex, display, QFontInfo(font).pixelSize() * 1.2, color(format), dpr);
-        painter->drawImage(QRectF(rect.left(), rect.top() + g.top, m.width * g.scale,
+        painter->drawImage(QRectF(rect.left() + g.left, rect.top() + g.top, m.width * g.scale,
                                   (m.ascent + m.descent) * g.scale),
                            m.image);
     } else {

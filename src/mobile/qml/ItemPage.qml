@@ -136,7 +136,7 @@ AppPage {
 
             Card {
                 title: qsTr("Notes")
-                visible: page.item.notes.length > 0
+                visible: page.item.notes.length > 0 || adds.visible
                 Repeater {
                     model: page.item.notes
                     CardRow {
@@ -149,6 +149,16 @@ AppPage {
                         leads: true
                         onClicked: window.openNote(modelData.key)
                     }
+                }
+                CardRow {
+                    id: adds
+                    objectName: "addNote"
+                    visible: App.editable && page.item.kind !== "note" && page.item.kind !== "attachment"
+                    line: page.item.notes.length > 0
+                    icon_: "plus"
+                    iconColor: Theme.accent
+                    text: qsTr("Add a Note")
+                    onClicked: window.newNote(page.key)
                 }
             }
             Card {
@@ -316,6 +326,15 @@ AppPage {
                     icon_: "link"
                     text: qsTr("Copy Link")
                     onClicked: { App.copy(page.address); window.say(qsTr("Link copied")) }
+                }
+                MenuRow {
+                    objectName: "itemTrash"
+                    menu: menu
+                    visible: App.editable
+                    icon_: "trash"
+                    danger: true
+                    text: qsTr("Move to Trash")
+                    onClicked: window.trash(page.key)
                 }
             }
         }
