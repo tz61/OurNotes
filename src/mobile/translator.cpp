@@ -5,7 +5,12 @@
 #include <QPointer>
 #include <QThreadPool>
 
+#include <thread>
+
+#include "core/sync/protocol.h"
+#include "gui/app_context.h"
 #include "gui/common.h"
+#include "gui/sync_controller.h"
 
 namespace on::mobile {
 
@@ -143,6 +148,36 @@ QVariantList Translator::languages() const
     for (auto& l : formats::translationLanguages())
         out << QVariantMap{{"code", QString::fromUtf8(l.code)}, {"name", QString::fromUtf8(l.name)}};
     return out;
+}
+
+QVariantMap Translator::allowanceOf(const Json& status)
+{
+    auto a = gui::translationAllowance(status);
+    if (!a)
+        return {};
+    return {{"said", a->inWords()}, {"part", a->part()}, {"again", a->startsAnew()}};
+}
+
+void Translator::askAllowance()
+{
+    auto* ctx = gui::AppContext::tryGet();
+    auto server = ctx ? ctx->config().activeTarget() : std::nullopt;
+    if (!server || server->kind != "remote")
+        return;
+    std::thread([self = QPointer<Translator>(this), server = *server] {
+        QVariantMap out;
+        try {
+            if (auto s = gui::makeTransport(server)->status())
+                out = allowanceOf(*s);
+        } catch (const std::exception&) {  // (out of reach: nothing is said of it)
+        }
+        QMetaObject::invokeMethod(QCoreApplication::instance(), [self, out] {
+            if (!self || self->allowance_ == out)
+                return;
+            self->allowance_ = out;
+            emit self->allowanceChanged();
+        }, Qt::QueuedConnection);
+    }).detach();
 }
 
 QString Translator::by() const

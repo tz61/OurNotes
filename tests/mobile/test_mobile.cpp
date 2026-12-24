@@ -3988,6 +3988,64 @@ void openTool(Rig& rig, const char* row, const char* page)
 
 } // namespace
 
+static QStringList crowded(QQuickWindow* window, qreal cut);
+
+TEST_CASE("what the server has translated this month, in the settings and on the storage page")
+{
+    TempDir keys;
+    sync::ServerOptions options;
+    options.translation = std::make_shared<sync::TranslationService>(keys.path, [](const std::string&, const std::string& text, const std::string&) {
+        return sync::TranslationService::Answer{text, "en"};
+    });
+    Served server("ada", options);
+    Rig rig;
+    rig.config.set("/sync/auto", false);
+    SyncTarget target;
+    target.id = "t";
+    target.kind = "remote";
+    target.url = server.url;
+    target.username = "ada";
+    target.token = sync::HttpTransport::login(server.url, "ada", "secret-word", "phone");
+    rig.config.upsertTarget(target);
+    rig.config.setActiveTarget("t");
+    auto settings = [&] {
+        rig.call("openSettings");
+        REQUIRE(QTest::qWaitFor([&] { return rig.find("translatedThisMonth") != nullptr; }));
+        QTest::qWait(700);
+        return rig.find("translatedThisMonth");
+    };
+    auto back = [&] { rig.call("back"); QTest::qWait(450); };
+    // no key: nothing is said of it
+    CHECK_FALSE(settings()->isVisible());
+    back();
+    options.translation->setKey("k", 480000);
+    REQUIRE(options.translation->translate(std::string(4800, 'a'), "en").source == "en");
+    for (int i = 0; i < 24; ++i)
+        options.translation->translate(std::string(4800, 'a'), "en");  // a quarter of it
+    auto* row = settings();
+    REQUIRE(QTest::qWaitFor([&] { return row->isVisible(); }));
+    CHECK(row->property("value").toString() == "120,000 of 480,000 characters");
+    CHECK(row->property("part").toDouble() == doctest::Approx(0.25));
+    CHECK(row->property("subtitle").toString().contains("starts anew on 1 "));
+    auto* page = rig.find("settingsPage");
+    for (auto* f : page->findChildren<QQuickItem*>())
+        if (f->inherits("QQuickFlickable") && f->height() > 400)
+            f->setProperty("contentY", row->mapToItem(f, {0, 0}).y() + f->property("contentY").toReal() - 400);
+    QTest::qWait(200);
+    rig.shot("settings-allowance");
+    CHECK(crowded(rig.window, 0).isEmpty());
+    back();
+    openTool(rig, "toolStorage", "storagePage");
+    REQUIRE(QTest::qWaitFor([&] { return !rig.app->tools()->looking(); }, 10000));
+    REQUIRE(QTest::qWaitFor([&] { return rig.find("serverTranslated")->isVisible(); }));
+    CHECK(rig.find("serverTranslated")->property("value").toString() == "120,000 of 480,000 characters");
+    for (auto* f : rig.find("storagePage")->findChildren<QQuickItem*>())
+        if (f->inherits("QQuickFlickable") && f->height() > 400)
+            f->setProperty("contentY", rig.find("serverTranslated")->mapToItem(f, {0, 0}).y() + f->property("contentY").toReal() - 500);
+    QTest::qWait(200);
+    rig.shot("storage-allowance");
+}
+
 TEST_CASE("translated by the server that has a key for it, else as the device can by itself")
 {
     TempDir keys;

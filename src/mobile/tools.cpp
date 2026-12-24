@@ -18,6 +18,7 @@
 #include "gui/common.h"
 #include "gui/sync_texts.h"
 #include "mobile/app.h"
+#include "mobile/translator.h"
 
 namespace on::mobile {
 
@@ -308,6 +309,7 @@ void Tools::look()
                            {"database", bytes(*s, "database")},
                            {"files", files(number(stored, "count"))},
                            {"fileSize", bytes(stored, "bytes")},
+                           {"translated", Translator::allowanceOf(*s)},
                            {"libraries", libraries}};
                 } else {  // a server before 0.1.11
                     auto info = transport->info();

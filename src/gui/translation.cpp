@@ -1,6 +1,8 @@
 #include "gui/translation.h"
 
+#include <QDateTime>
 #include <QLocale>
+#include <QObject>
 
 #include <chrono>
 #include <map>
@@ -90,6 +92,26 @@ QString cleanForTranslation(const QString& text, int most, bool* cut)
     if (cut)
         *cut = longer;
     return out;
+}
+
+QString TranslationAllowance::inWords() const
+{
+    QLocale english(QLocale::English);
+    return QObject::tr("%1 of %2 characters").arg(english.toString(used), english.toString(limit));
+}
+
+QString TranslationAllowance::startsAnew()
+{
+    auto today = QDateTime::currentDateTimeUtc().date();  // (the server counts by it)
+    return QLocale(QLocale::English).toString(QDate(today.year(), today.month(), 1).addMonths(1), "d MMMM");
+}
+
+std::optional<TranslationAllowance> translationAllowance(const Json& status)
+{
+    if (!status.is_object() || !status.contains("translation") || !status["translation"].is_object())
+        return std::nullopt;
+    auto& t = status["translation"];
+    return TranslationAllowance{(qint64)jint(t, "used"), (qint64)jint(t, "limit")};
 }
 
 Translate usualTranslate(Translate otherwise)
