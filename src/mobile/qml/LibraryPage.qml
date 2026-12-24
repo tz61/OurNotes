@@ -74,16 +74,21 @@ AppPage {
                 onGoneChanged: {
                     if (dragging)
                         pulls = gone < -84
-                    if (moving)
+                    if (dragging || flicking)
                         atTop = gone < 2
                 }
-                // (the header grows and shrinks by what was read last: its top stays in sight)
+                // The header grows and shrinks by what was read last, and the bar as the system's
+                // does: its top stays in sight, until a finger moves it
                 property bool atTop: true
-                onTopMarginChanged: if (atTop) positionViewAtBeginning()
-                onMovementEnded: atTop = gone < 2
+                function toTop() { if (atTop && !dragging && !flicking) contentY = originY - topMargin }
+                onTopMarginChanged: { toTop(); Qt.callLater(toTop) }
+                onOriginYChanged: { toTop(); Qt.callLater(toTop) }
+                onContentHeightChanged: { toTop(); Qt.callLater(toTop) }
+                onFlickEnded: atTop = gone < 2
+                onDragEnded: atTop = gone < 2
                 Connections {
                     target: list.headerItem
-                    function onHeightChanged() { if (list.atTop && !list.moving) list.positionViewAtBeginning() }
+                    function onHeightChanged() { list.toTop(); Qt.callLater(list.toTop) }
                 }
 
                 header: Column {
@@ -372,7 +377,6 @@ AppPage {
                     name: "search"
                     label: qsTr("Search")
                     onClicked: {
-                        list.positionViewAtBeginning()
                         list.contentY = list.originY - list.topMargin
                         list.headerItem.search.forceActiveFocus()
                     }
@@ -382,7 +386,16 @@ AppPage {
                     visible: App.editable
                     name: "plus"
                     label: qsTr("Add")
-                    onClicked: window.newNote("")
+                    onClicked: adds.open()
+                    PopMenu {
+                        id: adds
+                        x: parent.width - width
+                        y: parent.height + 2
+                        width: 262
+                        MenuRow { objectName: "addNoteHere"; menu: adds; icon_: "note"; text: qsTr("New Note"); onClicked: window.newNote("") }
+                        MenuRow { menu: adds; icon_: "pdf"; text: qsTr("PDF from This Device…"); onClicked: window.addPdf() }
+                        MenuRow { objectName: "addById"; menu: adds; icon_: "search"; text: qsTr("By DOI, arXiv, ISBN…"); onClicked: window.addByIdentifier() }
+                    }
                 }
                 IconButton {
                     objectName: "syncButton"

@@ -122,6 +122,7 @@ private:
     int busy_ = 0;  // (changing it here)
     QString saved_, shown_;  // the note as stored, and as this document writes it
     std::optional<QTextCharFormat> typing_;  // chosen with nothing selected: for what is typed next
+    int typingAt_ = 0;
     int characters_ = 1, blocks_ = 1;  // before what is typed
     bool settling_ = false, fetched_ = false;
     QTimer saving_;

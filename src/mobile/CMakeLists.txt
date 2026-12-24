@@ -6,7 +6,7 @@ qt_standard_project_setup(REQUIRES 6.9)
 include(MicroTeX)
 
 # From the desktop's interface: what draws or syncs without its windows
-set(_shared app_context icons math_render math_text note_html note_text rich_text_images sync_controller theme
+set(_shared app_context icons math_render math_text new_items note_html note_text rich_text_images sync_controller theme
     translation reader/picture_source)
 list(TRANSFORM _shared PREPEND "${PROJECT_SOURCE_DIR}/src/gui/")
 list(TRANSFORM _shared APPEND ".cpp")
@@ -22,6 +22,7 @@ qt_add_qml_module(ournotes_mobile
     VERSION 1.0
     OUTPUT_DIRECTORY "${CMAKE_CURRENT_BINARY_DIR}/OurNotesMobile"
     SOURCES
+        adder.cpp adder.h
         app.cpp app.h
         covers.cpp covers.h
         formula_text.cpp formula_text.h

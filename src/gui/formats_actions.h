@@ -6,6 +6,7 @@
 #include <string>
 
 #include "core/json.h"
+#include "gui/new_items.h"
 
 class QWidget;
 
@@ -23,8 +24,5 @@ void addByIdentifierDialog(QWidget* parent, int64_t libraryId, const std::string
 // Find metadata for standalone PDF attachments and create parent items for them,
 // showing progress in a window. Returns nullptr when there is nothing to look up.
 MetadataProgressDialog* retrieveMetadata(QWidget* parent, int64_t libraryId, const QStringList& attachmentKeys);
-// Make `item` (found metadata) the parent of a standalone attachment; returns the new
-// parent's key, or an empty string if the attachment already has a parent.
-QString applyMetadataMatch(int64_t libraryId, const QString& attachmentKey, const Json& item);
 
 } // namespace on::gui

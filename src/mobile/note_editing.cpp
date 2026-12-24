@@ -66,8 +66,11 @@ NoteEditing::NoteEditing(QObject* parent) : QObject(parent)
         });
     if (auto* app = qobject_cast<QGuiApplication*>(QCoreApplication::instance()))
         connect(app, &QGuiApplication::applicationStateChanged, this, [this](Qt::ApplicationState state) {
-            if (state != Qt::ApplicationActive)
-                save();  // (the system may end it while it is away)
+            if (state == Qt::ApplicationActive || !active_)
+                return;
+            QGuiApplication::inputMethod()->commit();
+            settle();
+            save();  // (the system may end it while it is away)
         });
 }
 
@@ -334,7 +337,7 @@ void NoteEditing::cursorMoved()
 {
     if (busy_)
         return;
-    if (typing_ && !settling_)
+    if (typing_ && !settling_ && cursor().position() != typingAt_)
         typing_.reset();  // (chosen for another place)
     emit moved();
 }
@@ -549,6 +552,7 @@ void NoteEditing::toggle(const QString& what)
     auto next = typing_.value_or(QTextCharFormat());
     next.merge(f);
     typing_ = next;
+    typingAt_ = cursor().position();
     emit moved();
 }
 

@@ -31,6 +31,7 @@
 #include "gui/common.h"
 #include "gui/note_html.h"
 #include "gui/note_text.h"
+#include "mobile/adder.h"
 #include "mobile/app.h"
 #include "mobile/note_editing.h"
 #include "mobile/page_items.h"
@@ -725,6 +726,10 @@ namespace {
 void commit(Rig& rig, const QString& words)
 {
     for (auto& word : words.split(QRegularExpression("(?<= )"), Qt::SkipEmptyParts)) {
+        for (int n = 1; n < word.size(); ++n) {  // (letter by letter, under the cursor)
+            QInputMethodEvent e(word.left(n), {{QInputMethodEvent::Cursor, n, 1}});
+            QCoreApplication::sendEvent(rig.window->activeFocusItem(), &e);
+        }
         QInputMethodEvent e;
         e.setCommitString(word);
         QCoreApplication::sendEvent(rig.window->activeFocusItem(), &e);
@@ -908,6 +913,74 @@ TEST_CASE("a note: formulas by the dialog, what is pasted, pictures, links")
     CHECK(QImage(qpath(rig.lib.attachmentFile(rig.library, pictures[0]))).size() == QSize(2000, 1000));
     CHECK(noteOf(rig, key).find("<img data-attachment-key=\"" + jstr(pictures[0], "key") + "\">") != std::string::npos);
     rig.shot("note-picture");
+}
+
+TEST_CASE("papers added on the phone: a PDF, looked up, and by its DOI")
+{
+    auto before = Adder::services();
+    Adder::services().ofPdf = [](const fs::path& file) -> std::optional<formats::PdfMetadataMatch> {
+        if (file.filename() != "known.pdf")
+            return std::nullopt;
+        return formats::PdfMetadataMatch{Json{{"itemType", "journalArticle"}, {"title", "The Known Paper"}}, "DOI"};
+    };
+    Adder::services().lookup = [](const formats::Identifier& id) {
+        if (id.value == "10.1000/none")
+            throw Error("HTTP 404");
+        return Json{{"itemType", "preprint"}, {"title", "By " + id.kind}, {"DOI", id.value}};
+    };
+    Adder::services().pdf = [](const formats::Identifier&, const Json&, const fs::path& dir) {
+        fs::create_directories(dir);
+        writeSamplePdf(dir / "x.pdf");
+        return dir / "x.pdf";
+    };
+    {
+        Rig rig;
+        auto collection = jstr(rig.lib.createCollection(rig.library, "Reading"), "key");
+        REQUIRE(QTest::qWaitFor([&] { return rig.app->collections().size() == 1; }));
+        rig.app->setCollection(qs(collection));
+        auto* adder = rig.find<Adder>("adder");
+        std::string last;
+        QObject::connect(adder, &Adder::added, [&](const QString& key) { last = ss(key); });
+        auto add = [&](const char* name) {
+            writeSamplePdf(rig.dir / name);
+            adder->addPdf(QUrl::fromLocalFile(qpath(rig.dir / name)));
+            REQUIRE(QTest::qWaitFor([&] { return adder->busy() == 0; }));
+        };
+        add("known.pdf");
+        auto rows = [&](int n) { return QTest::qWaitFor([&] { return rig.app->items()->rowCount() == n; }); };
+        REQUIRE(rows(1));
+        auto found = *rig.lib.item(rig.library, last);
+        CHECK(jstr(found, "title") == "The Known Paper");
+        CHECK(found.value("collections", Json()) == Json::array({collection}));
+        CHECK(rig.lib.children(rig.library, last, "attachment").size() == 1);
+        CHECK(rig.find<QObject>("toast")->property("text") == "Added: The Known Paper");
+        rig.shot("added");
+        rig.touch("toastAction");  // Open
+        REQUIRE(QTest::qWaitFor([&] { return rig.find("readerPage") != nullptr; }));
+        QTest::qWait(500);
+        QMetaObject::invokeMethod(rig.window, "back");
+        add("unknown.pdf");  // it stays a PDF
+        CHECK(rows(2));
+        writeFileAtomic(rig.dir / "no.pdf", "text");
+        adder->addPdf(QUrl::fromLocalFile(qpath(rig.dir / "no.pdf")));
+        REQUIRE(QTest::qWaitFor([&] { return adder->busy() == 0; }));
+        CHECK(rows(2));
+        CHECK(rig.find<QObject>("toast")->property("text").toString().contains("not a PDF"));
+        // by a DOI, in the dialog
+        QTest::qWait(500);
+        rig.touch("addButton");
+        rig.shot("add-menu");
+        rig.touch("addById");
+        REQUIRE(QTest::qWaitFor([&] { return rig.find<QObject>("identifiers")->property("opened").toBool(); }));
+        rig.find<QObject>("identifiers")->setProperty("text", "see doi.org/10.1038/nature14539");
+        rig.accept();
+        REQUIRE(rows(3));
+        CHECK(adder->addByIdentifier("10.1000/none"));
+        REQUIRE(QTest::qWaitFor([&] { return adder->busy() == 0; }));
+        CHECK(rows(3));
+        CHECK_FALSE(adder->addByIdentifier("nothing"));
+    }
+    Adder::services() = before;
 }
 
 TEST_CASE("signing in, syncing, a file when it is opened, and an annotation back to the server")

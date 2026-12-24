@@ -21,6 +21,7 @@ set(OURNOTES_GUI_SOURCES
     math_text.cpp
     memory.cpp
     metadata_progress.cpp
+    new_items.cpp
     note_editor.cpp
     note_html.cpp
     note_pictures.cpp

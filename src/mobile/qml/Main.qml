@@ -1,5 +1,6 @@
 import QtQuick
 import QtQuick.Controls.Material
+import QtQuick.Dialogs
 import QtQuick.Effects
 import OurNotesMobile
 
@@ -24,7 +25,13 @@ ApplicationWindow {
     topPadding: 0; bottomPadding: 0; leftPadding: 0; rightPadding: 0
     // what may be under the system's bars and a camera's hole
     readonly property real safeTop: SafeArea.margins.top
-    readonly property real safeBottom: SafeArea.margins.bottom
+    readonly property real safeBottom: Math.max(SafeArea.margins.bottom, keyboard)
+    // The keyboard over the window's end (Android tells of it in the screen's pixels)
+    property real keyboard: {
+        const r = Qt.inputMethod.keyboardRectangle
+        return Qt.inputMethod.visible && r.height > 0 ? Math.max(0, height - r.y / (Qt.platform.os === "android" ? Screen.devicePixelRatio : 1)) : 0
+    }
+    Behavior on keyboard { NumberAnimation { duration: 160; easing.type: Easing.OutCubic } }
     readonly property real safeLeft: SafeArea.margins.left
     readonly property real safeRight: SafeArea.margins.right
 
@@ -47,6 +54,32 @@ ApplicationWindow {
         App.trash(key)
         say(qsTr("Moved to the trash"), qsTr("Undo"), () => App.trash(key, false))
     }
+    // --- what is put into the library --------------------------------------------------------
+    Adder {
+        id: adder
+        objectName: "adder"
+        library: App.libraryId
+        collection: App.collection
+        onLibraryChanged: Qt.callLater(takeIn)
+        onBegan: what => window.say(qsTr("Looking up %1…").arg(what))
+        onAdded: (key, title) => window.say(qsTr("Added: %1").arg(title), qsTr("Open"), () => window.openItem(key))
+        onFailed: message => window.say(message)
+    }
+    function addPdf() { pdfs.open() }
+    function addByIdentifier() {
+        identifiers.ask(qsTr("Add by DOI, arXiv ID, ISBN or PMID"), "", "10.1038/…, 1706.03762", text => {
+            if (!adder.addByIdentifier(text))
+                window.say(qsTr("There is no DOI, arXiv ID, ISBN or PMID in it"))
+        })
+    }
+    FileDialog {
+        id: pdfs
+        title: qsTr("PDF")
+        nameFilters: [qsTr("PDF files (*.pdf)")]
+        onAccepted: adder.addPdf(selectedFile)
+    }
+    TextDialog { id: identifiers; objectName: "identifiers"; yes: qsTr("Add") }
+
     function openSettings() { stack.push("SettingsPage.qml") }
     function leave() { if (!stack.busy && stack.depth > 1) stack.pop() }
     // What a page shows is no more: it goes, and what is over it
