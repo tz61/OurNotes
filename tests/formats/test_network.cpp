@@ -69,19 +69,20 @@ TEST_SUITE("network" * doctest::skip(noNetwork()))
         CHECK_THROWS_AS(lookup({"arxiv", "2312.99999"}), MetadataError);
     }
 
-    TEST_CASE("ISBN lookup via Open Library")
+    TEST_CASE("ISBN lookup via Open Library, or the Library of Congress")
     {
         auto item = lookup({"isbn", "9780262035613"});
         CAPTURE(item.dump(2));
         CHECK(item["itemType"] == "book");
-        CHECK(item["title"] == "Deep Learning");
+        CHECK(toLower(jstr(item, "title")) == "deep learning");
         REQUIRE(item["creators"].size() >= 3);  // Open Library also lists the series editor
         CHECK(item["creators"][0] == Json{{"creatorType", "author"}, {"firstName", "Ian"}, {"lastName", "Goodfellow"}});
         CHECK(item.value("publisher", "").find("MIT") != std::string::npos);
         CHECK(startsWith(item.value("date", ""), "201"));
         CHECK(item.contains("numPages"));
         CHECK(item["ISBN"] == "9780262035613");
-        CHECK(startsWith(item.value("url", ""), "http"));
+        if (item["libraryCatalog"] == "Open Library")
+            CHECK(startsWith(item.value("url", ""), "http"));
         CHECK_THROWS_AS(lookup({"isbn", "9798888888884"}), MetadataError);
     }
 

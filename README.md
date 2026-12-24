@@ -126,7 +126,7 @@ Windows, with an app for Android, iPhone and iPad to read, annotate and sync.
 - **Adding items** — by DOI, ISBN, arXiv ID or PMID (arXiv PDFs are downloaded), by
   dropping PDFs (metadata is found from the identifiers or title in the file, with a
   progress window), or by importing BibTeX / RIS / CSL JSON. PDF text is read locally;
-  only the identifier or title is sent to the public Crossref, arXiv, Open Library or
+  only the identifier or title is sent to the public Crossref, arXiv, Open Library, Library of Congress or
   PubMed APIs (no account or API key needed).
 - **Browser extension** — the OurNotes Connector (`browser/chrome`, for Chrome and other
   Chromium browsers) saves the page you are reading to OurNotes with Alt+Shift+O or its

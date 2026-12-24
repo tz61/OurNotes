@@ -147,3 +147,40 @@ TEST_CASE("an arXiv abstract page as an item")
     CHECK_THROWS_AS(arxivAbsPageToItem("<html><head><title>Just a moment</title></head></html>", "2301.08243"),
                     MetadataError);
 }
+
+TEST_CASE("a book in a library catalogue's answer (MODS) as an item")
+{
+    auto answer = [](const std::string& mods) {
+        return "<?xml version=\"1.0\"?><zs:records><zs:record><zs:recordData><mods version=\"3.8\">" + mods +
+               "</mods></zs:recordData></zs:record></zs:records>";
+    };
+    auto item = modsToItem(answer(R"X(
+        <titleInfo><nonSort>The </nonSort><title>art of theory</title><subTitle>an &amp; introduction</subTitle></titleInfo>
+        <name type="personal" usage="primary"><namePart>Goodfellow, Ian,</namePart><namePart type="date">1985-</namePart>
+            <role><roleTerm type="text">author</roleTerm></role></name>
+        <name type="personal"><namePart>Roe, Jane</namePart><role><roleTerm type="text">editor.</roleTerm></role></name>
+        <name type="corporate"><namePart>Institute of Things</namePart></name>
+        <originInfo><place><placeTerm type="code">mau</placeTerm></place><dateIssued encoding="marc">2016</dateIssued></originInfo>
+        <originInfo eventType="publication"><place><placeTerm type="text">Cambridge, Massachusetts :</placeTerm></place>
+            <agent><namePart>The MIT Press,</namePart></agent><dateIssued>[2016]</dateIssued><edition>2nd ed.</edition></originInfo>
+        <language><languageTerm type="code">eng</languageTerm></language>
+        <physicalDescription><extent>xxii, 775 pages : illustrations ; 24 cm.</extent></physicalDescription>
+        <subject><name type="personal"><namePart>Not, An Author</namePart></name><titleInfo><title>Nor a title</title></titleInfo></subject>
+        <relatedItem type="series"><titleInfo><title>Adaptive computation</title></titleInfo></relatedItem>)X"), "9780262035613");
+    CAPTURE(item.dump(2));
+    CHECK(item["itemType"] == "book");
+    CHECK(item["title"] == "The art of theory: an & introduction");
+    REQUIRE(item["creators"].size() == 3);
+    CHECK(item["creators"][0] == Json{{"creatorType", "author"}, {"firstName", "Ian"}, {"lastName", "Goodfellow"}});
+    CHECK(item["creators"][1]["creatorType"] == "editor");
+    CHECK(item["creators"][2]["name"] == "Institute of Things");
+    CHECK(item["publisher"] == "The MIT Press");
+    CHECK(item["place"] == "Cambridge, Massachusetts");
+    CHECK(item["date"] == "2016");
+    CHECK(item["edition"] == "2nd ed.");
+    CHECK(item["numPages"] == "775");
+    CHECK(item["series"] == "Adaptive computation");
+    CHECK(item["ISBN"] == "9780262035613");
+    for (auto& none : {std::string(), answer(""), std::string("<zs:numberOfRecords>0</zs:numberOfRecords>")})
+        CHECK_THROWS_AS(modsToItem(none, "9780262035613"), MetadataError);
+}

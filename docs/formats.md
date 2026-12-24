@@ -98,7 +98,7 @@ used as `id`. Tags are written to `keyword`.
 |-------|--------|------|
 | DOI   | `api.crossref.org/works/{doi}`; non-Crossref DOIs (DataCite, mEDRA …) via doi.org content negotiation | type from the Crossref type, Library Catalog "DOI.org (Crossref)" |
 | DOI `10.48550/arXiv.*`, arXiv | `export.arxiv.org/api/query` (Atom) | preprint with repository "arXiv", archive ID `arXiv:ID`, the arXiv DOI and Extra `arXiv:ID [primary class]`; the comment becomes a child note, and the journal reference and published DOI go to Extra |
-| ISBN  | Open Library books API | book |
+| ISBN  | Open Library books API; if it does not have it, or is down, the Library of Congress | book |
 | PMID  | NCBI E-utilities `efetch` | journal article with abstract, PMID and PMCID |
 
 * `lookupByTitle(title, authorHint = "")` searches Crossref (`query.bibliographic`, top
