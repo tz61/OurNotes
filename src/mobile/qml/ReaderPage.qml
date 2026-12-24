@@ -923,6 +923,7 @@ AppPage {
     ReaderLists {
         id: lists
         pdf: pdf
+        page: view.page
         onGoTo: y => view.goTo(y)
         onChoose: (key, y) => {
             pdf.tool = Reader.Select

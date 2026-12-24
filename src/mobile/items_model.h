@@ -10,7 +10,7 @@
 
 namespace on::mobile {
 
-// The library's items (those at the top), of a collection or all, found by a search.
+// The library's items (those at the top), of a collection or all, with some tags, found by a search.
 class ItemsModel : public QAbstractListModel {
     Q_OBJECT
 public:
@@ -22,7 +22,7 @@ public:
     QVariant data(const QModelIndex& index, int role) const override;
     QHash<int, QByteArray> roleNames() const override;
 
-    void load(int64_t libraryId, const std::string& collection, const QString& query, Sort sort);
+    void load(int64_t libraryId, const std::string& collection, const QStringList& tags, const QString& query, Sort sort);
     void fileChanged(const QString& attachment);  // downloaded, or replaced
 
 private:
@@ -37,7 +37,7 @@ private:
         }
     };
     fs::path fileOf(const Row& r) const;
-    std::tuple<int64_t, std::string, QString, Sort> scope_{0, {}, {}, ByAdded};
+    std::tuple<int64_t, std::string, QStringList, QString, Sort> scope_{0, {}, {}, {}, ByAdded};
     std::vector<Row> rows_;
 };
 

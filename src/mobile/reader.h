@@ -115,11 +115,15 @@ public:
     Q_INVOKABLE void show(const QRectF& view, qreal scale, bool settled);
     Q_INVOKABLE int pageAt(qreal y) const;
     Q_INVOKABLE qreal pageTop(int page) const;
+    Q_INVOKABLE QRectF pagePlace(int page) const { return page >= 0 && page < pageCount() ? places_[page] : QRectF(); }
     Q_INVOKABLE QString pageLabel(int page) const;
     Q_INVOKABLE int pageOf(const QString& label) const;  // or number; -1: none
     QImage pageImage(int page);     // with its annotations; null: not rendered yet
     QImage detailImage(int page, QRectF* place);  // a part of it, sharper; place in page points
     const std::vector<QRectF>& places() const { return places_; }
+    // Pages small, for an overview: those shown there, `width` device pixels wide.
+    Q_INVOKABLE void showSmall(int first, int last, int width);
+    QImage smallImage(int page);  // with its annotations; null: not rendered yet
 
     // --- a finger or pen on the document -----------------------------------------------------
     // Down with a drawing tool, or on the selected annotation (to move it, or by its lower
@@ -187,6 +191,7 @@ signals:
     void strokeChanged();
     void findChanged();
     void pageChanged(int page);  // its image; -1: all
+    void smallChanged(int page);  // -1: all
     void goTo(qreal y);
     void linkTapped(const QString& url);
     void textWanted(qreal x, qreal y);
@@ -252,7 +257,8 @@ private:
     int opening_ = 0;
     bool editable_ = false, dark_ = false;
     std::unique_ptr<pdf::Document> doc_;
-    std::unique_ptr<PageRenderer> renderer_;
+    std::unique_ptr<PageRenderer> renderer_, smallRenderer_;
+    std::map<int, QImage> small_;
     std::vector<QRectF> places_;
     QSizeF size_;
     PageModel model_;

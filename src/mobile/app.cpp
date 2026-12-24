@@ -115,12 +115,13 @@ void App::chooseLibrary()
     auto all = ctx.library().libraries();
     libraryId_ = all.empty() ? ctx.library().defaultLibrary() : all.front().id;
     collection_.clear();
+    tagged_.clear();
     emit scopeChanged();
 }
 
 void App::loadItems()
 {
-    items_.load(libraryId_, ss(collection_), query_, (ItemsModel::Sort)std::clamp(sort_, 0, 3));
+    items_.load(libraryId_, ss(collection_), tagged_, query_, (ItemsModel::Sort)std::clamp(sort_, 0, 3));
 }
 
 QVariantList App::libraries() const
@@ -137,6 +138,7 @@ void App::setLibraryId(qint64 id)
         return;
     libraryId_ = id;
     collection_.clear();
+    tagged_.clear();
     auto& config = AppContext::get().config();
     config.set("/mobile/library", (int64_t)id);
     config.save();
@@ -194,6 +196,30 @@ QString App::collectionName() const
 {
     auto c = AppContext::get().library().collection(libraryId_, ss(collection_));
     return c ? jqs(*c, "name") : QString();
+}
+
+QVariantList App::tags() const
+{
+    auto all = AppContext::get().library().tags(libraryId_);
+    std::stable_sort(all.begin(), all.end(), [](const TagInfo& a, const TagInfo& b) {
+        if ((a.position >= 0) != (b.position >= 0))
+            return a.position >= 0;
+        return a.position >= 0 ? a.position < b.position : a.count > b.count;
+    });
+    QVariantList out;
+    for (auto& t : all)
+        if (t.count > 0 || tagged_.contains(qs(t.name)))
+            out << QVariantMap{{"name", qs(t.name)}, {"color", qs(t.color)}};
+    return out;
+}
+
+void App::setTagged(const QStringList& tags)
+{
+    if (tags == tagged_)
+        return;
+    tagged_ = tags;
+    loadItems();
+    emit scopeChanged();
 }
 
 void App::setQuery(const QString& query)

@@ -45,6 +45,11 @@ ApplicationWindow {
             openDetails(key)
     }
     function openDetails(key) { stack.push("ItemPage.qml", { key: key }) }
+    function showTag(tag) {  // what has it, in the whole library
+        App.collection = ""
+        App.tagged = [tag]
+        stack.pop(null)
+    }
     function openPdf(key) { stack.push("ReaderPage.qml", { key: key }) }
     function openNote(key) { stack.push("NotePage.qml", { key: key }) }
     function newNote(about) {  // of an item, or in the collection shown

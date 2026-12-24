@@ -59,7 +59,7 @@ void ItemsModel::fileChanged(const QString& attachment)
             emit dataChanged(index((int)i), index((int)i), {HereRole, CoverRole});
 }
 
-void ItemsModel::load(int64_t libraryId, const std::string& collection, const QString& query, Sort sort)
+void ItemsModel::load(int64_t libraryId, const std::string& collection, const QStringList& tags, const QString& query, Sort sort)
 {
     auto& lib = gui::AppContext::get().library();
     auto all = lib.itemRows(libraryId);
@@ -82,12 +82,22 @@ void ItemsModel::load(int64_t libraryId, const std::string& collection, const QS
     if (!collection.empty())
         in = lib.collectionItemKeys(libraryId, collection, true);
 
+    std::set<std::string> tagged;  // (a PDF or a note with the tags: what it is of)
+    if (!tags.isEmpty()) {
+        std::vector<std::string> names;
+        for (auto& t : tags)
+            names.push_back(gui::ss(t));
+        for (auto& key : lib.itemKeysWithTags(libraryId, names))
+            tagged.insert(lib.topLevelKey(libraryId, key));
+    }
+
     std::vector<const ItemRow*> shown;
     for (auto& r : all) {
         // (a child whose parent is not here is shown, so that it is not lost)
         if (r.trashed || (!r.parentKey.empty() && byKey.count(r.parentKey)) || r.linkMode == "embedded_image")
             continue;
-        if ((!collection.empty() && !in.count(r.key)) || (searched && !found.count(r.key)))
+        if ((!collection.empty() && !in.count(r.key)) || (searched && !found.count(r.key)) ||
+            (!tags.isEmpty() && !tagged.count(r.key)))
             continue;
         shown.push_back(&r);
     }
@@ -129,7 +139,7 @@ void ItemsModel::load(int64_t libraryId, const std::string& collection, const QS
         }
         rows.push_back(std::move(row));
     }
-    auto scope = std::tuple(libraryId, collection, query, sort);
+    auto scope = std::tuple(libraryId, collection, tags, query, sort);
     const bool same = scope == scope_ && !rows_.empty();
     if (same && rows == rows_)
         return;

@@ -130,6 +130,45 @@ Item {
                     font.weight: Font.DemiBold
                 }
             }
+            footer: Column {
+                id: tags
+                readonly property var all: App.tags
+                property bool more: false
+                width: list.width
+                visible: all.length > 0
+                Text {
+                    leftPadding: 22
+                    topPadding: 20
+                    bottomPadding: 10
+                    text: qsTr("Tags")
+                    color: Theme.soft
+                    font.pixelSize: 13
+                    font.weight: Font.DemiBold
+                }
+                Flow {
+                    x: 20
+                    width: parent.width - 40
+                    spacing: 8
+                    Repeater {
+                        model: tags.more ? tags.all : tags.all.slice(0, 24)
+                        Chip {
+                            required property var modelData
+                            objectName: "tagChip"
+                            width: Math.min(implicitWidth, tags.width - 40)
+                            text: modelData.name
+                            hue: modelData.color
+                            on: App.tagged.includes(modelData.name)
+                            onClicked: App.tagged = on ? App.tagged.filter(t => t !== text) : App.tagged.concat([text])
+                        }
+                    }
+                    Chip {
+                        visible: !tags.more && tags.all.length > 24
+                        text: qsTr("%1 more…").arg(tags.all.length - 24)
+                        onClicked: tags.more = true
+                    }
+                }
+                Item { width: 1; height: 16 }
+            }
             delegate: Entry {
                 required property var modelData
                 icon_: "folder"

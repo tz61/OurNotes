@@ -173,7 +173,9 @@ void Reader::close()
     ++opening_;  // (one on its way is not wanted any more)
     findTimer_.stop();
     renderer_.reset();
+    smallRenderer_.reset();
     images_.clear();
+    small_.clear();
     model_.reset({});
     places_.clear();
     anns_.clear();
@@ -346,9 +348,11 @@ void Reader::setDark(bool dark)
     dark_ = dark;
     gui::setDarkPdfPages(dark);
     images_.clear();
+    small_.clear();
     requestPages();
     emit darkChanged();
     emit pageChanged(-1);
+    emit smallChanged(-1);
 }
 
 void Reader::setTool(Tool tool)
@@ -508,6 +512,49 @@ QImage Reader::pageImage(int page)
     return p.drawn;
 }
 
+void Reader::showSmall(int first, int last, int width)
+{
+    if (!doc_ || width <= 0)
+        return;
+    first = std::clamp(first, 0, pageCount() - 1);
+    last = std::clamp(last, first, pageCount() - 1);
+    if (!smallRenderer_) {  // (its own thread: it does not hold up the pages read)
+        smallRenderer_ = std::make_unique<PageRenderer>(doc_->path());
+        connect(smallRenderer_.get(), &PageRenderer::rendered, this, [this](const PageRenderer::Request& r, const QImage& image) {
+            if (r.dark != dark_)
+                return;
+            small_[r.page] = image;
+            emit smallChanged(r.page);
+        });
+    }
+    // Those a few screens away are kept, no more (a book has a thousand)
+    for (auto it = small_.begin(); it != small_.end();)
+        it = it->first < first - 60 || it->first > last + 60 ? small_.erase(it) : std::next(it);
+    std::deque<PageRenderer::Request> wanted;
+    auto want = [&](int page) {
+        if (page >= 0 && page < pageCount() && !small_.count(page))
+            wanted.push_back({page, width / places_[page].width(), {}, dark_});
+    };
+    for (int i = first; i <= last; ++i)
+        want(i);
+    for (int i = 1; i <= 12; ++i) {
+        want(last + i);
+        want(first - i);
+    }
+    smallRenderer_->setQueue(std::move(wanted));
+}
+
+QImage Reader::smallImage(int page)
+{
+    auto it = small_.find(page);
+    if (it == small_.end() || !marked(page))
+        return it == small_.end() ? QImage() : it->second;
+    auto drawn = it->second;
+    QPainter painter(&drawn);
+    paint(painter, page, drawn.width() / places_[page].width());
+    return drawn;
+}
+
 QImage Reader::detailImage(int page, QRectF* place)
 {
     auto it = images_.find(page);
@@ -533,6 +580,7 @@ void Reader::redraw(int page)
         if (page < 0 || n == page)
             p.drawn = p.detailDrawn = {};
     emit pageChanged(page);
+    emit smallChanged(page);
 }
 
 QPointF Reader::onPage(int page, QPointF at) const

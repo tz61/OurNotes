@@ -27,6 +27,8 @@ class App : public QObject {
     Q_PROPERTY(QVariantList collections READ collections NOTIFY libraryChanged)
     Q_PROPERTY(QString collection READ collection WRITE setCollection NOTIFY scopeChanged)
     Q_PROPERTY(QString collectionName READ collectionName NOTIFY scopeChanged)
+    Q_PROPERTY(QVariantList tags READ tags NOTIFY libraryChanged)  // {name, color}: those with one first, then the most used
+    Q_PROPERTY(QStringList tagged READ tagged WRITE setTagged NOTIFY scopeChanged)  // only what has these
     Q_PROPERTY(QString query READ query WRITE setQuery NOTIFY scopeChanged)
     Q_PROPERTY(int sort READ sort WRITE setSort NOTIFY scopeChanged)
     Q_PROPERTY(QAbstractItemModel* items READ items CONSTANT)
@@ -60,6 +62,9 @@ public:
     QString collection() const { return collection_; }
     void setCollection(const QString& key);
     QString collectionName() const;
+    QVariantList tags() const;
+    QStringList tagged() const { return tagged_; }
+    void setTagged(const QStringList& tags);
     QString query() const { return query_; }
     void setQuery(const QString& query);
     int sort() const { return sort_; }
@@ -130,6 +135,7 @@ private:
     QTimer refreshTimer_, searchTimer_;
     qint64 libraryId_ = 0;
     QString collection_, query_;
+    QStringList tagged_;
     int sort_ = 0, revision_ = 0;
     bool signingIn_ = false, syncFailed_ = false;
     bool unsent_ = false;  // changed here since the last sync

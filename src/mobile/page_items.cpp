@@ -66,13 +66,16 @@ void PageItem::setReader(Reader* reader)
     if (reader_)
         reader_->disconnect(this);
     reader_ = reader;
-    if (reader_)
-        connect(reader_, &Reader::pageChanged, this, [this](int page) {
-            if (page < 0 || page == page_) {
+    if (reader_) {
+        auto redraw = [this](bool small, int page) {
+            if (small == small_ && (page < 0 || page == page_)) {
                 changed_ = true;
                 update();
             }
-        });
+        };
+        connect(reader_, &Reader::pageChanged, this, [redraw](int page) { redraw(false, page); });
+        connect(reader_, &Reader::smallChanged, this, [redraw](int page) { redraw(true, page); });
+    }
     changed_ = true;
     update();
     emit readerChanged();
@@ -105,8 +108,9 @@ QSGNode* PageItem::updatePaintNode(QSGNode* old, UpdatePaintNodeData*)
     node->paper.setRect(boundingRect());
     node->paper.setColor(reader_ && reader_->dark() ? gui::darkPageColor() : QColor(Qt::white));
     if (changed_ && reader_ && page_ >= 0 && page_ < reader_->pageCount()) {
-        node->set(node->image, window(), reader_->pageImage(page_));
-        node->set(node->detail, window(), reader_->detailImage(page_, &node->detailPlace));
+        node->set(node->image, window(), small_ ? reader_->smallImage(page_) : reader_->pageImage(page_));
+        if (!small_)
+            node->set(node->detail, window(), reader_->detailImage(page_, &node->detailPlace));
         changed_ = false;
     }
     if (node->image)

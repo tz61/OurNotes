@@ -235,25 +235,13 @@ AppPage {
                     spacing: 8
                     Repeater {
                         model: page.item.tags
-                        Rectangle {
+                        Chip {
                             required property string modelData
-                            width: Math.min(tag.implicitWidth + 24, column.width)
-                            height: 32
-                            radius: 16
-                            color: Theme.surface
-                            border.color: Theme.line
-                            Text {
-                                id: tag
-                                anchors.fill: parent
-                                anchors.leftMargin: 12
-                                anchors.rightMargin: 12
-                                verticalAlignment: Text.AlignVCenter
-                                text: parent.modelData
-                                textFormat: Text.PlainText
-                                elide: Text.ElideRight
-                                color: Theme.ink
-                                font.pixelSize: Theme.small
-                            }
+                            objectName: "tag"
+                            width: Math.min(implicitWidth, column.width)
+                            text: modelData
+                            hue: (App.tags.find(t => t.name === modelData) || { color: "" }).color
+                            onClicked: window.showTag(modelData)
                         }
                     }
                 }

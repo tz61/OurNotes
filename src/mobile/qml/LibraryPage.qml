@@ -135,13 +135,33 @@ AppPage {
                         hint: App.collection === "" ? qsTr("Titles, authors, notes…") : qsTr("Search %1").arg(App.collectionName)
                         onTypedChanged: App.query = typed
                     }
+                    Flow {  // only what has these tags
+                        x: Theme.pad
+                        width: parent.width - 2 * Theme.pad
+                        topPadding: 12
+                        spacing: 8
+                        visible: App.tagged.length > 0
+                        Repeater {
+                            model: App.tagged
+                            Chip {
+                                required property string modelData
+                                objectName: "tagShown"
+                                width: Math.min(implicitWidth, list.width - 2 * Theme.pad)
+                                text: modelData
+                                hue: (App.tags.find(t => t.name === modelData) || { color: "" }).color
+                                on: true
+                                closes: true
+                                onClicked: App.tagged = App.tagged.filter(t => t !== text)
+                            }
+                        }
+                    }
                     Item { width: 1; height: 8 }
 
                     // what was read last
                     Column {
                         objectName: "recent"
                         width: parent.width
-                        visible: App.collection === "" && search.typed === "" && App.recent.length > 0
+                        visible: App.collection === "" && App.tagged.length === 0 && search.typed === "" && App.recent.length > 0
                         Text {
                             leftPadding: Theme.pad
                             topPadding: 12

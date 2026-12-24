@@ -983,6 +983,83 @@ TEST_CASE("papers added on the phone: a PDF, looked up, and by its DOI")
     Adder::services() = before;
 }
 
+TEST_CASE("the library: only what has a tag; a tag on an item's page")
+{
+    Rig rig;
+    auto one = rig.addPaper("First", 0), two = rig.addPaper("Second", 0);
+    rig.addPaper("Third", 0);
+    auto tag = [&](const std::string& key, std::vector<std::string> names) {
+        rig.lib.updateItem(rig.library, key, [&](Json& d) {
+            d["tags"] = Json::array();
+            for (auto& n : names)
+                d["tags"].push_back(Json{{"tag", n}});
+        });
+    };
+    tag(one, {"optics", "read"});
+    tag(two, {"optics"});
+    auto rows = [&](int n) { return QTest::qWaitFor([&] { return rig.app->items()->rowCount() == n; }); };
+    REQUIRE(rows(3));
+    REQUIRE(QTest::qWaitFor([&] { return rig.app->tags().size() == 2; }));
+    CHECK(rig.app->tags()[0].toMap()["name"] == "optics");  // (the most used first)
+    auto* drawer = rig.find<QObject>("drawer");
+    QMetaObject::invokeMethod(drawer, "open");
+    REQUIRE(QTest::qWaitFor([&] { return drawer->property("opened").toBool(); }));
+    rig.touch("tagChip");
+    CHECK(rig.app->tagged().size() == 1);
+    rig.app->setTagged({"optics"});
+    CHECK(rows(2));
+    rig.shot("tags");
+    rig.app->setTagged({"optics", "read"});
+    CHECK(rows(1));
+    QMetaObject::invokeMethod(drawer, "close");
+    REQUIRE(QTest::qWaitFor([&] { return !drawer->property("visible").toBool(); }));
+    QTest::qWait(200);
+    rig.shot("tagged");
+    rig.touch("tagShown");
+    CHECK(rig.app->tagged().size() == 1);
+    rig.touch("tagShown");
+    CHECK(rows(3));
+    // from an item
+    QMetaObject::invokeMethod(rig.window, "openDetails", Q_ARG(QVariant, qs(two)));
+    REQUIRE(QTest::qWaitFor([&] { return rig.find("itemPage") != nullptr; }));
+    QTest::qWait(600);
+    rig.touch("tag");
+    CHECK(rig.app->tagged() == QStringList{"optics"});
+    REQUIRE(QTest::qWaitFor([&] { return rig.find("itemPage") == nullptr; }));
+    CHECK(rows(2));
+}
+
+TEST_CASE("reader: its pages, small, to go to; formulas in the list of comments")
+{
+    Rig rig;
+    std::string pdf;
+    rig.addPaper("Paper", 0, &pdf);
+    rig.openPdf(pdf);
+    rig.reader->selectWord(90, 85);
+    rig.reader->markSelection(false, "#ffd400");
+    REQUIRE(rig.annotations(pdf).size() == 1);
+    rig.reader->setComment(qs(jstr(rig.annotations(pdf)[0], "key")), "with $\\frac{a}{b}$ in it");
+    rig.reader->select({});
+    rig.touch("listsButton");
+    auto* lists = rig.find<QObject>("lists");
+    REQUIRE(QTest::qWaitFor([&] { return lists->property("opened").toBool(); }));
+    rig.find("tabs")->setProperty("current", 1);
+    REQUIRE(QTest::qWaitFor([&] { return !rig.reader->smallImage(0).isNull(); }));
+    auto small = rig.reader->smallImage(0);
+    CHECK(small.width() < 400);
+    QTest::qWait(200);
+    rig.shot("small");
+    rig.reader->setDark(true);
+    REQUIRE(QTest::qWaitFor([&] { return !rig.reader->smallImage(0).isNull(); }));
+    CHECK(rig.reader->smallImage(0).pixelColor(3, 3).lightness() < 80);
+    rig.reader->setDark(false);
+    rig.find("tabs")->setProperty("current", 2);
+    REQUIRE(QTest::qWaitFor([&] { return rig.find("commentFormulas") != nullptr; }));
+    CHECK(rig.find("commentFormulas")->height() > 10);
+    QTest::qWait(200);
+    rig.shot("comments");
+}
+
 TEST_CASE("signing in, syncing, a file when it is opened, and an annotation back to the server")
 {
     TempDir there;
@@ -1308,6 +1385,9 @@ TEST_CASE("pictures" * doctest::skip())
         QTest::qWait(500);
         shot("contents");
         rig.find("tabs")->setProperty("current", 1);
+        QTest::qWait(600);
+        shot("pages");
+        rig.find("tabs")->setProperty("current", 2);
         QTest::qWait(300);
         shot("annotations");
         QMetaObject::invokeMethod(rig.window, "back");
