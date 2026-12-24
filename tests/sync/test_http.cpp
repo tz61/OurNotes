@@ -18,7 +18,9 @@
 #include <unistd.h>
 #endif
 
+#ifdef ON_TESTS_FORMATS
 #include "formats/metadata.h"
+#endif
 #include "ournotes/version.h"
 #include "sync/change_watcher.h"
 #include "sync/http_transport.h"
@@ -437,6 +439,7 @@ TEST_CASE("http: a connection taken away while a request waits is an error, not 
 }
 #endif
 
+#ifdef ON_TESTS_FORMATS
 TEST_CASE("http: the online lookups take the authorities that the mobile app brings")
 {
     TempDir dir;
@@ -460,6 +463,7 @@ TEST_CASE("http: the online lookups take the authorities that the mobile app bri
     server->stop();
     thread.join();
 }
+#endif
 #else
 TEST_CASE("http: https URLs need TLS support")
 {
