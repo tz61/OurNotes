@@ -624,6 +624,28 @@ TEST_CASE("reader: chosen words are translated, at the bottom of the page")
     Translator::service() = before;
 }
 
+TEST_CASE("a tablet: the lists stay beside the page while one goes from part to part")
+{
+    Rig rig(false);
+    std::string pdf;
+    rig.addPaper("Paper", 40, &pdf);
+    rig.begin({1180, 820});
+    rig.openPdf(pdf);
+    rig.touch("listsButton");
+    auto* lists = rig.find<QObject>("lists");
+    REQUIRE(QTest::qWaitFor([&] { return lists->property("opened").toBool(); }));
+    auto* pages = rig.find("smallPages");
+    QTest::qWait(300);
+    const int before = rig.view()->property("page").toInt();
+    rig.touch(pages->mapToScene({pages->width() * 5 / 6, 260}).toPoint());  // the third across, the second row
+    QTest::qWait(400);
+    CHECK(rig.view()->property("page").toInt() > before + 2);
+    CHECK(lists->property("opened").toBool());
+    rig.shot("tablet-lists");
+    rig.touch(QPoint(200, 400));  // beside them: away
+    REQUIRE(QTest::qWaitFor([&] { return !lists->property("visible").toBool(); }));
+}
+
 TEST_CASE("reader: back closes the lists beside the page, then the page")
 {
     Rig rig;

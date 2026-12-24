@@ -34,6 +34,7 @@ T.Drawer {
             height: parent.height + (sheet.side ? 0 : 24)
             radius: 22
             color: Theme.sheet
+            border.color: sheet.side ? Theme.line : "transparent"
         }
     }
     Connections {

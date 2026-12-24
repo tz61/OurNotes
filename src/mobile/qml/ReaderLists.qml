@@ -12,6 +12,11 @@ Sheet {
     signal goTo(real y)
     signal choose(string key, real y)
     property bool filled: false
+    // Where the page has room beside it, it is not in the page's way: that is not dimmed, and one
+    // goes from part to part with it open
+    readonly property bool stays: side && window.width >= 1000
+    dim: !stays
+    function leave() { if (!stays) close() }
     list: [outline, small, annotations][tabs.current]
     onAboutToShow: {
         if (!filled) {
@@ -61,7 +66,7 @@ Sheet {
             width: outline.width
             implicitHeight: Math.max(46, name.implicitHeight + 24)
             Accessible.name: modelData.title
-            onClicked: { lists.close(); lists.goTo(modelData.y) }
+            onClicked: { lists.leave(); lists.goTo(modelData.y) }
             background: Rectangle {
                 x: 8
                 width: parent.width - 16
@@ -137,7 +142,7 @@ Sheet {
             width: small.cellWidth
             height: small.cellHeight
             Accessible.name: qsTr("Page %1").arg(label.text)
-            onClicked: { lists.close(); lists.goTo(place.y) }
+            onClicked: { lists.leave(); lists.goTo(place.y) }
             contentItem: Item {
                 Rectangle {
                     anchors.fill: sheetOf
@@ -199,7 +204,7 @@ Sheet {
             width: annotations.width
             implicitHeight: inside.height + 24
             Accessible.name: words.text
-            onClicked: { lists.close(); lists.choose(modelData.key, modelData.y) }
+            onClicked: { lists.leave(); lists.choose(modelData.key, modelData.y) }
             background: Rectangle {
                 radius: 14
                 color: Theme.raised
