@@ -1249,6 +1249,28 @@ TEST_CASE("a list in a sheet: a quick flick moves it, pulled down at its top it 
     CHECK(QTest::qWaitFor([&] { return !sheet->property("visible").toBool(); }));
 }
 
+TEST_CASE("the library moves with the first flick, however little is below")
+{
+    for (int count : {9, 40}) for (int steps : {3, 10}) {
+        CAPTURE(count);
+        CAPTURE(steps);
+        Rig rig(false);
+        for (int i = 0; i < count; ++i)
+            rig.addPaper("Paper " + std::to_string(i));
+        rig.begin({402, 700});
+        QTest::qWait(500);
+        auto* list = rig.find("items");
+        auto gone = [&] { return list->property("contentY").toReal() - list->property("originY").toReal() + list->property("topMargin").toReal(); };
+        const qreal most = list->property("contentHeight").toReal() + list->property("bottomMargin").toReal()
+                           + list->property("topMargin").toReal() - list->height();
+        CAPTURE(most);
+        REQUIRE(gone() == doctest::Approx(0));
+        rig.drag({200, 600}, {200, 200}, steps);
+        QTest::qWait(1500);
+        CHECK(gone() > std::min(most - 2, 200.0));
+    }
+}
+
 TEST_CASE("what is just opened moves with the first flick: a note, the settings by a field")
 {
     Rig rig(false);
@@ -1321,6 +1343,30 @@ TEST_CASE("iOS: with the keyboard told of, what is written stays over it, at onc
     Keyboard::get().setHeight(345);
     CHECK(rig.find("noteTools")->mapToScene({0, 0}).y() < 560 - 300);
     Keyboard::get().setHeight(0);
+}
+
+TEST_CASE("a note's formulas, and a picture that is not here: Qt Quick goes to fetch neither")
+{
+    Rig rig(false);
+    auto note = jstr(rig.lib.createItem(rig.library, Json{{"itemType", "note"},
+        {"note", "<p>With <span class=\"math\">$x^2$</span> and</p><pre class=\"math\">$$\\frac{1}{2}$$</pre><p><img data-attachment-key=\"ABCD2345\" width=\"200\" height=\"100\"></p>"}}), "key");
+    rig.begin();
+    QMetaObject::invokeMethod(rig.window, "openNote", Q_ARG(QVariant, qs(note)));
+    REQUIRE(QTest::qWaitFor([&] { return rig.find("noteText") && rig.find("noteText")->isVisible(); }));
+    QTest::qWait(700);  // (it would complain then of an address it does not know)
+    CHECK(complaints.isEmpty());
+    auto* doc = rig.find("noteText")->property("textDocument").value<QQuickTextDocument*>()->textDocument();
+    int seen = 0;
+    for (auto b = doc->begin(); b.isValid(); b = b.next())
+        for (auto it = b.begin(); !it.atEnd(); ++it)
+            if (it.fragment().charFormat().isImageFormat()) {
+                auto picture = doc->resource(QTextDocument::ImageResource, QUrl(it.fragment().charFormat().toImageFormat().name()));
+                CHECK(picture.isValid());
+                CHECK(picture.value<QImage>().isNull());
+                ++seen;
+            }
+    CHECK(seen == 3);
+    rig.shot("note-not-here");
 }
 
 TEST_CASE("Android: the font of Chinese characters is that of the device's languages")
@@ -2128,7 +2174,7 @@ int main(int argc, char** argv)
     TempDir files;
     unpackResources(files.path);
     static QtMessageHandler before = qInstallMessageHandler([](QtMsgType type, const QMessageLogContext& c, const QString& m) {
-        if (type != QtDebugMsg && type != QtInfoMsg && (m.contains("qrc:") || m.contains(".qml")) && !m.contains("Protocol \"math\"")
+        if (type != QtDebugMsg && type != QtInfoMsg && (m.contains("qrc:") || m.contains(".qml"))
             && !m.contains("Material/SplitView.qml"))  // (Qt's own, as it goes)
             complaints << m;
         before(type, c, m);

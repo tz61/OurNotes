@@ -91,7 +91,7 @@ void NoteEditing::setTarget(QQuickItem* item)
         connect(item, SIGNAL(cursorPositionChanged()), this, SLOT(cursorMoved()));
         connect(item, SIGNAL(selectedTextChanged()), this, SLOT(cursorMoved()));
         auto* images = gui::FittedImageHandler::install(doc, doc);
-        images->setFillsLine(true);
+        images->setQuick(true);
         images->setColorSource([this] { return gui::formulaColor(ink_); });
         load(true);
     }
@@ -251,6 +251,12 @@ void NoteEditing::load(bool force)
     int at = target_->property("cursorPosition").toInt();
     doc->setDefaultStyleSheet(styleSheet());
     doc->setHtml(gui::noteHtmlForEditor(html, library_, doc));
+    // (pictures not here: Qt Quick would go to fetch them, and show the sign of a missing file)
+    static const QRegularExpression picture("data-attachment-key=\"([A-Za-z0-9]+)\"");
+    auto& lib = AppContext::get().library();
+    for (auto m : picture.globalMatch(html))
+        if (auto a = lib.item(library_, ss(m.captured(1))); !a || !lib.attachmentFileExists(library_, *a))
+            doc->addResource(QTextDocument::ImageResource, QUrl("attachment:" + m.captured(1)), QImage());
     gui::prepareNote(doc);
     gui::adaptNoteColors(doc, ground_, link_);
     doc->clearUndoRedoStacks();

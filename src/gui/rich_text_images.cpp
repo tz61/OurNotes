@@ -228,7 +228,7 @@ FittedImageHandler::Geometry FittedImageHandler::geometry(QTextDocument* doc, in
         g.size *= g.scale;
         g.top *= g.scale;
     }
-    if (fillsLine_ && !latex.isEmpty()) {
+    if (quick_ && !latex.isEmpty()) {
         auto block = doc->findBlock(pos);
         if (block.length() == 2 && (block.blockFormat().alignment() & Qt::AlignHCenter) && avail - 1 > g.size.width()) {
             g.left = (avail - 1 - g.size.width()) / 2;
@@ -240,6 +240,12 @@ FittedImageHandler::Geometry FittedImageHandler::geometry(QTextDocument* doc, in
 
 QSizeF FittedImageHandler::intrinsicSize(QTextDocument* doc, int pos, const QTextFormat& format)
 {
+    // Qt Quick asks for a picture of this name before it lets a formula be drawn here: with
+    // none it goes to fetch it, and shows the sign of a missing file until that has failed,
+    // or for good. (A null picture is none missing. This is before anything is painted.)
+    if (quick_)
+        if (auto name = format.toImageFormat().name(); parseMathResourceName(name, nullptr, nullptr))
+            doc->addResource(QTextDocument::ImageResource, QUrl(name), QImage());
     return geometry(doc, pos, format, qApp->devicePixelRatio()).size;
 }
 
