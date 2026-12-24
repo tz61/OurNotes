@@ -24,6 +24,7 @@ qt_add_qml_module(ournotes_mobile
     SOURCES
         adder.cpp adder.h
         app.cpp app.h
+        beside.cpp beside.h
         covers.cpp covers.h
         formula_text.cpp formula_text.h
         glyphs.cpp glyphs.h

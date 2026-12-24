@@ -47,6 +47,11 @@ T.Drawer {
             sheet.pulled = false
         }
     }
+    Beside {
+        item: sheet.contentItem
+        enabled: sheet.opened && (window.popup === sheet || !window.popup.visible)
+        onTouched: sheet.close()
+    }
     contentItem: Item {
         Item {
             z: 1

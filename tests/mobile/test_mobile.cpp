@@ -6,6 +6,9 @@
 
 #include <QApplication>
 #include <QClipboard>
+#include <QDesktopServices>
+#include <QElapsedTimer>
+#include <QNetworkProxy>
 #include <QInputMethod>
 #include <QInputMethodEvent>
 #include <QMimeData>
@@ -25,7 +28,9 @@
 #include <QTextLayout>
 #include <QtPlugin>
 
+#include <map>
 #include <mutex>
+#include <random>
 #include <thread>
 
 #include "core/sync/engine.h"
@@ -58,6 +63,8 @@ using on::test::TempDir;
 Q_IMPORT_PLUGIN(OurNotesMobilePlugin)
 
 namespace {
+
+int touchId = 2;  // each touch has a new one, as on iOS (1 and 2: a pinch)
 
 QStringList complaints;  // of the QML
 
@@ -177,8 +184,8 @@ struct Rig {
     QPoint middle(QQuickItem* item) const { return item->mapToScene({item->width() / 2, item->height() / 2}).toPoint(); }
     void touch(QPoint at)
     {
-        QTest::touchEvent(window, finger).press(1, at, window);
-        QTest::touchEvent(window, finger).release(1, at, window);
+        QTest::touchEvent(window, finger).press(++touchId, at, window);
+        QTest::touchEvent(window, finger).release(touchId, at, window);
     }
     void touch(const char* name)
     {
@@ -211,13 +218,13 @@ struct Rig {
     }
     void drag(QPoint from, QPoint to, int steps = 12, int pause = 0)
     {
-        QTest::touchEvent(window, finger).press(1, from, window);
+        QTest::touchEvent(window, finger).press(++touchId, from, window);
         for (int i = 1; i <= steps; ++i) {
-            QTest::touchEvent(window, finger).move(1, from + (to - from) * i / steps, window);
+            QTest::touchEvent(window, finger).move(touchId, from + (to - from) * i / steps, window);
             QTest::qWait(8);
         }
         QTest::qWait(pause);
-        QTest::touchEvent(window, finger).release(1, to, window);
+        QTest::touchEvent(window, finger).release(touchId, to, window);
         QTest::qWait(30);
     }
     // Two fingers, going apart (or together) from `a` to `b` pixels around `at`
@@ -324,9 +331,9 @@ TEST_CASE("library: items, search, collections, sorting, an item's page")
     // a long press shows the item; back leaves it
     QTest::qWait(300);  // (the rows go to their new places)
     QPoint row = rig.middle(rig.row(b));
-    QTest::touchEvent(rig.window, rig.finger).press(1, row, rig.window);
+    QTest::touchEvent(rig.window, rig.finger).press(++touchId, row, rig.window);
     QTest::qWait(1000);
-    QTest::touchEvent(rig.window, rig.finger).release(1, row, rig.window);
+    QTest::touchEvent(rig.window, rig.finger).release(touchId, row, rig.window);
     REQUIRE(QTest::qWaitFor([&] { return rig.find("itemPage") != nullptr; }));
     QTest::qWait(500);
     CHECK(rig.find("itemTitle")->property("text") == "A Second Paper");
@@ -404,9 +411,9 @@ TEST_CASE("reader: a held word is selected, its ends moved, and marked")
     rig.addPaper("Paper", 0, &pdf);
     rig.openPdf(pdf);
     QPoint word = rig.at(90, 85);
-    QTest::touchEvent(rig.window, rig.finger).press(1, word, rig.window);
+    QTest::touchEvent(rig.window, rig.finger).press(++touchId, word, rig.window);
     REQUIRE(QTest::qWaitFor([&] { return rig.reader->hasSelection(); }));
-    QTest::touchEvent(rig.window, rig.finger).release(1, word, rig.window);
+    QTest::touchEvent(rig.window, rig.finger).release(touchId, word, rig.window);
     CHECK(rig.reader->selectedText() == "Hello");
     auto* end = rig.find("lastHandle");
     QPoint from = rig.middle(end);
@@ -526,12 +533,12 @@ TEST_CASE("reader: drawing, erasing; a second finger zooms in place of drawing")
     // the first finger of a zoom draws nothing
     auto zoom = rig.view()->property("zoom").toReal();
     QPoint a = rig.at(200, 400), b = a + QPoint(60, 0);
-    QTest::touchEvent(rig.window, rig.finger).press(1, a, rig.window);
-    QTest::touchEvent(rig.window, rig.finger).move(1, a + QPoint(3, 3), rig.window);
-    QTest::touchEvent(rig.window, rig.finger).move(1, a + QPoint(3, 3), rig.window).press(2, b, rig.window);
+    QTest::touchEvent(rig.window, rig.finger).press(++touchId, a, rig.window);
+    QTest::touchEvent(rig.window, rig.finger).move(touchId, a + QPoint(3, 3), rig.window);
+    QTest::touchEvent(rig.window, rig.finger).move(touchId, a + QPoint(3, 3), rig.window).press(2, b, rig.window);
     for (int i = 1; i <= 10; ++i)
-        QTest::touchEvent(rig.window, rig.finger).move(1, a - QPoint(5 * i, 0), rig.window).move(2, b + QPoint(5 * i, 0), rig.window);
-    QTest::touchEvent(rig.window, rig.finger).release(1, a - QPoint(50, 0), rig.window).release(2, b + QPoint(50, 0), rig.window);
+        QTest::touchEvent(rig.window, rig.finger).move(touchId, a - QPoint(5 * i, 0), rig.window).move(2, b + QPoint(5 * i, 0), rig.window);
+    QTest::touchEvent(rig.window, rig.finger).release(touchId, a - QPoint(50, 0), rig.window).release(2, b + QPoint(50, 0), rig.window);
     CHECK(rig.annotations(pdf).size() == 1);
     CHECK(rig.reader->stroke().isEmpty());
     CHECK(rig.view()->property("zoom").toReal() > zoom * 1.8);
@@ -716,10 +723,10 @@ TEST_CASE("reader: a pen draws, and fingers then only scroll when the user says 
     for (int i = 1; i <= 10; ++i)
         send(QEvent::MouseMove, {100 + 10 * i, 300});
     // (the hand comes down beside it)
-    QTest::touchEvent(rig.window, rig.finger).press(1, {300, 700}, rig.window);
+    QTest::touchEvent(rig.window, rig.finger).press(++touchId, {300, 700}, rig.window);
     send(QEvent::MouseMove, {210, 310});
     send(QEvent::MouseButtonRelease, {210, 310});
-    QTest::touchEvent(rig.window, rig.finger).release(1, {300, 700}, rig.window);
+    QTest::touchEvent(rig.window, rig.finger).release(touchId, {300, 700}, rig.window);
     REQUIRE(rig.annotations(pdf).size() == 1);
     CHECK(rig.annotations(pdf)[0]["annotationPosition"]["paths"][0].size() >= 20);
 }
@@ -1193,6 +1200,16 @@ TEST_CASE("a list in a sheet: a quick flick moves it, pulled down at its top it 
         rig.drag({200, 400}, {200, 720}, 10, 10);
         REQUIRE(QTest::qWaitFor([&] { return !sheet->property("visible").toBool(); }));
     }
+    // touched beside it, or from a bar's button behind it
+    for (QPoint outside : {QPoint{200, 90}, QPoint{40, 30}}) {
+        shown();
+        rig.touch(outside);
+        CHECK(QTest::qWaitFor([&] { return !sheet->property("visible").toBool(); }, 1500));
+        if (sheet->property("visible").toBool())
+            QMetaObject::invokeMethod(sheet, "close");
+        QTest::qWait(400);
+        CHECK(rig.find("readerPage")->isVisible());
+    }
     // by its head
     shown();
     rig.drag({200, int(rig.window->height() - sheet->property("height").toReal()) + 10}, {200, 780}, 6, 10);
@@ -1589,14 +1606,14 @@ TEST_CASE("a finger from the left side takes a page back, and is followed by it"
     auto item = rig.addPaper("Paper", 5, &pdf);
     auto* swipe = rig.find("swipe");
     REQUIRE(swipe);
-    auto press = [&](QPoint at) { QTest::touchEvent(rig.window, rig.finger).press(1, at, rig.window); };
+    auto press = [&](QPoint at) { QTest::touchEvent(rig.window, rig.finger).press(++touchId, at, rig.window); };
     auto slide = [&](QPoint from, QPoint to, int steps, int each = 8) {
         for (int i = 1; i <= steps; ++i) {
-            QTest::touchEvent(rig.window, rig.finger).move(1, from + (to - from) * i / steps, rig.window);
+            QTest::touchEvent(rig.window, rig.finger).move(touchId, from + (to - from) * i / steps, rig.window);
             QTest::qWait(each);
         }
     };
-    auto release = [&](QPoint at) { QTest::touchEvent(rig.window, rig.finger).release(1, at, rig.window); };
+    auto release = [&](QPoint at) { QTest::touchEvent(rig.window, rig.finger).release(touchId, at, rig.window); };
     auto settled = [&] {
         return QTest::qWaitFor([&] { return swipe->property("over").value<QQuickItem*>() == nullptr; });
     };
@@ -1794,6 +1811,133 @@ TEST_CASE("reader: the bars leave while one reads on, and come back; to a page b
     CHECK(rig.view()->property("page").toInt() == 22);
 }
 
+// Touches, writing and changes at random, to find what breaks: nothing may crash or complain.
+// OURNOTES_FUZZ=<seed> OURNOTES_FUZZ_SECONDS=<60> OURNOTES_DEMO=<a library's directory, copied
+// first> test_mobile -tc=fuzz -ns
+struct Nowhere : QObject {
+    Q_OBJECT
+public slots:
+    void open(const QUrl&) {}
+};
+
+TEST_CASE("fuzz" * doctest::skip())
+{
+    fs::path demo = qEnvironmentVariable("OURNOTES_DEMO").toStdString();
+    REQUIRE(!demo.empty());
+    const int seconds = qEnvironmentVariableIntValue("OURNOTES_FUZZ_SECONDS");
+    std::mt19937 random(qEnvironmentVariableIntValue("OURNOTES_FUZZ"));
+    auto below = [&](int n) { return n < 1 ? 0 : int(random() % unsigned(n)); };
+    // (nothing leaves this program: no pages in the browser, nothing asked of the network)
+    Nowhere nowhere;
+    for (auto* scheme : {"http", "https", "mailto", "file", "ournotes"})
+        QDesktopServices::setUrlHandler(scheme, &nowhere, "open");
+    QNetworkProxy::setApplicationProxy(QNetworkProxy(QNetworkProxy::HttpProxy, "127.0.0.1", 9));
+    for (auto* name : {"http_proxy", "https_proxy", "HTTPS_PROXY", "ALL_PROXY"})
+        qputenv(name, "http://127.0.0.1:9");
+
+    TempDir copy;
+    fs::copy(demo, copy / "library", fs::copy_options::recursive);
+    Rig rig(false);
+    Library lib(copy / "library");
+    rig.context = std::make_unique<gui::AppContext>(rig.config, lib);
+    rig.engine = std::make_unique<QQmlApplicationEngine>();
+    addImages(rig.engine.get(), copy / "covers");
+    rig.engine->loadFromModule("OurNotesMobile", "Main");
+    rig.window = qobject_cast<QQuickWindow*>(rig.engine->rootObjects().first());
+    rig.app = rig.engine->singletonInstance<App*>("OurNotesMobile", "App");
+    rig.window->resize(412, 870);
+    REQUIRE(QTest::qWaitForWindowExposed(rig.window));
+    auto library = lib.defaultLibrary();
+    auto place = [&] { return QPoint(below(rig.window->width()), below(rig.window->height())); };
+    auto any = [&](const char* type) {
+        std::vector<std::string> keys;
+        for (auto& i : lib.allItems(library))
+            if (!*type || jstr(i, "itemType") == type)
+                keys.push_back(jstr(i, "key"));
+        return keys.empty() ? std::string() : keys[below((int)keys.size())];
+    };
+    const char* words[] = {"ether", "a $x^2$ b", "$$\\frac{1}{2}$$ ", "# ", "- ", "1. ", "\xE4\xB8\xAD\xE6\x96\x87", "10.1000/x", "<b>", " ", "$", "relativity"};
+    QElapsedTimer time;
+    time.start();
+    int steps = 0;
+    const char* step = "";
+    std::map<std::string, int> pages;
+    while (time.elapsed() < std::max(seconds, 5) * 1000) {
+        ++steps;
+        switch (below(22)) {
+        case 0: case 1: case 2: case 3: case 4: case 5: case 6: step = "touch"; rig.touch(place()); break;
+        case 7: case 8: case 9: step = "drag"; rig.drag(place(), place(), 2 + below(12)); break;
+        case 10: step = "swipe back"; rig.drag({2, 200 + below(500)}, {150 + below(250), 200 + below(500)}, 3 + below(12)); break;
+        case 11: step = "pinch"; rig.pinch(place(), 40 + below(300), 40 + below(300)); break;
+        case 12: {
+            step = "hold";
+            auto at = place();
+            QTest::touchEvent(rig.window, rig.finger).press(++touchId, at, rig.window);
+            QTest::qWait(850);
+            QTest::touchEvent(rig.window, rig.finger).release(touchId, at, rig.window);
+            break;
+        }
+        case 13: case 14:
+            step = "write";
+            if (auto* item = rig.window->activeFocusItem()) {
+                QInputMethodEvent e;
+                e.setCommitString(QString::fromUtf8(words[below(std::size(words))]));
+                QCoreApplication::sendEvent(item, &e);
+                if (below(4) == 0)
+                    QTest::keyClick(rig.window, below(2) ? Qt::Key_Return : Qt::Key_Backspace);
+            }
+            break;
+        case 15: step = "back"; QMetaObject::invokeMethod(rig.window, "back"); break;
+        case 16:
+            step = "turned";
+            if (below(4) == 0)
+                below(3) ? rig.window->resize(412, 870) : below(2) ? rig.window->resize(870, 412) : rig.window->resize(1180, 820);
+            break;
+        case 17: step = "keyboard"; Keyboard::get().setHeight(below(2) ? 0 : std::min(336, rig.window->height() / 2)); break;
+        case 18:
+            step = "a page";
+            switch (below(5)) {
+            case 0: if (auto k = any("attachment"); !k.empty()) QMetaObject::invokeMethod(rig.window, "openPdf", Q_ARG(QVariant, qs(k))); break;
+            case 1: if (auto k = any("note"); !k.empty()) QMetaObject::invokeMethod(rig.window, "openNote", Q_ARG(QVariant, qs(k))); break;
+            case 2: if (auto k = any("journalArticle"); !k.empty()) QMetaObject::invokeMethod(rig.window, "openDetails", Q_ARG(QVariant, qs(k))); break;
+            case 3: QMetaObject::invokeMethod(rig.window, "openSettings"); break;
+            default: rig.config.set("/mobile/appearance", below(3)); break;
+            }
+            break;
+        case 19: case 20: {
+            // from another computer
+            step = "a change";
+            auto k = any(below(2) ? "note" : "");
+            if (k.empty())
+                break;
+            switch (below(5)) {
+            case 0: lib.addTag(library, {k}, "tag " + std::to_string(below(9))); break;
+            case 1: lib.trashItems(library, {k}); break;
+            case 2: lib.trashItems(library, {k}, false); break;
+            case 3: lib.updateItem(library, k, [&](Json& d) { if (d.contains("note")) d["note"] = "<p>Anew " + std::to_string(steps) + "</p>"; else if (d.contains("title")) d["title"] = "Anew"; }); break;
+            default: lib.createCollection(library, "Collection " + std::to_string(steps)); break;
+            }
+            break;
+        }
+        default: step = "wait"; QTest::qWait(below(500)); break;
+        }
+        QTest::qWait(below(60));
+        if (auto* page = rig.find("stack") ? rig.find("stack")->property("currentItem").value<QQuickItem*>() : nullptr)
+            ++pages[page->objectName().toStdString()];
+        if (!complaints.isEmpty()) {
+            MESSAGE("after step ", steps, ": ", step);
+            break;
+        }
+    }
+    std::string seen;
+    for (auto& [name, n] : pages)
+        seen += name + " " + std::to_string(n) + ", ";
+    MESSAGE(steps, " steps: ", seen);
+    CHECK(complaints.isEmpty());
+    rig.engine.reset();
+    rig.context.reset();
+}
+
 // Pictures of every page, for the README and to look at: OURNOTES_DEMO=<a library's
 // directory, copied first> OURNOTES_SHOTS=<dir> test_mobile -tc=pictures -ns
 TEST_CASE("pictures" * doctest::skip())
@@ -1880,13 +2024,13 @@ TEST_CASE("pictures" * doctest::skip())
         QMetaObject::invokeMethod(rig.window, "back");
         QTest::qWait(400);
         if (!wide) {  // on its way back, under a finger
-            QTest::touchEvent(rig.window, rig.finger).press(1, {5, 500}, rig.window);
+            QTest::touchEvent(rig.window, rig.finger).press(++touchId, {5, 500}, rig.window);
             for (int x = 10; x < 190; x += 12) {
-                QTest::touchEvent(rig.window, rig.finger).move(1, {x, 500}, rig.window);
+                QTest::touchEvent(rig.window, rig.finger).move(touchId, {x, 500}, rig.window);
                 QTest::qWait(8);
             }
             shot("swipe");
-            QTest::touchEvent(rig.window, rig.finger).release(1, {190, 500}, rig.window);
+            QTest::touchEvent(rig.window, rig.finger).release(touchId, {190, 500}, rig.window);
             QTest::qWait(500);
         }
         auto notes = rig.app->item(qs(key("On the Electrodynamics")))["notes"].toList();
@@ -1919,3 +2063,5 @@ int main(int argc, char** argv)
     doctest::Context context(argc, argv);
     return context.run();
 }
+
+#include "test_mobile.moc"
