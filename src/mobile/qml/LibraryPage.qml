@@ -13,6 +13,23 @@ AppPage {
     readonly property string state_: !App.signedIn ? "" : App.syncing ? qsTr("Syncing…") : App.syncFailed ? qsTr("Sync failed")
         : window.synced
 
+    property Item searches: null  // the field at the head of the list
+    // Back: out of the search, then of the tags and the collection, then of the app
+    function goBack() {
+        if (searches && searches.typed !== "") {
+            Qt.inputMethod.reset()
+            searches.clear()
+            searches.focus = false
+        } else if (App.tagged.length > 0) {
+            App.tagged = []
+        } else if (App.collection !== "") {
+            App.collection = ""
+        } else {
+            return false
+        }
+        return true
+    }
+
     T.Drawer {
         id: drawer
         objectName: "drawer"
@@ -61,6 +78,7 @@ AppPage {
                 anchors.fill: parent
                 anchors.rightMargin: window.safeRight
                 model: App.items
+                currentIndex: -1  // (one would take the focus from the field above it, as the items change)
                 topMargin: bar.height
                 bottomMargin: window.safeBottom + 24
                 cacheBuffer: 600
@@ -134,6 +152,7 @@ AppPage {
                         width: parent.width - 2 * Theme.pad
                         hint: App.collection === "" ? qsTr("Titles, authors, notes…") : qsTr("Search %1").arg(App.collectionName)
                         onTypedChanged: App.query = typed
+                        Component.onCompleted: page.searches = search
                     }
                     Flow {  // only what has these tags
                         x: Theme.pad

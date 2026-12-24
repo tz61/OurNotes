@@ -1105,6 +1105,59 @@ TEST_CASE("the library: only what has a tag; a tag on an item's page")
     CHECK(rows(2));
 }
 
+TEST_CASE("the library: searching letter by letter, the field stays the one written in")
+{
+    Rig rig(false);
+    for (int i = 0; i < 40; ++i)
+        rig.addPaper((i % 3 ? "Robot " : "Paper ") + std::to_string(i));
+    rig.begin();  // (there from the start: a list of items has a current one, which took the focus as they changed)
+    REQUIRE(QTest::qWaitFor([&] { return rig.app->items()->rowCount() == 40; }));
+    QTest::qWait(300);
+    rig.touch("search");
+    auto* search = rig.find("search");
+    REQUIRE(QTest::qWaitFor([&] { return search->hasActiveFocus(); }));
+    for (auto* typed : {"r", "ro", "rob", "robo", "robot 1"}) {
+        QInputMethodEvent e(QString::fromLatin1(typed), {});
+        QCoreApplication::sendEvent(rig.window->activeFocusItem(), &e);
+        QTest::qWait(350);  // (found meanwhile)
+        INFO(typed);
+        REQUIRE(search->hasActiveFocus());
+        CHECK(rig.app->query() == typed);
+    }
+    CHECK(rig.app->items()->rowCount() < 12);
+    CHECK(rig.find("search") == search);
+}
+
+TEST_CASE("the library: back, out of a search, then of a tag, then of a collection")
+{
+    Rig rig;
+    auto a = rig.addPaper("First");
+    rig.addPaper("Second");
+    auto c = jstr(rig.lib.createCollection(rig.library, "Optics"), "key");
+    rig.lib.addToCollection(rig.library, c, {a});
+    rig.lib.addTag(rig.library, {a}, "read");
+    REQUIRE(QTest::qWaitFor([&] { return rig.app->tags().size() == 1; }));
+    rig.app->setCollection(qs(c));
+    rig.app->setTagged({"read"});
+    rig.find("search")->setProperty("text", "fir");
+    REQUIRE(rig.app->query() == "fir");
+    auto back = [&] {
+        QVariant closed;
+        QMetaObject::invokeMethod(rig.window, "back", Q_RETURN_ARG(QVariant, closed));
+        return closed.toBool();
+    };
+    CHECK(back());
+    CHECK(rig.app->query() == "");
+    CHECK(rig.app->tagged().size() == 1);
+    CHECK(back());
+    CHECK(rig.app->tagged().isEmpty());
+    CHECK(rig.app->collectionName() == "Optics");
+    CHECK(back());
+    CHECK(rig.app->collection() == "");
+    CHECK(rig.app->items()->rowCount() == 2);
+    CHECK_FALSE(back());
+}
+
 TEST_CASE("an item's tags and collections, changed on its page")
 {
     Rig rig;
