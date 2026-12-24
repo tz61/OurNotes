@@ -20,6 +20,7 @@
 #include "core/library.h"
 #include "gui/app_context.h"
 #include "gui/common.h"
+#include "gui/even_rows.h"
 #include "gui/reader/reader_tab.h"
 #include "gui/reading_timer.h"
 
@@ -309,6 +310,7 @@ ReadingWindow::ReadingWindow(ReadingTimer* timer, QWidget* parent) : QDialog(par
     list_->setHeaderLabels({tr("Time"), tr("Read"), tr("Paper"), tr("Computer")});
     list_->setRootIsDecorated(false);
     list_->setUniformRowHeights(true);
+    EvenRows::in(list_);
     list_->header()->setStretchLastSection(false);
     list_->header()->setSectionResizeMode(0, QHeaderView::ResizeToContents);
     list_->header()->setSectionResizeMode(1, QHeaderView::ResizeToContents);
@@ -320,6 +322,7 @@ ReadingWindow::ReadingWindow(ReadingTimer* timer, QWidget* parent) : QDialog(par
     papers_->setHeaderLabels({tr("Paper"), tr("Read"), tr("Sessions"), tr("Last read")});
     papers_->setRootIsDecorated(false);
     papers_->setUniformRowHeights(true);
+    EvenRows::in(papers_);
     papers_->header()->setStretchLastSection(false);
     papers_->header()->setSectionResizeMode(0, QHeaderView::Stretch);
     for (int c = 1; c < 4; ++c)

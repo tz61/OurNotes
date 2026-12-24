@@ -20,6 +20,7 @@
 
 #include "gui/app_context.h"
 #include "gui/common.h"
+#include "gui/even_rows.h"
 #include "gui/icons.h"
 #include "gui/sync_controller.h"
 
@@ -43,6 +44,7 @@ CollectionTree::CollectionTree(QWidget* parent) : QTreeWidget(parent)
     connect(&dragScrollTimer_, &QTimer::timeout, this, &CollectionTree::dragScroll);
     setEditTriggers(NoEditTriggers);
     setUniformRowHeights(true);
+    EvenRows::in(this);
     setIconSize(QSize(16, 16));
     connect(this, &QTreeWidget::currentItemChanged, this, [this](QTreeWidgetItem* cur, QTreeWidgetItem*) {
         if (cur)

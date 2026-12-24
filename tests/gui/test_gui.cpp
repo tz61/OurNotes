@@ -3240,6 +3240,51 @@ TEST_CASE("notes: Ctrl+B, Ctrl+I and Ctrl+U format the text")
     CHECK(formatOf("slanted").fontUnderline());
 }
 
+TEST_CASE("library: rows are as high whatever is written in them, and in whichever order")
+{
+    app();
+    Env env;
+    env.library.createItem(env.lib, Json{{"itemType", "webpage"}, {"title", "A word in English"}});
+    env.library.createItem(env.lib, Json{{"itemType", "webpage"}, {"title", "\u4eff\u751f\u5730\u96f7\u4eba"}});
+    env.library.createCollection(env.lib, "Collection");
+    env.library.createCollection(env.lib, "\u4e2d\u6587");
+    LibraryView view;
+    view.resize(1000, 700);
+    view.show();
+    QApplication::processEvents();
+    auto* model = view.findChild<ItemsModel*>();
+    REQUIRE(model);
+    QTreeView* items = nullptr;
+    for (auto* t : view.findChildren<QTreeView*>())
+        if (t->model() == model)
+            items = t;
+    REQUIRE(items);
+    std::set<int> heights;
+    QSet<QString> first;
+    for (auto order : {Qt::AscendingOrder, Qt::DescendingOrder}) {
+        items->sortByColumn(ItemsModel::Title, order);
+        QApplication::processEvents();
+        REQUIRE(model->rowCount() == 2);
+        first << model->index(0, ItemsModel::Title).data().toString();
+        for (int row : {0, 1})
+            heights.insert(items->visualRect(model->index(row, ItemsModel::Title)).height());
+        // not for the view's sake alone: each row asks for as much
+        for (int row : {0, 1})
+            heights.insert(items->itemDelegate()->sizeHint([&] {
+                QStyleOptionViewItem o;
+                o.initFrom(items);
+                o.widget = items;
+                o.font = items->font();
+                o.decorationSize = items->iconSize();
+                return o;
+            }(), model->index(row, ItemsModel::Title)).height());
+    }
+    CHECK(first.size() == 2);
+    CHECK(heights.size() == 1);
+    // room for the characters themselves
+    CHECK(*heights.begin() >= QFontMetrics(items->font()).height());
+}
+
 TEST_CASE("library: a column's edge follows the mouse, the columns after it make room")
 {
     app();
