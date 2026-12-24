@@ -1,7 +1,9 @@
 #include "core/sync/engine.h"
 
 #include <algorithm>
+#include <deque>
 #include <map>
+#include <set>
 
 #include "core/schema.h"
 #include "core/util.h"
@@ -214,8 +216,10 @@ void SyncEngine::syncLibrary(int64_t libraryId, SyncReport& report)
             break;
         pull(*lib, report);
     }
-    if (refused && !cancelled())
+    if (refused && !cancelled()) {
+        pull(*lib, report);
         syncFiles(*lib, report, true);
+    }
     if (cancelled())
         report.cancelled = true;
 }
@@ -228,16 +232,24 @@ void SyncEngine::pull(LibraryInfo& lib, SyncReport& report)
     std::string cursor;
     int64_t newVersion = -1;
     int seen = 0;
+    // From the start again after a first sync broken off: what came then and has been deleted
+    // on the target since is not among what it has, and has to go by not being there.
+    std::vector<Tombstone> had;
+    std::set<std::pair<std::string, std::string>> there;
+    if (since == 0)
+        had = library_.syncedObjects(lib.id);
     do {
         auto page = transport_.changes(lib.uid, since, cursor, kPageSize);
         if (newVersion < 0) {
-            if (page.version < since) {
+            if (page.version < since ||
+                std::any_of(had.begin(), had.end(), [&](auto& o) { return o.version > page.version; })) {
                 // The remote library is older than our state (restored backup or
                 // recreated): start over and re-upload everything it is missing.
                 log("Remote library \"" + lib.name + "\" was reset; resynchronising");
                 library_.resetSyncState(lib.id, targetId_);
                 since = 0;
                 lib.syncVersion = 0;
+                had.clear();
                 page = transport_.changes(lib.uid, since, cursor, kPageSize);  // (no cursor yet: a continue would end the loop)
             }
             newVersion = page.version;
@@ -245,8 +257,17 @@ void SyncEngine::pull(LibraryInfo& lib, SyncReport& report)
         {
             Library::BatchGuard batch(library_);
             sql::Transaction tx(library_.db());
-            for (auto& o : page.objects)
+            for (auto& o : page.objects) {
                 applyRemote(lib.id, o, report);
+                if (!had.empty())
+                    there.insert({o.type, o.key});
+            }
+            // In the order of their versions: broken off from here on, the next sync goes on where
+            // this one was. (Not past the version at the start: from 0, what is deleted
+            // meanwhile is not among them; nor with things to compare.)
+            if (!page.next.empty() && !page.objects.empty() && had.empty())
+                if (auto done = std::min(page.objects.back().version - 1, newVersion); done > since)
+                    library_.setSyncState(lib.id, targetId_, done);
             tx.commit();
         }
         seen += (int)page.objects.size();
@@ -254,9 +275,17 @@ void SyncEngine::pull(LibraryInfo& lib, SyncReport& report)
         cursor = page.next;
         if (cancelled()) {
             report.cancelled = true;
-            return;  // keep the old version: the next sync re-fetches this range
+            return;  // the next sync fetches the rest
         }
     } while (!cursor.empty());
+    if (!had.empty()) {
+        Library::BatchGuard batch(library_);
+        sql::Transaction tx(library_.db());
+        for (auto& o : had)
+            if (!there.count({o.type, o.key}))
+                applyRemote(lib.id, {o.type, o.key, newVersion, true, nullptr}, report);
+        tx.commit();
+    }
     if (newVersion >= 0) {
         lib.syncVersion = std::max(since, newVersion);
         library_.setSyncState(lib.id, targetId_, lib.syncVersion);
@@ -352,8 +381,21 @@ void SyncEngine::applyRemote(int64_t lib, const RemoteObject& o, SyncReport& rep
             library_.clearTombstone(lib, o.type, o.key);
             return;
         }
-        if (local->synced || local->version >= o.version) {
+        if (!local->synced && local->version >= o.version)
+            return;  // the edit was kept already (below), by a sync broken off before it was sent
+        if (local->synced) {
             library_.deleteRemoteObject(lib, o.type, o.key);
+            ++report.deletedLocally;
+            record(report, lib, o.type, o.key, local->data, "deleted", true);
+            return;
+        }
+        // An attachment whose file is not on this computer: with it gone from the target too,
+        // there is nothing to keep.
+        if (o.type == "item" && jstr(local->data, "itemType") == "attachment" &&
+            schema::isStoredLinkMode(jstr(local->data, "linkMode")) && !library_.attachmentFileExists(lib, local->data)) {
+            library_.recordConflict(lib, o.type, o.key, local->data, nullptr, "remote");
+            library_.deleteRemoteObject(lib, o.type, o.key);
+            ++report.conflicts;
             ++report.deletedLocally;
             record(report, lib, o.type, o.key, local->data, "deleted", true);
             return;
@@ -390,7 +432,10 @@ void SyncEngine::applyRemote(int64_t lib, const RemoteObject& o, SyncReport& rep
 
     // Local object has unsynced changes.
     if (withoutVolatile(local->data) == withoutVolatile(o.data)) {
-        library_.markPushed(lib, o.type, o.key, o.version, local->rev);
+        if (modifiedOf(local->data) == modifiedOf(o.data))
+            library_.markPushed(lib, o.type, o.key, o.version, local->rev);
+        else  // the same change made on both: with one time on it
+            library_.putRemoteObject(lib, o.type, o.key, o.data, o.version);
         return;
     }
     if (local->version >= o.version)
@@ -489,7 +534,7 @@ bool SyncEngine::syncFiles(LibraryInfo& lib, SyncReport& report, bool again)
         remote[f.key] = f;
 
     // only the attachments are read (every sync), not the whole library
-    std::vector<Json> attachments;
+    std::deque<Json> attachments;  // (one put at its end leaves the others where they are)
     {
         auto st = library_.db().query("SELECT data FROM items WHERE library_id=? AND item_type='attachment'", lib.id);
         while (st.step()) {
@@ -500,7 +545,8 @@ bool SyncEngine::syncFiles(LibraryInfo& lib, SyncReport& report, bool again)
     }
 
     int done = 0;
-    for (auto& att : attachments) {
+    for (size_t n = 0; n < attachments.size(); ++n) {
+        auto& att = attachments[n];
         if (cancelled())
             return refused;
         progress("Syncing files", ++done, (int)attachments.size());
@@ -533,7 +579,7 @@ bool SyncEngine::syncFiles(LibraryInfo& lib, SyncReport& report, bool again)
                 return;
             fs::create_directories(path.parent_path());
             auto got = transport_.download(lib.uid, key, path);
-            library_.fileMd5(lib.id, key, path);
+            library_.fileMd5(lib.id, key, path, true);
             library_.setSyncedMd5(lib.id, key, got.md5.empty() ? info.md5 : got.md5);
             ++report.downloaded;
             record(report, lib.id, "file", key, att, exists ? "changed" : "added", true);
@@ -574,8 +620,9 @@ bool SyncEngine::syncFiles(LibraryInfo& lib, SyncReport& report, bool again)
                 fs::create_directories(copy);
                 auto copyFile = copy / path.filename();
                 fs::copy_file(path, copyFile, fs::copy_options::overwrite_existing);
-                library_.importAttachment(lib.id, copyFile, jstr(att, "parentItem"), false,
-                                          jstr(att, "title") + " (conflicted copy " + nowIso().substr(0, 10) + ")");
+                attachments.push_back(  // (sent in its turn, not with the next sync)
+                    library_.importAttachment(lib.id, copyFile, jstr(att, "parentItem"), false,
+                                              jstr(att, "title") + " (conflicted copy " + nowIso().substr(0, 10) + ")"));
                 // kept: not a conflict again if the download fails
                 library_.setSyncedMd5(lib.id, key, localMd5);
                 fs::remove_all(copy, ec);
@@ -587,11 +634,11 @@ bool SyncEngine::syncFiles(LibraryInfo& lib, SyncReport& report, bool again)
             }
         } catch (const std::exception& e) {
             auto* se = dynamic_cast<const SyncError*>(&e);
-            if (se && se->status == 409 && !again)
-                if (auto object = library_.getObject(lib.id, "item", key); object && !object->synced) {
-                    refused = true;
-                    continue;
-                }
+            // deleted there: with an edit of it to send first, or a moment ago by another computer
+            if (se && (se->status == 409 || se->status == 404) && !again) {
+                refused = true;
+                continue;
+            }
             report.errors.push_back(jstr(att, "filename") + ": " + e.what());
             if (se && se->status == 0)
                 throw;
@@ -611,7 +658,7 @@ bool SyncEngine::downloadAttachment(int64_t libraryId, const std::string& key)
         return false;
     fs::create_directories(path.parent_path());
     auto info = transport_.download(lib->uid, key, path);
-    library_.fileMd5(libraryId, key, path);
+    library_.fileMd5(libraryId, key, path, true);
     library_.setSyncedMd5(libraryId, key, info.md5);
     return true;
 }

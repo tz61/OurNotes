@@ -51,8 +51,11 @@ public:
                 throw SyncError("not empty", 409);
         libs.erase(it);
     }
+    int pagesLeft = 1000000;  // then the connection is lost, once
     ChangesPage changes(const std::string& uid, int64_t since, const std::string& cursor, int limit) override
     {
+        if (pagesLeft-- == 0)
+            throw SyncError("connection lost", 0);
         auto& l = libs.at(uid);
         std::vector<RemoteObject> all;
         for (auto& [k, o] : l.objects)
@@ -551,6 +554,7 @@ TEST_CASE("a file changed on two computers, files on demand: this one's kept as 
     CHECK(r.conflicts == 1);
     REQUIRE(copies().size() == 1);
     CHECK(readFile(a.attachmentFile(la, copies()[0])) == "%PDF-1.5 hello from a");
+    CHECK(server.libs.begin()->second.files.count(jstr(copies()[0], "key")) == 1);  // (sent with it)
     // the attachment itself: the other's, not here until opened
     CHECK(!fs::exists(here));
     CHECK(SyncEngine(a, server, "fake", onDemand).downloadAttachment(la, key));
@@ -582,6 +586,130 @@ TEST_CASE("pagination and large pushes")
     auto rb = syncWith(b, server);
     CHECK(rb.pulled == 2600);
     CHECK(b.itemRows(b.libraries()[0].id).size() == 2600);
+}
+
+TEST_CASE("a first sync broken off: the next goes on where it was, and what was deleted meanwhile goes")
+{
+    TempDir tmp;
+    FakeTransport server;
+    Library a(tmp.path / "a");
+    Library b(tmp.path / "b");
+    auto la = a.defaultLibrary();
+    {
+        Library::BatchGuard batch(a);
+        sql::Transaction tx(a.db());
+        for (int i = 0; i < 2600; ++i)
+            a.createItem(la, Json{{"itemType", "book"}, {"title", "Book " + std::to_string(i)}});
+        tx.commit();
+    }
+    syncWith(a, server);
+    server.pagesLeft = 1;
+    syncWith(b, server);
+    auto lb = b.libraryByUid(a.library(la)->uid)->id;
+    auto came = b.allItems(lb);
+    CHECK(came.size() == 1000);
+    bool fromStart = false;
+    SUBCASE("as it is left now") {}
+    SUBCASE("as versions before 0.3.2 left it: from the start again")
+    {
+        b.setSyncState(lb, "fake", 0);
+        fromStart = true;
+    }
+    a.eraseItems(la, {jstr(came[0], "key"), jstr(came[999], "key")});
+    syncWith(a, server);
+    auto r = syncWith(b, server);
+    CHECK(r.errors.empty());
+    CHECK(r.deletedLocally == 2);
+    CHECK(b.allItems(lb).size() == 2598);
+    CHECK(titleOf(b, lb, jstr(came[0], "key")) == "<missing>");
+    CHECK(syncWith(b, server).pulled == 0);
+    if (fromStart) {  // what is here is not deleted for a target that lost its data
+        b.setSyncState(lb, "fake", 0);
+        for (auto& [uid, l] : server.libs) {
+            l.objects.clear();
+            l.info.version = 0;
+        }
+        syncWith(b, server);
+        CHECK(b.allItems(lb).size() == 2598);
+        CHECK(server.libs.begin()->second.objects.size() == 2598);
+    }
+}
+
+TEST_CASE("an edit kept from a deletion elsewhere stays kept when that sync is broken off")
+{
+    TempDir tmp;
+    FakeTransport server;
+    Library a(tmp.path / "a");
+    Library b(tmp.path / "b");
+    auto la = a.defaultLibrary();
+    auto key = jstr(a.createItem(la, Json{{"itemType", "book"}, {"title", "Base"}}), "key");
+    syncWith(a, server);
+    syncWith(b, server);
+    auto lb = b.libraryByUid(a.library(la)->uid)->id;
+    a.eraseItems(la, {key});
+    syncWith(a, server);
+    b.updateItem(lb, key, [](Json& d) { d["title"] = "Still needed"; });
+    int asked = 0;
+    SyncOptions givenUp;
+    givenUp.cancelled = [&] { return ++asked > 1; };  // the deletion has come, the edit is not sent
+    auto before = b.library(lb)->syncVersion;
+    CHECK(SyncEngine(b, server, "fake", givenUp).syncAll().cancelled);
+    b.setSyncState(lb, "fake", before);  // (as if broken off a moment earlier)
+    CHECK(titleOf(b, lb, key) == "Still needed");
+    syncWith(b, server);
+    CHECK(titleOf(b, lb, key) == "Still needed");
+    syncWith(a, server);
+    CHECK(titleOf(a, la, key) == "Still needed");
+}
+
+TEST_CASE("an attachment deleted elsewhere whose file is not here goes, whatever was changed of it")
+{
+    TempDir tmp;
+    FakeTransport server;
+    Library a(tmp.path / "a");
+    Library b(tmp.path / "b");
+    auto la = a.defaultLibrary();
+    std::ofstream(tmp.path / "doc.pdf", std::ios::binary) << "%PDF-1.5 hello";
+    auto key = jstr(a.importAttachment(la, tmp.path / "doc.pdf"), "key");
+    syncWith(a, server);
+    SyncOptions onDemand;
+    onDemand.downloadFiles = false;
+    SyncEngine(b, server, "fake", onDemand).syncAll();
+    auto lb = b.libraryByUid(a.library(la)->uid)->id;
+    bool opened = false;
+    SUBCASE("not opened here") {}
+    SUBCASE("opened here: it is sent again")
+    {
+        opened = true;
+        REQUIRE(SyncEngine(b, server, "fake", onDemand).downloadAttachment(lb, key));
+    }
+    b.updateItem(lb, key, [](Json& d) { d["title"] = "Named here"; });
+    a.eraseItems(la, {key});
+    syncWith(a, server);
+    SyncEngine(b, server, "fake", onDemand).syncAll();
+    syncWith(a, server);
+    CHECK(b.conflicts(lb).size() == 1);
+    CHECK(titleOf(b, lb, key) == (opened ? "Named here" : "<missing>"));
+    CHECK(titleOf(a, la, key) == (opened ? "Named here" : "<missing>"));
+    if (opened)
+        CHECK(readFile(a.attachmentFile(la, *a.item(la, key))) == "%PDF-1.5 hello");
+}
+
+TEST_CASE("a setting taken out and set again before a sync is a change of it, no deletion")
+{
+    TempDir tmp;
+    FakeTransport server;
+    Library a(tmp.path / "a");
+    auto la = a.defaultLibrary();
+    a.setTagColor(la, "one", "#ff0000");
+    syncWith(a, server);
+    a.setTagColor(la, "one", "");
+    a.setTagColor(la, "two", "#00ff00");
+    CHECK(a.tombstones(la).empty());
+    auto r = syncWith(a, server);
+    CHECK(r.conflicts == 0);
+    CHECK(r.pushed == 1);
+    CHECK(a.tagColors(la) == std::map<std::string, std::string>{{"two", "#00ff00"}});
 }
 
 TEST_CASE("server reset triggers re-upload")

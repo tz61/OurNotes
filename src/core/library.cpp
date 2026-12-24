@@ -599,6 +599,21 @@ std::vector<Json> Library::allItems(int64_t lib, bool includeTrashed)
     return out;
 }
 
+// The version a local change is based on. Of an object made again (a deletion undone, a
+// setting set again, an item imported again) before its deletion was synced, the one it was
+// deleted at: as far as the server knows it was never deleted.
+int64_t Library::versionToChange(int64_t lib, const std::string& type, const std::string& key)
+{
+    auto table = tableFor(type);
+    if (auto version = db_.scalarInt("SELECT version FROM " + table + " WHERE library_id=? AND key=?", lib, key))
+        return *version;
+    auto deleted = tombstone(lib, type, key);
+    if (!deleted)
+        return 0;
+    clearTombstone(lib, type, key);
+    return deleted->version;
+}
+
 Json Library::createItem(int64_t lib, Json data)
 {
     if (!data.contains("key") || !isValidKey(jstr(data, "key")))
@@ -608,14 +623,7 @@ Json Library::createItem(int64_t lib, Json data)
         data["dateAdded"] = now;
     if (jstr(data, "dateModified").empty())
         data["dateModified"] = now;
-    // Re-creating a deleted item (undoing a deletion) before the deletion was synced:
-    // as far as the server knows it was never deleted.
-    int64_t version = 0;
-    if (auto t = tombstone(lib, "item", jstr(data, "key"))) {
-        version = t->version;
-        clearTombstone(lib, "item", jstr(data, "key"));
-    }
-    writeItem(lib, data, version, false, true);
+    writeItem(lib, data, versionToChange(lib, "item", jstr(data, "key")), false, true);
     ensureArrays(data);
     notify({lib, "item", "add", {jstr(data, "key")}});
     return data;
@@ -625,7 +633,7 @@ void Library::importObject(int64_t lib, const std::string& type, Json data)
 {
     auto key = jstr(data, "key");
     auto existing = getObject(lib, type, key);
-    writeObject(lib, type, key, std::move(data), existing ? existing->version : 0, false, true);
+    writeObject(lib, type, key, std::move(data), versionToChange(lib, type, key), false, true);
     notify({lib, type, existing ? "modify" : "add", {key}});
 }
 
@@ -636,7 +644,7 @@ void Library::saveItem(int64_t lib, Json data)
     data["dateModified"] = nowIso();
     if (jstr(data, "dateAdded").empty())
         data["dateAdded"] = existing ? jstr(existing->data, "dateAdded", nowIso()) : nowIso();
-    writeItem(lib, data, existing ? existing->version : 0, false, true);
+    writeItem(lib, data, versionToChange(lib, "item", key), false, true);
     notify({lib, "item", existing ? "modify" : "add", {key}});
 }
 
@@ -1381,7 +1389,7 @@ bool Library::attachmentFileExists(int64_t lib, const Json& att)
     return !p.empty() && fs::is_regular_file(p, ec);
 }
 
-std::string Library::fileMd5(int64_t lib, const std::string& key, const fs::path& path)
+std::string Library::fileMd5(int64_t lib, const std::string& key, const fs::path& path, bool changed)
 {
     std::error_code ec;
     auto size = (int64_t)fs::file_size(path, ec);
@@ -1389,7 +1397,7 @@ std::string Library::fileMd5(int64_t lib, const std::string& key, const fs::path
         return {};
     auto mtimeNs = (int64_t)fs::last_write_time(path, ec).time_since_epoch().count();
     auto st = db_.query("SELECT size, mtime_ns, md5 FROM file_state WHERE library_id=? AND key=?", lib, key);
-    if (st.step() && st.i64(0) == size && st.i64(1) == mtimeNs && !st.str(2).empty())
+    if (!changed && st.step() && st.i64(0) == size && st.i64(1) == mtimeNs && !st.str(2).empty())
         return st.str(2);
     auto md5 = md5File(path);
     db_.run(R"SQL(INSERT INTO file_state(library_id, key, size, mtime_ns, md5) VALUES(?,?,?,?,?)
@@ -1495,7 +1503,7 @@ fs::path Library::replaceAttachmentFile(int64_t lib, const std::string& key, con
     d["mtime"] = fileMtimeMs(dest);
     if (!title.empty())
         d["title"] = title;
-    fileMd5(lib, key, dest);  // (so the next sync finds it changed since the last)
+    fileMd5(lib, key, dest, true);  // (so the next sync finds it changed since the last)
     saveItem(lib, d);
     if (!fs::equivalent(dest, old, ec))
         fs::remove(old, ec);  // (kept above; one still open on Windows stays)
@@ -1569,7 +1577,7 @@ void Library::saveCollection(int64_t lib, Json data)
     auto key = jstr(data, "key");
     auto existing = getObject(lib, "collection", key);
     data["dateModified"] = nowIso();
-    writeObject(lib, "collection", key, data, existing ? existing->version : 0, false, true);
+    writeObject(lib, "collection", key, data, versionToChange(lib, "collection", key), false, true);
     notify({lib, "collection", existing ? "modify" : "add", {key}});
 }
 
@@ -1883,7 +1891,7 @@ void Library::setSetting(int64_t lib, const std::string& name, const Json& value
     if (existing && existing->data.value("value", Json()) == value)
         return;
     Json d{{"value", value}, {"dateModified", nowIso()}};
-    writeObject(lib, "setting", name, d, existing ? existing->version : 0, false, true);
+    writeObject(lib, "setting", name, d, versionToChange(lib, "setting", name), false, true);
     notify({lib, "setting", existing ? "modify" : "add", {name}});
 }
 
@@ -2041,6 +2049,17 @@ std::vector<DirtyObject> Library::dirtyObjects(int64_t lib)
                             lib);
         while (st.step())
             out.push_back({type, st.str(0), Json::parse(st.str(1)), st.i64(2), st.i64(3)});
+    }
+    return out;
+}
+
+std::vector<Tombstone> Library::syncedObjects(int64_t lib)
+{
+    std::vector<Tombstone> out;
+    for (const char* type : {"collection", "search", "setting", "item"}) {
+        auto st = db_.query("SELECT key, version FROM " + tableFor(type) + " WHERE library_id=? AND synced=1", lib);
+        while (st.step())
+            out.push_back({type, st.str(0), st.i64(1)});
     }
     return out;
 }

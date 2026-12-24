@@ -235,7 +235,9 @@ public:
     bool attachmentFileExists(int64_t lib, const Json& attachment);
     // Recompute md5/mtime of a stored attachment after the file changed on disk.
     bool refreshAttachmentFile(int64_t lib, const std::string& key);
-    std::string fileMd5(int64_t lib, const std::string& key, const fs::path& path);  // cached by size+mtime
+    // Cached by size and time; changed: just written by us, so looked at again whatever these say
+    // (as big as the one before it and written within the clock's step).
+    std::string fileMd5(int64_t lib, const std::string& key, const fs::path& path, bool changed = false);
     // A stored attachment's file replaced by a copy of src, under src's name (and with
     // `title`, if given); its key and all that hangs on it stay. The file it had is kept, on
     // this computer, in storage/<KEY>/.previous/<number>-<time>/. Returns where (empty: src is the
@@ -318,6 +320,9 @@ public:
     // for the app to tell their writes from those of its own threads, while they write.
     int64_t programWrites();
     std::vector<Tombstone> tombstones(int64_t lib);
+    // What the sync target has as it is here (type, key and version; no deletions, for all
+    // the name of what tells them).
+    std::vector<Tombstone> syncedObjects(int64_t lib);
     std::optional<Tombstone> tombstone(int64_t lib, const std::string& type, const std::string& key);
     void clearTombstone(int64_t lib, const std::string& type, const std::string& key);
     void resetSyncState(int64_t lib, const std::string& target);  // everything dirty, version 0
@@ -339,6 +344,7 @@ private:
     void writeObject(int64_t lib, const std::string& type, const std::string& key, Json data, int64_t version,
                      bool synced, bool bumpRev);
     void removeObject(int64_t lib, const std::string& type, const std::string& key, bool tombstone);
+    int64_t versionToChange(int64_t lib, const std::string& type, const std::string& key);
     void noteChange(int64_t lib, const std::string& type, const std::string& key);  // before a local change
     void forgetChange(int64_t lib, const std::string& type, const std::string& key);
     void collectDescendants(int64_t lib, const std::string& key, std::vector<std::string>& out);

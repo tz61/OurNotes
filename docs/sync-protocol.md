@@ -74,11 +74,17 @@ set otherwise), with the app in front and a PDF shown.
      already has a `user` library owned by the caller.
 2. **Pull**: request `changes(since)` with `since` = the version stored after the
    last successful pull (0 at first). Follow `next` until it is `null`, applying
-   every object. Then store the `version` of the **last** page as the new
-   `since`. With `since = 0` tombstones are omitted (a fresh client has nothing
-   to delete).
+   every object. Then store the `version` of the **first** page as the new
+   `since` (what changed while you paged comes again with the next pull). With
+   `since = 0` tombstones are omitted (a fresh client has nothing to delete).
    - Pages are ordered by `(version, type, key)`. Objects changed while you page
      re-appear on a later page with their new version, so nothing is missed.
+   - A pull broken off can go on from the last object it applied: store that
+     object's version less one as `since`, but no more than the first page's
+     `version`.
+   - A client that pulls from 0 while it has objects from the target already (an
+     earlier pull was broken off, and it kept no `since`) removes those that are
+     not listed and that it has not changed: they were deleted meanwhile.
    - If a page reports `version < since`, the server lost history (e.g. it was
      restored from a backup): reset `since` to 0, pull everything and push your
      local state again.
@@ -96,7 +102,8 @@ set otherwise), with the app in front and a PDF shown.
    (their version is newer than `since`); skip those whose version you already
    recorded.
 5. **Files**: compare `files(uid)` with local attachments by `md5`; upload missing
-   or changed ones, download the others.
+   or changed ones, download the others. A `409` to an upload or a `404` to a
+   download means that another client deleted the item a moment ago: pull again.
 
 Pushes are not idempotent. If a push response is lost and the client retries,
 already-written objects come back as `conflict` with `current.data` equal to
@@ -129,7 +136,7 @@ Limits: push ≤ 1000 objects and ≤ 64 MiB of JSON; `changes` returns at most
 ### `GET /info` (no auth)
 
 ```json
-{"server": "ournotesd", "version": "0.3.1", "api": 1}
+{"server": "ournotesd", "version": "0.3.2", "api": 1}
 ```
 
 ### `POST /login` (no auth)
