@@ -23,6 +23,9 @@ using namespace on;
 int main(int argc, char** argv)
 {
     mobile::Keyboard::get().watch();  // (before Qt's own watch of it)
+#ifdef Q_OS_IOS
+    mobile::askForScreenRate();
+#endif
     QApplication app(argc, argv);  // (not QGuiApplication: code shared with the desktop's asks it for its palette)
     QCoreApplication::setApplicationName("OurNotes");
     QCoreApplication::setOrganizationDomain("ournotes.org");

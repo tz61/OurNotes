@@ -22,4 +22,9 @@ void chooseFonts();
 // image://cover/...: PDFs' first pages (App.cover), kept in `covers`.
 void addImages(QQmlEngine* engine, const fs::path& covers);
 
+#ifdef Q_OS_IOS
+// As many pictures a second as the screen shows; to be called before the QApplication is made
+void askForScreenRate();
+#endif
+
 } // namespace on::mobile
