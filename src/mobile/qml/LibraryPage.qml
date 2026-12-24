@@ -332,6 +332,7 @@ AppPage {
                     onClicked: window.openItem(key)
                     onPressAndHold: window.openDetails(key)
                     onMore: window.openDetails(key)
+                    onPlace: foundAt.note !== undefined ? window.openNote(foundAt.note) : window.openMark(foundAt.file, foundAt.mark)
                 }
 
                 T.ScrollIndicator.vertical: Slim {}

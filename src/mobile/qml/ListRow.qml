@@ -14,7 +14,9 @@ T.AbstractButton {
     required property bool here
     required property string cover
     required property string found
+    required property var foundAt
     signal more()
+    signal place()  // what was found, where it is
     implicitHeight: Math.max(76, content.implicitHeight + 20)
     Accessible.name: title
     background: Item {
@@ -79,16 +81,32 @@ T.AbstractButton {
                     elide: Text.ElideRight
                 }
             }
-            Text {  // why it is among them
+            T.AbstractButton {  // why it is among them; a note and a mark open there
+                id: why
+                objectName: "foundLine"
+                readonly property bool leads: row.foundAt.note !== undefined || row.foundAt.mark !== undefined
                 Layout.fillWidth: true
-                visible: text !== ""
-                text: row.found
-                textFormat: Text.StyledText
-                color: Theme.soft
-                font.pixelSize: 13
-                wrapMode: Text.Wrap
-                maximumLineCount: 2
-                elide: Text.ElideRight
+                visible: row.found !== ""
+                enabled: leads
+                topInset: -6
+                bottomInset: -12
+                containmentMask: QtObject {
+                    function contains(p: point) : bool { return p.x >= 0 && p.x <= why.width && p.y >= -4 && p.y <= why.height + 10 }
+                }
+                implicitHeight: words.implicitHeight
+                opacity: down ? 0.5 : 1
+                onClicked: row.place()
+                contentItem: Text {
+                    id: words
+                    text: leads ? "<font color=\"" + Theme.accent + "\">" + row.found.replace(":", ":</font>") : row.found
+                    readonly property bool leads: why.leads
+                    textFormat: Text.StyledText
+                    color: Theme.soft
+                    font.pixelSize: 13
+                    wrapMode: Text.Wrap
+                    maximumLineCount: 2
+                    elide: Text.ElideRight
+                }
             }
         }
         IconButton {  // its notes, other files, fields

@@ -61,6 +61,7 @@ ApplicationWindow {
         stack.pop(null)
     }
     function openPdf(key) { stack.push("ReaderPage.qml", { key: key }) }
+    function openMark(key, mark) { stack.push("ReaderPage.qml", { key: key, mark: mark }) }  // at an annotation of it
     function openNote(key) { stack.push("NotePage.qml", { key: key }) }
     function newNote(about) {  // of an item, or in the collection shown
         stack.push("NotePage.qml", { parentKey: about, collection: about === "" ? App.collection : "" })

@@ -8,6 +8,7 @@ AppPage {
     id: view
     objectName: "readerPage"
     required property string key
+    property string mark: ""  // the annotation to open it at
     // from the side only: the rest of the page is for the document
     reach: 32
 
@@ -85,7 +86,11 @@ AppPage {
         if (!placed) {
             placed = true
             const last = pdf.lastPlace()
-            scrollTo(fitX, last.y > 0 ? 6 + last.y * zoom : 0)
+            const at = mark !== "" ? pdf.annotations.find(a => a.key === mark) : undefined
+            mark = ""
+            scrollTo(fitX, at ? 6 + at.y * zoom - flick.height * 0.25 : last.y > 0 ? 6 + last.y * zoom : 0)
+            if (at)
+                pdf.select(at.key)
         } else {
             scrollTo(fits ? fitX : flick.contentX, 6 + y * zoom)
         }

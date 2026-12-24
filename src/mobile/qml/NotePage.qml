@@ -193,65 +193,53 @@ AppPage {
                 was = Keyboard.height
             }
         }
-        Flickable {
+        Row {  // all of it in sight, however narrow: with little room the rarer ones are in the first's menu
             id: row
-            readonly property real room: parent.width - window.safeLeft - window.safeRight - 12 - always.width
-            // (where they have no room, one is cut in half: there is more)
-            readonly property real each: room >= 10 * 42 + 11 ? 42 : (room - 11) / 8.5
-            x: window.safeLeft + 6 + Math.max(0, (room - contentWidth) / 2)
-            width: Math.min(contentWidth, room)
-            clip: contentWidth > width
+            readonly property real room: parent.width - window.safeLeft - window.safeRight - 12
+            readonly property bool roomy: room >= 11 * 40 + 2 * 11
+            readonly property real each: Math.min(46, (room - 2 * 11) / (roomy ? 11 : 9))
+            x: window.safeLeft + 6 + (room - width) / 2
             height: 50
-            contentWidth: buttons.width
-            flickableDirection: Flickable.HorizontalFlick
-            boundsBehavior: Flickable.DragOverBounds
-            Row {
-                id: buttons
-                height: 50
-                Tool {
-                    objectName: "noteHeading"
-                    name: "heading"; label: qsTr("Heading"); on: note.heading > 0
-                    onClicked: styles.open()
-                    PopMenu {
-                        id: styles
-                        y: -height - 8
-                        transformOrigin: T.Popup.BottomLeft
-                        focus: false
-                        Repeater {
-                            model: [qsTr("Text"), qsTr("Heading 1"), qsTr("Heading 2"), qsTr("Heading 3")]
-                            MenuRow {
-                                required property string modelData
-                                required property int index
-                                menu: styles
-                                text: modelData
-                                chosen: Math.min(3, note.heading) === index
-                                onClicked: note.setHeading(index)
-                            }
+            Tool {
+                objectName: "noteHeading"
+                name: "heading"; label: qsTr("Style"); on: note.heading > 0 || !row.roomy && (note.quote || note.strike)
+                onClicked: styles.open()
+                PopMenu {
+                    id: styles
+                    y: -height - 8
+                    transformOrigin: T.Popup.BottomLeft
+                    focus: false
+                    Repeater {
+                        model: [qsTr("Text"), qsTr("Heading 1"), qsTr("Heading 2"), qsTr("Heading 3")]
+                        MenuRow {
+                            required property string modelData
+                            required property int index
+                            menu: styles
+                            text: modelData
+                            chosen: Math.min(3, note.heading) === index
+                            onClicked: note.setHeading(index)
                         }
                     }
-                }
-                Tool { objectName: "noteBold"; name: "bold"; label: qsTr("Bold"); on: note.bold; onClicked: note.toggle("bold") }
-                Tool { name: "italic"; label: qsTr("Italic"); on: note.italic; onClicked: note.toggle("italic") }
-                Tool { name: "underline"; label: qsTr("Underline"); on: note.underline; onClicked: note.toggle("underline") }
-                Tool { name: "strike"; label: qsTr("Strike Out"); on: note.strike; onClicked: note.toggle("strike") }
-                Gap {}
-                Tool { objectName: "noteBullets"; name: "contents"; label: qsTr("Bullets"); on: note.list === 1; onClicked: note.toggleList(1) }
-                Tool { name: "numbers"; label: qsTr("Numbers"); on: note.list === 2; onClicked: note.toggleList(2) }
-                Tool { name: "quote"; label: qsTr("Quote"); on: note.quote; onClicked: note.toggleQuote() }
-                Tool { name: "picture"; label: qsTr("Picture"); onClicked: note.hasPhotoLibrary() ? pictureMenu.open() : pictures.open() }
-                Tool {
-                    name: "link"; label: qsTr("Link"); on: note.link() !== ""
-                    onClicked: line.ask(qsTr("Link"), note.link(), "https://", address => note.setLink(address))
+                    MenuRow { menu: styles; visible: !row.roomy; text: qsTr("Quote"); icon_: "quote"; chosen: note.quote; onClicked: note.toggleQuote() }
+                    MenuRow { menu: styles; visible: !row.roomy; text: qsTr("Strike Out"); icon_: "strike"; chosen: note.strike; onClicked: note.toggle("strike") }
                 }
             }
-        }
-        Row {  // whatever the rest is scrolled to
-            id: always
-            x: row.x + row.width
-            height: 50
+            Tool { objectName: "noteBold"; name: "bold"; label: qsTr("Bold"); on: note.bold; onClicked: note.toggle("bold") }
+            Tool { name: "italic"; label: qsTr("Italic"); on: note.italic; onClicked: note.toggle("italic") }
+            Tool { name: "underline"; label: qsTr("Underline"); on: note.underline; onClicked: note.toggle("underline") }
+            Tool { visible: row.roomy; name: "strike"; label: qsTr("Strike Out"); on: note.strike; onClicked: note.toggle("strike") }
+            Gap {}
+            Tool { objectName: "noteBullets"; name: "contents"; label: qsTr("Bullets"); on: note.list === 1; onClicked: note.toggleList(1) }
+            Tool { name: "numbers"; label: qsTr("Numbers"); on: note.list === 2; onClicked: note.toggleList(2) }
+            Tool { visible: row.roomy; name: "quote"; label: qsTr("Quote"); on: note.quote; onClicked: note.toggleQuote() }
             Gap {}
             Tool {
-                width: 42
+                objectName: "noteLink"
+                name: "link"; label: qsTr("Link"); on: note.link() !== ""
+                onClicked: line.ask(qsTr("Link"), note.link(), "https://", address => note.setLink(address))
+            }
+            Tool { name: "picture"; label: qsTr("Picture"); onClicked: note.hasPhotoLibrary() ? pictureMenu.open() : pictures.open() }
+            Tool {
                 objectName: "noteFormula"
                 name: "formula"; label: qsTr("Formula")
                 onClicked: formula.ask(text.selectedText, false, false, (latex, display) => note.putFormula(latex, display))

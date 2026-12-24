@@ -36,12 +36,8 @@ QVariant ItemsModel::data(const QModelIndex& index, int role) const
         auto file = fileOf(r);
         return !file.empty() && fs::is_regular_file(file, ec);
     }
-    case FoundRole: {
-        if (std::get<3>(scope_).trimmed().isEmpty())
-            return QString();
-        auto it = found_.find(r.key);
-        return it != found_.end() ? it->second : found_[r.key] = found(r);
-    }
+    case FoundRole: return found(r).text;
+    case FoundAtRole: return found(r).at;
     case CoverRole: return r.pdf ? Covers::url(qs(r.file), fileOf(r)) : QString();
     default: return {};
     }
@@ -50,10 +46,19 @@ QVariant ItemsModel::data(const QModelIndex& index, int role) const
 QHash<int, QByteArray> ItemsModel::roleNames() const
 {
     return {{KeyRole, "key"}, {TitleRole, "title"}, {SubtitleRole, "subtitle"}, {KindRole, "kind"},
-            {HasPdfRole, "hasPdf"}, {HereRole, "here"}, {CoverRole, "cover"}, {FoundRole, "found"}};
+            {HasPdfRole, "hasPdf"}, {HereRole, "here"}, {CoverRole, "cover"}, {FoundRole, "found"}, {FoundAtRole, "foundAt"}};
 }
 
-QString ItemsModel::found(const Row& r) const
+const ItemsModel::Found& ItemsModel::found(const Row& r) const
+{
+    static const Found none;
+    if (std::get<3>(scope_).trimmed().isEmpty())
+        return none;
+    auto it = found_.find(r.key);
+    return it != found_.end() ? it->second : found_[r.key] = look(r);
+}
+
+ItemsModel::Found ItemsModel::look(const Row& r) const
 {
     const auto library = std::get<0>(scope_);
     QStringList words = std::get<3>(scope_).split(QRegularExpression("[\\s\"]+"), Qt::SkipEmptyParts);
@@ -86,39 +91,40 @@ QString ItemsModel::found(const Row& r) const
     };
     using gui::jqs;
     auto note = [&](const Json& n) { return qs(htmlToText(jstr(n, "note"))); };
-    auto marked = [&](const std::string& file) -> QString {
+    auto marked = [&](const std::string& file) -> Found {
         for (auto& a : lib.annotations(library, file)) {
-            if (auto s = in(QObject::tr("In a comment"), jqs(a, "annotationComment")); !s.isEmpty())
-                return s;
-            if (auto s = in(QObject::tr("Marked"), jqs(a, "annotationText")); !s.isEmpty())
-                return s;
+            auto s = in(QObject::tr("In a comment"), jqs(a, "annotationComment"));
+            if (s.isEmpty())
+                s = in(QObject::tr("Marked"), jqs(a, "annotationText"));
+            if (!s.isEmpty())
+                return {s, {{"file", qs(file)}, {"mark", jqs(a, "key")}}};
         }
         return {};
     };
     if (auto s = in(QObject::tr("In the abstract"), jqs(*item, "abstractNote")); !s.isEmpty())
-        return s;
+        return {s, {}};
     if (auto s = in(QObject::tr("In the note"), note(*item)); !s.isEmpty())
-        return s;
+        return {s, {}};
     for (auto& c : lib.children(library, gui::ss(r.key), "note"))
         if (auto s = in(QObject::tr("In a note"), note(c)); !s.isEmpty())
-            return s;
+            return {s, {{"note", jqs(c, "key")}}};
     for (auto& c : lib.children(library, gui::ss(r.key), "attachment"))
-        if (auto s = marked(jstr(c, "key")); !s.isEmpty())
+        if (auto s = marked(jstr(c, "key")); !s.text.isEmpty())
             return s;
-    if (auto s = marked(gui::ss(r.key)); !s.isEmpty())
+    if (auto s = marked(gui::ss(r.key)); !s.text.isEmpty())
         return s;
     for (auto& t : item->value("tags", Json::array()))
         if (auto s = in(QObject::tr("Tag"), jqs(t, "tag")); !s.isEmpty())
-            return s;
+            return {s, {}};
     QStringList people;
     for (auto& c : item->value("creators", Json::array()))
         people << (jstr(c, "name").empty() ? (jqs(c, "firstName") + ' ' + jqs(c, "lastName")).trimmed() : jqs(c, "name"));
     if (auto s = in(QObject::tr("By"), people.join(", ")); !s.isEmpty())
-        return s;
+        return {s, {}};
     for (auto& [name, value] : item->items())
         if (value.is_string() && name != "key" && name != "itemType" && name != "abstractNote" && name != "note")
             if (auto s = in(qs(schema::fieldLabel(name)), qs(value.get<std::string>())); !s.isEmpty())
-                return s;
+                return {s, {}};
     return {};
 }
 

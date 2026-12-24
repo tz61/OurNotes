@@ -15,7 +15,7 @@ namespace on::mobile {
 class ItemsModel : public QAbstractListModel {
     Q_OBJECT
 public:
-    enum Role { KeyRole = Qt::UserRole + 1, TitleRole, SubtitleRole, KindRole, HasPdfRole, HereRole, CoverRole, FoundRole };
+    enum Role { KeyRole = Qt::UserRole + 1, TitleRole, SubtitleRole, KindRole, HasPdfRole, HereRole, CoverRole, FoundRole, FoundAtRole };
     enum Sort { ByAdded, ByTitle, ByCreator, ByYear };
     using QAbstractListModel::QAbstractListModel;
 
@@ -38,11 +38,17 @@ private:
         }
     };
     fs::path fileOf(const Row& r) const;
-    // Where the words searched for are, if not in what the row shows: "In a note: …the <b>ether</b> is…"
-    QString found(const Row& r) const;
+    // Where the words searched for are, if not in what the row shows: "In a note: …the <b>ether</b> is…",
+    // and what to open to see them there: {note} or {file, mark}, keys
+    struct Found {
+        QString text;
+        QVariantMap at;
+    };
+    const Found& found(const Row& r) const;
+    Found look(const Row& r) const;
     std::tuple<int64_t, std::string, QStringList, QString, Sort> scope_{0, {}, {}, {}, ByAdded};
     std::vector<Row> rows_;
-    mutable std::map<QString, QString> found_;  // by key, as they come into sight
+    mutable std::map<QString, Found> found_;  // by key, as they come into sight
 };
 
 } // namespace on::mobile

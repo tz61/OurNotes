@@ -365,9 +365,9 @@ TEST_CASE("what an item's page says: where one was, dates in words; why a search
         d["url"] = "https://example.org/bees";
         d["abstractNote"] = "What is known of <hives>, and of how the queen of one is chosen by all the others in the course of a long summer.";
     });
-    rig.lib.createItem(rig.library, Json{{"itemType", "annotation"}, {"parentItem", pdf}, {"annotationType", "highlight"},
+    auto mark = jstr(rig.lib.createItem(rig.library, Json{{"itemType", "annotation"}, {"parentItem", pdf}, {"annotationType", "highlight"},
         {"annotationText", "honey is made"}, {"annotationColor", "#ffd400"}, {"annotationPageLabel", "1"},
-        {"annotationSortIndex", "00000|000000|00000"}, {"annotationPosition", R"({"pageIndex":0,"rects":[[72,600,200,640]]})"}});
+        {"annotationSortIndex", "00000|000000|00000"}, {"annotationPosition", R"({"pageIndex":0,"rects":[[72,600,200,640]]})"}}), "key");
     rig.config.set("/mobile/recent", Json::array({Json{{"library", rig.library}, {"key", pdf}, {"page", 6}, {"pages", 12}}}));
     rig.begin();
     auto item = rig.app->item(qs(key));
@@ -391,6 +391,14 @@ TEST_CASE("what an item's page says: where one was, dates in words; why a search
     CHECK(found("hives") == "In the abstract: What is known of &lt;<b>hives</b>&gt;, and of how the queen of one is chosen by all the others in the course of a long summer.");
     CHECK(found("bees queen").contains(QString::fromUtf8("In the abstract: …of <hives>, and of how the <b>queen</b> of").replace("<hives>", "&lt;hives&gt;")));
     CHECK(found("honey") == "Marked: <b>honey</b> is made");
+    // the line leads there
+    QTest::qWait(400);
+    rig.touch("foundLine");
+    REQUIRE(QTest::qWaitFor([&] { return rig.find("readerPage") != nullptr; }));
+    auto* reader = rig.find("readerPage")->findChild<Reader*>("reader");
+    REQUIRE(QTest::qWaitFor([&] { return reader->selectedKey() == qs(mark); }));
+    CHECK(rig.view()->property("page").toInt() == 0);  // (not where one was: page 7)
+    rig.shot("found-mark");
 }
 
 TEST_CASE("reader: two taps make a column as wide as the screen; the text as wide, always")
