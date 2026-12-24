@@ -775,8 +775,152 @@ void enter(Rig& rig)
     QTest::keyClick(rig.window, Qt::Key_Return);
     QCoreApplication::processEvents();
 }
+// As Android's keyboard does with every letter: what is written so far is put into the text,
+// and taken out of it again to go on with
+void take(Rig& rig, const QString& word)
+{
+    QInputMethodEvent e(word, {{QInputMethodEvent::Cursor, int(word.size()), 1}});
+    e.setCommitString({}, -int(word.size()), int(word.size()));
+    QCoreApplication::sendEvent(rig.window->activeFocusItem(), &e);
+    QCoreApplication::processEvents();
+}
+void give(Rig& rig, const QString& word)
+{
+    QInputMethodEvent e;
+    e.setCommitString(word);
+    QCoreApplication::sendEvent(rig.window->activeFocusItem(), &e);
+    QCoreApplication::processEvents();
+}
+void compose(Rig& rig, const QString& before, const QString& letters)
+{
+    QString word = before;
+    for (auto letter : letters) {
+        if (!word.isEmpty())
+            take(rig, word);
+        word += letter;
+        give(rig, word);
+    }
+}
 std::string noteOf(Rig& rig, const std::string& key) { return jstr(*rig.lib.item(rig.library, key), "note"); }
 } // namespace
+
+TEST_CASE("a note's undo with a phone's keyboard: word by word, and nothing twice")
+{
+    Rig rig;
+    auto note = jstr(rig.lib.createItem(rig.library, {{"itemType", "note"}, {"note", "<div><p>all at <b>on</b>ce</p></div>"}}), "key");
+    const auto first = noteOf(rig, note);
+    QMetaObject::invokeMethod(rig.window, "openItem", Q_ARG(QVariant, qs(note)));
+    QQuickItem* text = nullptr;
+    REQUIRE(QTest::qWaitFor([&] { text = rig.window->findChild<QQuickItem*>("noteText"); return text && !rig.window->property("busy").toBool(); }));
+    auto* editing = rig.window->findChild<NoteEditing*>();
+    REQUIRE(editing);
+    QMetaObject::invokeMethod(rig.find("notePage"), "edit", Q_ARG(QVariant, 11));
+    REQUIRE(QTest::qWaitFor([&] { return text->hasActiveFocus() && editing->property("active").toBool(); }));
+    auto plain = [&] {
+        QString s;
+        QMetaObject::invokeMethod(text, "getText", Q_RETURN_ARG(QString, s), Q_ARG(int, 0), Q_ARG(int, 1000));
+        return ss(s);
+    };
+    REQUIRE(text->property("cursorPosition").toInt() == 11);
+    REQUIRE(plain() == "all at once");
+    CHECK_FALSE(editing->canUndo());
+    // the keyboard takes the word at the cursor: still nothing to undo, nor another note
+    take(rig, "once");
+    CHECK(plain() == "all at ");
+    CHECK_FALSE(editing->canUndo());
+    editing->save();
+    CHECK(noteOf(rig, note) == first);
+    // and puts it back, as it was (two of its letters are bold)
+    give(rig, "once");
+    CHECK(plain() == "all at once");
+    CHECK(text->property("cursorPosition").toInt() == 11);
+    CHECK_FALSE(editing->canUndo());
+    CHECK_FALSE(text->property("canUndo").toBool());
+    editing->save();
+    CHECK(noteOf(rig, note) == first);
+    // written on from it, a letter at a time: one step
+    compose(rig, "once", "nello");
+    take(rig, "oncenello");
+    CHECK(editing->canUndo());
+    give(rig, "oncenello");
+    CHECK(plain() == "all at oncenello");
+    editing->undo();
+    CHECK(plain() == "all at once");
+    CHECK_FALSE(editing->canUndo());
+    editing->save();
+    CHECK(noteOf(rig, note) == first);
+    editing->redo();
+    CHECK(plain() == "all at oncenello");
+    // the next words are steps of their own
+    give(rig, " ");
+    compose(rig, "", "again");
+    give(rig, " ");
+    compose(rig, "", "and");
+    CHECK(plain() == "all at oncenello again and");
+    editing->undo();
+    CHECK(plain() == "all at oncenello again ");
+    editing->undo();
+    CHECK(plain() == "all at oncenello ");
+    // something else written instead: the steps are these now
+    compose(rig, "", "so");
+    editing->undo();
+    CHECK(plain() == "all at oncenello ");
+    editing->undo();
+    CHECK(plain() == "all at oncenello");
+    editing->undo();
+    CHECK(plain() == "all at once");
+    // letters put in one by one (iPhone): a word is a step as well; taken away again they are one
+    for (auto c : QString(" more of it"))
+        give(rig, QString(c));
+    for (int n = 0; n < 2; ++n) {
+        QInputMethodEvent e;
+        e.setCommitString({}, -1, 1);
+        QCoreApplication::sendEvent(text, &e);
+        QCoreApplication::processEvents();
+    }
+    CHECK(plain() == "all at once more of ");
+    editing->undo();
+    CHECK(plain() == "all at once more of it");
+    editing->undo();
+    CHECK(plain() == "all at once more of ");
+    editing->undo();
+    CHECK(plain() == "all at once more ");
+    // after an undo the keyboard takes the word next to it, and the document forgets what was
+    // undone: it can be redone all the same
+    editing->setHeading(2);
+    editing->toggleList(1);
+    editing->save();
+    const auto listed = noteOf(rig, note);
+    CAPTURE(listed);
+    REQUIRE(listed.find("<li>") != std::string::npos);
+    editing->undo();
+    editing->undo();
+    editing->undo();
+    CHECK(plain() == "all at once ");
+    take(rig, "once ");
+    CHECK(editing->canRedo());
+    CHECK_FALSE(text->property("canRedo").toBool());
+    give(rig, "once ");
+    editing->redo();
+    CHECK(plain() == "all at once more ");
+    take(rig, "more ");
+    give(rig, "more ");
+    editing->redo();
+    editing->redo();
+    editing->save();
+    CHECK(noteOf(rig, note) == listed);
+    CHECK_FALSE(editing->canRedo());
+    for (int n = 0; n < 2; ++n)
+        editing->undo();
+    CHECK(plain() == "all at once more ");
+    // left with a word taken: it is in the note
+    take(rig, "more ");
+    editing->save();
+    CHECK(noteOf(rig, note).find("ce more") != std::string::npos);
+    editing->setProperty("active", false);
+    give(rig, "more ");  // (the commit the system would send)
+    CHECK(plain() == "all at once more ");
+}
 
 TEST_CASE("a note written on the phone: headings, lists, formulas, as the desktop saves them")
 {

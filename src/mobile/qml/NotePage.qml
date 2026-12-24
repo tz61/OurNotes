@@ -118,8 +118,8 @@ AppPage {
         titleShown: note.active ? 0 : Math.max(0, Math.min(1, (flick.gone - 40) / 24))
         raised: flick.gone > 4
         onBack: { if (note.active) page.finish(); window.leave() }
-        IconButton { visible: note.active; enabled: text.canUndo; name: "undo"; label: qsTr("Undo"); focusPolicy: Qt.NoFocus; onClicked: text.undo() }
-        IconButton { visible: note.active; enabled: text.canRedo; name: "redo"; label: qsTr("Redo"); focusPolicy: Qt.NoFocus; onClicked: text.redo() }
+        IconButton { visible: note.active; enabled: note.canUndo; name: "undo"; label: qsTr("Undo"); focusPolicy: Qt.NoFocus; onClicked: note.undo() }
+        IconButton { visible: note.active; enabled: note.canRedo; name: "redo"; label: qsTr("Redo"); focusPolicy: Qt.NoFocus; onClicked: note.redo() }
         PillButton {
             objectName: "noteDone"
             anchors.verticalCenter: parent.verticalCenter

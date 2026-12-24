@@ -10,10 +10,14 @@
 #include <QtQmlIntegration/qqmlintegration.h>
 
 #include <functional>
+#include <memory>
 #include <optional>
+#include <set>
+#include <vector>
 
 #include "gui/reader/picture_source.h"
 
+class QInputMethodEvent;
 class QQuickItem;
 class QTextBlock;
 class QTextDocument;
@@ -45,6 +49,8 @@ class NoteEditing : public QObject {
     Q_PROPERTY(int heading READ heading NOTIFY moved)  // 0: a paragraph
     Q_PROPERTY(int list READ list NOTIFY moved)        // 0: none, 1: bullets, 2: numbers
     Q_PROPERTY(bool quote READ quote NOTIFY moved)
+    Q_PROPERTY(bool canUndo READ canUndo NOTIFY undoable)
+    Q_PROPERTY(bool canRedo READ canRedo NOTIFY undoable)
 public:
     explicit NoteEditing(QObject* parent = nullptr);
     ~NoteEditing() override;
@@ -65,6 +71,10 @@ public:
     int list() const;
     bool quote() const { return cursor().blockFormat().leftMargin() >= 20 && !cursor().currentList(); }
 
+    bool canUndo() const;
+    bool canRedo() const;
+    Q_INVOKABLE void undo();  // (not the TextEdit's own: a word typed is one step)
+    Q_INVOKABLE void redo();
     Q_INVOKABLE void toggle(const QString& what);  // "bold", "italic", "underline", "strike"
     Q_INVOKABLE void setHeading(int level);
     Q_INVOKABLE void toggleList(int kind);  // 1: bullets, 2: numbers
@@ -88,6 +98,7 @@ signals:
     void keyChanged();
     void activeChanged();
     void moved();
+    void undoable();
     void failed(const QString& message);
     void gone();  // it is deleted, or in the trash
 
@@ -104,6 +115,9 @@ private:
     void changed();
     void count();
     void settle();  // after what was typed
+    void input(QInputMethodEvent* e);
+    void stepAdded();
+    QString html() const;  // with the word the keyboard holds
     bool afterEnter(QTextCursor c);
     bool typedMarker(QTextCursor c);
     bool typedFormula(QTextCursor c);
@@ -125,6 +139,27 @@ private:
     int typingAt_ = 0;
     int characters_ = 1, blocks_ = 1;  // before what is typed
     bool settling_ = false, fetched_ = false;
+    // A phone's keyboard takes the word at the cursor out of the document to work on it, and
+    // puts it back
+    struct Held {
+        int steps, after;  // to undo, before it was taken and since
+        int at;
+        QString text;
+        bool modified;  // (before)
+        bool on;        // it was typed just before
+    };
+    std::optional<Held> held_;
+    bool sending_ = false, taking_ = false;
+    // What was undone, the last one last: a word taken makes the document forget it
+    struct Undone {
+        std::shared_ptr<QTextDocument> document;
+        int cursor;
+    };
+    std::vector<Undone> undone_;
+    std::set<int> inner_;       // steps to undo at which undoing does not stop: within a word typed
+    int undoneTo_ = -1;         // (what is above is redone, or replaced by the next change)
+    int typedSteps_ = -1, typedTo_ = -1;  // after what was typed last
+    bool typedAway_ = false;    // (that was a deletion)
     QTimer saving_;
 };
 

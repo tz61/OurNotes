@@ -42,6 +42,7 @@ using gui::ss;
 
 namespace {
 constexpr int kSaveAfter = 700;         // ms without a change
+constexpr size_t kUndone = 50;
 constexpr int kLargestPicture = 2000;   // pixels: a photo is put in no larger
 constexpr qreal kBelow = 6, kAboveHeading = 12;
 
@@ -88,6 +89,9 @@ void NoteEditing::setTarget(QQuickItem* item)
     if (auto* doc = document()) {
         item->installEventFilter(this);
         connect(doc, &QTextDocument::contentsChange, this, &NoteEditing::changed);
+        connect(doc, &QTextDocument::undoCommandAdded, this, &NoteEditing::stepAdded);
+        connect(doc, &QTextDocument::undoAvailable, this, &NoteEditing::undoable);
+        connect(doc, &QTextDocument::redoAvailable, this, &NoteEditing::undoable);
         connect(item, SIGNAL(cursorPositionChanged()), this, SLOT(cursorMoved()));
         connect(item, SIGNAL(selectedTextChanged()), this, SLOT(cursorMoved()));
         auto* images = gui::FittedImageHandler::install(doc, doc);
@@ -258,6 +262,10 @@ void NoteEditing::load(bool force)
     doc->clearUndoRedoStacks();
     doc->setModified(false);
     --busy_;
+    held_.reset();
+    inner_.clear();
+    undone_.clear();
+    undoneTo_ = typedSteps_ = -1;
     saved_ = html;
     shown_ = gui::documentToNoteHtml(doc);
     count();
@@ -303,7 +311,7 @@ void NoteEditing::save()
     auto* doc = document();
     if (!doc || !library_ || !doc->isModified() || !editable())
         return;
-    auto html = gui::documentToNoteHtml(doc);
+    auto html = this->html();
     if (html == saved_ || html == shown_)
         return;
     if (key_.isEmpty()) {
@@ -314,6 +322,21 @@ void NoteEditing::save()
     saved_ = shown_ = html;
     doc->setModified(false);
     AppContext::get().library().updateItem(library_, ss(key_), [&](Json& d) { d["note"] = ss(html); });
+}
+
+// As it is to be saved. A word the keyboard has taken to work on it is still the note's.
+QString NoteEditing::html() const
+{
+    auto* doc = document();
+    if (!held_ || doc->availableUndoSteps() != held_->after)
+        return gui::documentToNoteHtml(doc);
+    auto* self = const_cast<NoteEditing*>(this);
+    ++self->busy_;
+    doc->undo();
+    auto html = gui::documentToNoteHtml(doc);
+    doc->redo();
+    --self->busy_;
+    return html;
 }
 
 // --- what is typed -----------------------------------------------------------------------------------
@@ -371,6 +394,7 @@ void NoteEditing::settle()
                       after.charFormat().anchorHref() == before;
         bool unlink = linked && !inside && c.charFormat().anchorHref() == before;  // (written after a link: no part of it)
         if (typing_ || unlink) {
+            const bool on = doc->availableUndoSteps() == typedSteps_;
             ++busy_;
             typed.joinPreviousEditBlock();
             if (unlink)
@@ -379,6 +403,8 @@ void NoteEditing::settle()
                 typed.mergeCharFormat(*typing_);
             typed.endEditBlock();
             --busy_;
+            if (on)
+                typedSteps_ = doc->availableUndoSteps();
             typing_.reset();  // (what follows is as what is before it)
         }
     }
@@ -502,7 +528,170 @@ bool NoteEditing::eventFilter(QObject* o, QEvent* e)
         paste();  // (the system's own menu sends it too)
         return true;
     }
+    if (e->type() == QEvent::KeyPress && active_ && static_cast<QKeyEvent*>(e)->matches(QKeySequence::Undo)) {
+        undo();
+        return true;
+    }
+    if (e->type() == QEvent::KeyPress && active_ && static_cast<QKeyEvent*>(e)->matches(QKeySequence::Redo)) {
+        redo();
+        return true;
+    }
+    if (e->type() == QEvent::InputMethod && (active_ || held_) && !sending_ && document()) {
+        input(static_cast<QInputMethodEvent*>(e));
+        return true;
+    }
     return QObject::eventFilter(o, e);
+}
+
+// What a keyboard on the screen writes. Every letter is a step to undo of its own there; here
+// a word is. And a word taken out and put back as it was is no change at all: it would lose
+// its formats, and undoing would put it there twice.
+void NoteEditing::input(QInputMethodEvent* e)
+{
+    auto* doc = document();
+    sending_ = true;
+    auto send = [&](QInputMethodEvent& event) { QCoreApplication::sendEvent(target_, &event); };
+    const int before = doc->availableUndoSteps();
+    const int cursor = target_->property("cursorPosition").toInt();
+    const auto& text = e->commitString();
+    if (held_ && before != held_->after)
+        held_.reset();
+    if (held_ && text == held_->text && !e->replacementLength() && cursor == held_->at) {
+        const int end = held_->at + int(text.size());
+        const Held was = *held_;
+        held_.reset();
+        ++busy_;
+        doc->undo();
+        doc->clearUndoRedoStacks(QTextDocument::RedoStack);
+        doc->setModified(was.modified);
+        --busy_;
+        inner_.erase(was.steps);
+        typedSteps_ = was.on ? was.steps : -1;
+        typedTo_ = end;
+        target_->setProperty("cursorPosition", end);
+        QInputMethodEvent rest(e->preeditString(), e->attributes());
+        send(rest);
+        count();
+        sending_ = false;
+        emit undoable();
+        return;
+    }
+    const int from = cursor + e->replacementStart(), length = e->replacementLength();
+    QString replaced;
+    if (length > 0 && from >= 0 && from + length < doc->characterCount()) {
+        QTextCursor c(doc);
+        c.setPosition(from);
+        c.setPosition(from + length, QTextCursor::KeepAnchor);
+        replaced = c.selectedText();
+    }
+    const bool take = text.isEmpty() && !replaced.isEmpty() && e->preeditString() == replaced;
+    const bool away = text.isEmpty() && length > 0 && !take;
+    const bool selected = target_->property("selectionStart") != target_->property("selectionEnd");
+    // Goes on with what was typed before it: the word held, a letter more of a word, one less
+    bool on = before == typedSteps_ && !selected;
+    if (on && !held_)
+        on = away ? typedAway_ && from + length == typedTo_
+                  : !typedAway_ && (take ? from + length : length ? from : cursor) == typedTo_;
+    if (on && !held_ && !text.isEmpty() && cursor > 0 && doc->characterAt(cursor - 1).isSpace() && !text.at(0).isSpace())
+        on = false;  // (the next word)
+    const bool modified = doc->isModified();
+    const bool wasHeld = held_.has_value();
+    taking_ = take;
+    send(*e);
+    sending_ = taking_ = false;
+    const int after = doc->availableUndoSteps();
+    if (after == before)
+        return;  // (only what is shown while it is written)
+    if (on || wasHeld)
+        inner_.insert(before);
+    held_.reset();
+    if (take)
+        held_ = Held{before, after, from, replaced, modified, on || wasHeld};
+    typedSteps_ = after;
+    typedTo_ = target_->property("cursorPosition").toInt();
+    typedAway_ = away;
+    emit undoable();
+}
+
+// Another step to undo: those that were undone are gone.
+void NoteEditing::stepAdded()
+{
+    if (!taking_)
+        undone_.clear();
+    if (undoneTo_ < 0)
+        return;
+    inner_.erase(inner_.upper_bound(undoneTo_), inner_.end());
+    undoneTo_ = -1;
+}
+
+bool NoteEditing::canUndo() const
+{
+    auto* doc = document();
+    if (!doc || !doc->isUndoAvailable())
+        return false;
+    // (a word only taken: nothing was changed)
+    return !(held_ && held_->steps == 0 && held_->after == doc->availableUndoSteps() &&
+             target_->property("preeditText").toString() == held_->text);
+}
+
+void NoteEditing::undo()
+{
+    auto* doc = document();
+    if (!doc || !active_)
+        return;
+    QGuiApplication::inputMethod()->commit();
+    settle();
+    if (!doc->isUndoAvailable())
+        return;
+    if (undone_.size() >= kUndone)
+        undone_.erase(undone_.begin());
+    undone_.push_back({std::shared_ptr<QTextDocument>(doc->clone()), target_->property("cursorPosition").toInt()});
+    do
+        QMetaObject::invokeMethod(target_, "undo");
+    while (doc->isUndoAvailable() && inner_.count(doc->availableUndoSteps()));
+    undoneTo_ = doc->availableUndoSteps();
+    typedSteps_ = -1;
+    emit undoable();
+}
+
+bool NoteEditing::canRedo() const
+{
+    auto* doc = document();
+    return doc && (doc->isRedoAvailable() || !undone_.empty());
+}
+
+void NoteEditing::redo()
+{
+    auto* doc = document();
+    if (!doc || !active_)
+        return;
+    QGuiApplication::inputMethod()->commit();
+    if (doc->isRedoAvailable()) {
+        do
+            QMetaObject::invokeMethod(target_, "redo");
+        while (doc->isRedoAvailable() && inner_.count(doc->availableUndoSteps()));
+        undoneTo_ = doc->isRedoAvailable() ? doc->availableUndoSteps() : -1;
+        if (!undone_.empty())
+            undone_.pop_back();
+    } else if (!undone_.empty()) {
+        auto all = std::exchange(undone_, {});
+        auto last = all.back();
+        all.pop_back();
+        edit([&](QTextCursor& c) {
+            c.select(QTextCursor::Document);
+            c.removeSelectedText();
+            c.insertFragment(QTextDocumentFragment(last.document.get()));
+            auto first = last.document->begin();
+            auto bf = first.blockFormat();
+            QTextCursor top(doc->begin());
+            bf.setObjectIndex(top.blockFormat().objectIndex());  // (its list is another in this document)
+            top.setBlockFormat(bf);
+            top.setBlockCharFormat(first.charFormat());
+            c.setPosition(std::min(last.cursor, doc->characterCount() - 1));
+        });
+        undone_ = std::move(all);
+    }
+    emit undoable();
 }
 
 void NoteEditing::paste()
