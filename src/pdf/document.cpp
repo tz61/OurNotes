@@ -345,13 +345,13 @@ struct Document::Impl {
     }
 };
 
-std::unique_ptr<Document> Document::open(const fs::path& path)
+std::unique_ptr<Document> Document::open(const fs::path& path, size_t cache)
 {
     std::unique_ptr<Document> d(new Document);
     d->path_ = path;
     d->d_ = std::make_unique<Impl>();
     auto& im = *d->d_;
-    im.ctx = fz_new_context(nullptr, &g_mupdfLockContext, 128 << 20);
+    im.ctx = fz_new_context(nullptr, &g_mupdfLockContext, cache);
     if (!im.ctx)
         throw Error("cannot initialise MuPDF");
     fz_set_warning_callback(im.ctx, silence, nullptr);

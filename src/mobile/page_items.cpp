@@ -7,6 +7,7 @@
 #include <QSGSimpleRectNode>
 #include <QSGSimpleTextureNode>
 
+#include <atomic>
 #include <cmath>
 
 #include "gui/app_context.h"
@@ -16,6 +17,8 @@
 namespace on::mobile {
 
 namespace {
+
+std::atomic<qint64> g_textureBytes{0};
 
 // (Nodes whose children come and go are transform nodes: Qt's software renderer, of the tests,
 // would place a child added to a plain one as if the page were at the window's corner.)
@@ -59,6 +62,7 @@ struct PageNode : QSGTransformNode {
     QSGSimpleTextureNode* image = nullptr;
     QSGSimpleTextureNode* detail = nullptr;
     QRectF detailPlace;
+    qint64 imageBytes = 0, detailBytes = 0;  // of the two textures
     // over each: until it is there in the brightness chosen since (gui::toneVeil)
     VeilNode veil, detailVeil;
 
@@ -71,19 +75,36 @@ struct PageNode : QSGTransformNode {
         detailVeil.setFlag(OwnedByParent, false);
         appendChildNode(&detailVeil);
     }
-    ~PageNode() override { removeAllChildNodes(); delete image; delete detail; }
+    ~PageNode() override
+    {
+        removeAllChildNodes();
+        drop(image);
+        drop(detail);
+    }
+    void drop(QSGSimpleTextureNode*& node)
+    {
+        count(node, 0);
+        delete node;
+        node = nullptr;
+    }
+    void count(QSGSimpleTextureNode*& node, qint64 bytes)
+    {
+        auto& had = &node == &image ? imageBytes : detailBytes;
+        g_textureBytes += bytes - had;
+        had = bytes;
+    }
 
     void set(QSGSimpleTextureNode*& node, QQuickWindow* window, const QImage& from)
     {
         if (from.isNull()) {
             if (node) {
                 removeChildNode(node);
-                delete node;
-                node = nullptr;
+                drop(node);
             }
             return;
         }
         auto* texture = window->createTextureFromImage(from, QQuickWindow::TextureIsOpaque);
+        count(node, qint64(from.width()) * from.height() * 4);
         if (!node) {
             node = new QSGSimpleTextureNode;
             node->setFlag(OwnedByParent, false);
@@ -102,6 +123,8 @@ struct PageNode : QSGTransformNode {
 };
 
 } // namespace
+
+qint64 PageItem::textureBytes() { return g_textureBytes; }
 
 PageItem::PageItem(QQuickItem* parent) : QQuickItem(parent)
 {
@@ -162,9 +185,11 @@ QSGNode* PageItem::updatePaintNode(QSGNode* old, UpdatePaintNodeData*)
     const int tone = gui::pageTone(dark);
     node->paper.setColor(gui::pageToneColor(dark, tone));
     if (changed_ && reader_ && page_ >= 0 && page_ < reader_->pageCount()) {
-        node->set(node->image, window(), glance_ ? reader_->glanceImage(page_) : small_ ? reader_->smallImage(page_) : reader_->pageImage(page_));
-        if (!small_ && !glance_)
-            node->set(node->detail, window(), reader_->detailImage(page_, &node->detailPlace));
+        const bool away = !small_ && !glance_ && reader_->away();
+        node->set(node->image, window(),
+                  away ? QImage() : glance_ ? reader_->glanceImage(page_) : small_ ? reader_->smallImage(page_) : reader_->pageImage(page_));
+        if (!small_)
+            node->set(node->detail, window(), away ? QImage() : reader_->detailImage(page_, &node->detailPlace, glance_));
         changed_ = false;
     }
     if (node->image)

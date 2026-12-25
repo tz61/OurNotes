@@ -352,6 +352,7 @@ AppPage {
     Reader {
         id: pdf
         objectName: "reader"
+        inSight: view.visible
         onOpened: { view.behind = []; view.ahead = []; view.placed = false; view.fits = true; view.lookForText(); Qt.callLater(view.refit) }
         onGoTo: y => view.goTo(y)
         onFailed: message => window.say(message)
@@ -523,6 +524,7 @@ AppPage {
             id: area
             objectName: "touchArea"
             anchors.fill: parent
+            enabled: !card.touched  // (its second finger may come down beside it)
             property bool penSeen: false
             // A finger that goes down the page goes straight down, not a little to the side as well
             property int rail: 0  // 0: not known yet, 1: down or up, 2: anywhere

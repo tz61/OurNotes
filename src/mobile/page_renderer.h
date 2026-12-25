@@ -11,6 +11,7 @@
 
 #include "gui/page_colors.h"
 #include "core/util.h"
+#include "mobile/packed_image.h"
 
 namespace on::mobile {
 
@@ -25,6 +26,7 @@ public:
         QRectF clip;       // a part of the page (points); null: all of it
         gui::PageLook look;
         std::vector<QRectF> photos = {};  // told with the image: where they are on the page (points)
+        PackedImage packed = {};          // and the image put away, where that is worth it
 
         bool operator==(const Request& o) const
         {
@@ -32,11 +34,13 @@ public:
         }
     };
 
-    explicit PageRenderer(const fs::path& path, QObject* parent = nullptr);
+    // cache: how much of the document's fonts and pictures it keeps to draw faster, bytes
+    explicit PageRenderer(const fs::path& path, size_t cache = 128 << 20, QObject* parent = nullptr);
     ~PageRenderer() override;
 
     void setQueue(std::deque<Request> requests);
-    void releaseMemory();  // what the document keeps to draw faster: the app is left
+    // What the document keeps to draw faster: nothing is to be drawn for a while. all: the app is left
+    void releaseMemory(bool all = false);
 
 signals:
     void rendered(const on::mobile::PageRenderer::Request& request, const QImage& image);
@@ -45,12 +49,13 @@ private:
     void run();
 
     fs::path path_;
+    const size_t cache_;
     std::mutex mutex_;
     std::condition_variable wake_;
     std::deque<Request> queue_;
     Request busy_;
     bool rendering_ = false;
-    bool stop_ = false, release_ = false;
+    bool stop_ = false, release_ = false, releaseAll_ = false;
     std::thread thread_;
 };
 

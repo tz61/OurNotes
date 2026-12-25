@@ -18,6 +18,7 @@ class PageItem : public QQuickItem {
     Q_PROPERTY(bool glance MEMBER glance_ NOTIFY readerChanged)  // where a link leads (Reader::showGlance)
 public:
     explicit PageItem(QQuickItem* parent = nullptr);
+    static qint64 textureBytes();  // of all pages' textures (4 bytes a pixel), as long as they are there
     Reader* reader() const { return reader_; }
     void setReader(Reader* reader);
     int page() const { return page_; }
