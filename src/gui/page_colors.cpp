@@ -853,6 +853,14 @@ Photos findPhotos(const QImage& page, double scale, const std::vector<pdf::Rect>
             }
         }
     }
+    // (one may be found in several of the pictures that lie over each other)
+    auto& all = found.boxes;
+    for (size_t n = 0; n < all.size(); ++n)
+        all.erase(std::remove_if(all.begin() + std::ptrdiff_t(n) + 1, all.end(),
+                                 [&, r = all[n]](const pdf::Rect& o) {
+                                     return std::abs(o.x0 - r.x0) + std::abs(o.y0 - r.y0) + std::abs(o.x1 - r.x1) + std::abs(o.y1 - r.y1) < 1;
+                                 }),
+                  all.end());
     return found;
 }
 
@@ -983,6 +991,33 @@ QRect edgesOf(const pdf::Rect& box, const QImage& page, double scale, pdf::Point
         const int first = at - inwards * out, deepest = at + inwards * (in + 3);
         if (first < 0 || first > last || deepest < 0 || deepest > last)
             return at;  // (not on the image, or a part of the page ends there)
+        // a thin light frame drawn about it, of one shade from end to end, on white: right behind it the
+        // photo begins, however plain it is there
+        if (Line before = line(row, first); before.full < 0.1) {
+            const int thin = int(std::ceil(3 * scale)), mixed = 1 + int(std::ceil(scale / 4));
+            int k = 1 - out;
+            for (; k <= out + 1 && before.middle > 246; ++k)
+                before = line(row, at + inwards * k);
+            for (int n = 0; n < mixed; ++n) {  // (its own rim)
+                const Line next = line(row, at + inwards * k);
+                if (next.even > 0.93 && std::abs(next.middle - before.middle) <= 2)
+                    break;
+                before = next;
+                ++k;
+            }
+            const int shade = before.middle;
+            int wide = 0;
+            Line next = before;
+            while (wide <= thin && k <= in && (next = line(row, at + inwards * k)).even > 0.93 && std::abs(next.middle - shade) <= 3) {
+                ++k;
+                ++wide;
+            }
+            // (what follows it is another shade, or not of one shade: at once, or after a line that is mixed)
+            const Line after = line(row, at + inwards * (k + 1));
+            auto photo = [&](const Line& l) { return std::abs(l.middle - shade) > 6 || l.even < 0.8; };
+            if (shade > 145 && shade < 246 && wide >= 1 && wide <= thin && photo(after))
+                return at + inwards * (k + (photo(next) && std::abs(after.middle - next.middle) <= 4 && std::abs(after.even - next.even) < 0.2 ? 0 : 1));
+        }
         const double inside = std::max({line(row, deepest).full, line(row, at + inwards * (in / 2)).full, 0.2});
         auto isOutside = [&](const Line& l) { return l.full < 0.5 * inside || (l.even > 0.8 && l.middle > 110); };
         Line here = line(row, at);
@@ -994,7 +1029,9 @@ QRect edgesOf(const pdf::Rect& box, const QImage& page, double scale, pdf::Point
         }
         const int frame = int(std::ceil(6 * scale));  // (a frame is no wider; a shadow may be, but it is not the same all over)
         int lightest = here.middle, darkest = here.middle;
+        bool flat = true;
         for (int n = 1; n <= in; ++n) {
+            flat = flat && (here.even > 0.95 || n <= 2);  // (its own rim is mixed)
             const Line next = line(row, at + inwards * n);
             if (n > frame && lightest - darkest < 40)
                 return at;
@@ -1004,7 +1041,9 @@ QRect edgesOf(const pdf::Rect& box, const QImage& page, double scale, pdf::Point
                 int other = 0;
                 for (uchar v : beyond.lights)
                     other += std::abs(v - here.middle) > 14;
-                return other > 0.55 * double(beyond.lights.size()) || n <= int(std::ceil(scale)) ? at + inwards * n : at;
+                // (or a thin frame, drawn: of one shade from end to end)
+                const bool drawn = flat && n <= int(std::ceil(3 * scale));
+                return other > (drawn ? 0.25 : 0.55) * double(beyond.lights.size()) || n <= int(std::ceil(scale)) ? at + inwards * n : at;
             }
             here = next;
             lightest = std::max(lightest, here.middle);
@@ -1130,41 +1169,51 @@ void mendRim(QImage& image, const QImage& original, const QRect& box, double sca
             here = next;
         }
         std::vector<int> bare;  // where there is something light beside it, the same a little farther on
-        std::vector<int> dark;  // and it is dark
         for (int n = 0; n < length; ++n) {
             const QPoint at = from + along * n, outer = at - inwards * (out + 1), farther = outer - inwards;
-            if (!all.contains(at) || !all.contains(farther) || !all.contains(under(n, deepest + 1)))
+            if (!all.contains(at) || !all.contains(farther) || !all.contains(under(n, deepest + 3)))
                 continue;
-            if (lightOf(was(outer)) < 180 || apart(was(outer), was(farther)) > 6)
-                continue;
-            bare.push_back(n);
-            if (lightOf(was(outer)) - lightOf(was(under(n, deepest))) > 80)
-                dark.push_back(n);
+            if (lightOf(was(outer)) >= 180 && apart(was(outer), was(farther)) <= 6)
+                bare.push_back(n);
         }
-        if (dark.size() < 4)
-            return;  // (a light photo: its rim is hardly seen)
-        // from the light beside it down to the photo, as long as it goes down
-        std::vector<int> part, lights;
-        const size_t step = std::max<size_t>(1, dark.size() / 200);
-        auto middle = [&](int k) {
+        // How far the edge goes in, and how much of each line up to there is the photo (of 256, from -out
+        // on): as deep as the lines go on getting darker, where the photo is dark. They do so alike from
+        // end to end, or it is no edge but what the photo shows: a wall, the sky, and something before it.
+        int in = 0;
+        std::vector<int> usual, dark, part;
+        const size_t few = std::max<size_t>(1, bare.size() / 400);
+        for (int d = 2; d <= deepest && usual.empty(); ++d) {
+            dark.clear();
             part.clear();
-            for (size_t i = 0; i < dark.size(); i += step)
-                part.push_back(lightOf(was(from + along * dark[i] + inwards * k)));
-            return middleOf(part);
-        };
-        for (int k = -out - 1; k <= deepest; ++k)
-            lights.push_back(middle(k));
-        const int ground = lights[0];
-        size_t end = 2;  // (in `lights`: where it is the photo and nothing else)
-        while (end + 1 < lights.size() && (lights[end] - lights[end + 1] > std::max(3, (ground - lights[end + 1]) / 25) ||
-                                           (ground - lights[end]) * 2 < ground - lights.back()))
-            ++end;
-        const int in = int(end) - out - 1, photo = lights[end];
-        if (ground - photo < 60)
-            return;
-        std::vector<int> usual;  // how much of it is the photo, of 256, from -out on
-        for (int k = -out; k < in; ++k)
-            usual.push_back(std::clamp((ground - lights[size_t(k + out + 1)]) * 256 / (ground - photo), 0, 256));
+            for (size_t i = 0; i < bare.size(); i += few) {
+                const QPoint at = from + along * bare[i];
+                const int light = lightOf(was(at - inwards * (out + 1))), own = lightOf(was(under(bare[i], d)));
+                if (light - own > 80) {
+                    dark.push_back(bare[i]);
+                    part.push_back((own - lightOf(was(under(bare[i], d + 2)))) * 256 / (light - own));
+                }
+            }
+            // (light as far as that; of a few places alone no more is told than a rim of two pixels)
+            if (dark.size() < 4 || (d > 2 && dark.size() * few * 10 < bare.size()))
+                continue;
+            if (middleOf(part) > 16)
+                continue;  // (goes on)
+            for (int k = -out; k < d; ++k) {
+                part.clear();
+                for (int n : dark) {
+                    const QPoint at = from + along * n;
+                    const int light = lightOf(was(at - inwards * (out + 1))), own = lightOf(was(under(n, d)));
+                    part.push_back(std::clamp((light - lightOf(was(at + inwards * k))) * 256 / (light - own), 0, 256));
+                }
+                std::sort(part.begin(), part.end());
+                if (part[part.size() * 3 / 4] - part[part.size() / 4] > 80)
+                    return;
+                usual.push_back(part[part.size() / 2]);
+            }
+            in = d;
+        }
+        if (usual.empty())
+            return;  // (a light photo: its rim is hardly seen)
         for (int n : bare) {
             const QPoint at = from + along * n, outer = at - inwards * (out + 1);
             const uchar* inner = was(under(n, in));
@@ -1192,6 +1241,100 @@ void mendRim(QImage& image, const QImage& original, const QRect& box, double sca
     side(box.topRight(), {0, 1}, box.height(), {-1, 0});
 }
 
+// What a photo throws on white or is framed with there, a soft shadow or a thin light line, would be a
+// gray band about it on dark paper: it becomes the paper (and white in `original`, so that the photos'
+// edges are seen against that). `boxes`: all photos', in the image.
+void clearRings(QImage& image, QImage& original, const std::vector<QRect>& boxes, double scale, QRgb paper)
+{
+    const QRect all = image.rect();
+    const int deep = int(std::ceil(10 * scale)), thin = int(std::ceil(3 * scale));
+    auto was = [&](QPoint p) { return original.constScanLine(p.y()) + p.x() * 3; };
+    auto white = [&](QPoint p) { return least(was(p)) >= 250; };
+    auto taken = [&](QPoint p, const QRect& but) {
+        return std::any_of(boxes.begin(), boxes.end(), [&](const QRect& b) { return b != but && b.contains(p); });
+    };
+    auto clear = [&](QPoint p) {
+        uchar* to = image.scanLine(p.y()) + p.x() * 3;
+        to[0] = uchar(qRed(paper));
+        to[1] = uchar(qGreen(paper));
+        to[2] = uchar(qBlue(paper));
+        uchar* ground = original.scanLine(p.y()) + p.x() * 3;
+        ground[0] = ground[1] = ground[2] = 255;
+    };
+    for (auto& box : boxes) {
+        int width[4] = {0, 0, 0, 0};  // of the band that was cleared: left, right, top, bottom
+        for (int k = 0; k < 4; ++k) {
+            const bool upright = k < 2;
+            const QPoint out = k == 0 ? QPoint(-1, 0) : k == 1 ? QPoint(1, 0) : k == 2 ? QPoint(0, -1) : QPoint(0, 1);
+            const QPoint from = (k == 1 ? box.topRight() : k == 3 ? box.bottomLeft() : box.topLeft()) + out;
+            const QPoint along = upright ? QPoint(0, 1) : QPoint(1, 0);
+            const int length = upright ? box.height() : box.width();
+            // at each place how far it goes until it is white; -1: something else is there
+            std::vector<int> ends(size_t(length), -1);
+            int clean = 0, asked = 0;
+            std::vector<int> found;
+            for (int n = 0; n < length; ++n) {
+                int before = -1;
+                bool soft = true;  // (lighter and lighter)
+                for (int o = 0; o <= deep; ++o) {
+                    const QPoint p = from + along * n + out * o;
+                    if (!all.contains(p))
+                        break;
+                    if (white(p) && (!all.contains(p + out) || white(p + out))) {
+                        // (one shade: a line; wider, it is a panel the photo is on. A darker one is more
+                        // likely a part of the photo, as a gray put over what is masked in it)
+                        if (o == 0 || (soft && before > lightOf(was(from + along * n + out * std::min(1, o - 1))) + 8) ||
+                            (o <= thin && lightOf(was(from + along * n + out * (o / 2))) > 145))
+                            ends[size_t(n)] = o;
+                        break;
+                    }
+                    const uchar* px = was(p);
+                    const int light = lightOf(px);
+                    if (light < 100 || std::max({px[0], px[1], px[2]}) - least(px) > 18 || taken(p, box))
+                        break;
+                    soft = soft && (o < 2 || light >= before - 3) && (o != thin + 1 || light > lightOf(was(from + along * n + out)) + 4);
+                    before = light;
+                }
+                const bool there = all.contains(from + along * n);
+                asked += there;
+                clean += there && ends[size_t(n)] >= 0;
+                if (ends[size_t(n)] >= 0)
+                    found.push_back(ends[size_t(n)]);
+            }
+            if (asked < 8 || clean < 0.6 * asked || found.empty())
+                continue;
+            auto middle = found.begin() + std::ptrdiff_t(found.size() / 2);
+            std::nth_element(found.begin(), middle, found.end());
+            width[k] = *middle;
+            for (int n = 0; n < length; ++n) {
+                // (where the photo's own colours run into it: as far as beside there, if it is white then)
+                int end = ends[size_t(n)];
+                if (const QPoint beyond = from + along * n + out * (width[k] + 1); end < 0 && clean > 0.9 * asked && all.contains(beyond) && white(beyond))
+                    end = width[k] + 1;
+                for (int o = 0; o < end; ++o)
+                    if (const QPoint p = from + along * n + out * o; all.contains(p) && !taken(p, box))
+                        clear(p);
+            }
+        }
+        // and where two of them meet
+        for (int corner = 0; corner < 4; ++corner) {
+            const bool right = corner & 1, low = corner & 2;
+            const int w = width[right ? 1 : 0], h = width[low ? 3 : 2], more = std::max(1, int(scale));
+            if (w == 0 || h == 0)
+                continue;
+            for (int y = 1; y <= h + more; ++y)
+                for (int x = 1; x <= w + more; ++x) {
+                    const QPoint p(right ? box.right() + x : box.left() - x, low ? box.bottom() + y : box.top() - y);
+                    if (!all.contains(p) || taken(p, box))
+                        continue;
+                    const uchar* px = was(p);
+                    if (lightOf(px) >= 100 && std::max({px[0], px[1], px[2]}) - least(px) <= 18)
+                        clear(p);
+                }
+        }
+    }
+}
+
 } // namespace
 
 std::vector<pdf::Rect> photoEdges(const QImage& page, const Photos& photos, double scale, pdf::Point origin)
@@ -1213,7 +1356,7 @@ std::vector<pdf::Rect> showPage(QImage& image, const PageLook& look, const Photo
         return boxes;
     if (image.format() != QImage::Format_RGB888)
         image = image.convertToFormat(QImage::Format_RGB888);
-    const QImage original = image;  // (its pixels are shared until they are written)
+    QImage original = image;  // (its pixels are shared until they are written)
     if (!look.adapt) {
         if (look.dark)
             darkenPage(image);
@@ -1227,11 +1370,15 @@ std::vector<pdf::Rect> showPage(QImage& image, const PageLook& look, const Photo
         return boxes;
     }
     adaptColors(image, look);
-    const QImage adapted = image;
+    const QImage adapted = image;  // (the bands that go below are the paper beside them in it, too)
     const PhotoPixels kept(look);
     boxes = photoEdges(original, photos, scale, origin);
-    for (auto& r : boxes) {
-        const QRect px = QRectF((r.x0 - origin.x) * scale, (r.y0 - origin.y) * scale, r.width() * scale, r.height() * scale).toRect() & image.rect();
+    std::vector<QRect> places;
+    for (auto& r : boxes)
+        places.push_back(QRectF((r.x0 - origin.x) * scale, (r.y0 - origin.y) * scale, r.width() * scale, r.height() * scale).toRect() & image.rect());
+    if (look.dark)
+        clearRings(image, original, places, scale, pageToneColor(true, look.tone).rgb());
+    for (auto& px : places) {
         for (int y = px.top(); y <= px.bottom(); ++y) {
             auto* from = original.constScanLine(y) + px.left() * 3;
             auto* to = image.scanLine(y) + px.left() * 3;

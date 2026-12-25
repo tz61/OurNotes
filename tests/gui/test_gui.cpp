@@ -2655,6 +2655,79 @@ TEST_CASE("page colours: a photo has no light line about it on dark paper, at an
     CHECK(keptParts(look, edges, pictures, doc->pageSize(0)).empty());
 }
 
+TEST_CASE("page colours: a thin light frame or a soft shadow about a photo is no gray band on dark paper; its light rim stays")
+{
+    app();
+    // a light photo, a wall with dark things before it, in a frame of light gray; a dark one that throws
+    // a shadow all around; on white, `scale` pixels a point
+    for (int scale : {2, 4}) {
+        CAPTURE(scale);
+        const int k = scale / 2;
+        QImage page(1200 * k, 700 * k, QImage::Format_RGB888);
+        page.fill(Qt::white);
+        std::mt19937 random(7);
+        const QRect light(100 * k, 100 * k, 480 * k, 300 * k), dark(700 * k, 100 * k, 360 * k, 300 * k);
+        {
+            QPainter p(&page);
+            p.setPen(Qt::NoPen);
+            p.fillRect(light.adjusted(-3 * k, -3 * k, 3 * k, 3 * k), QColor(211, 211, 211));
+            for (int n = 12 * k; n > 0; --n) {
+                p.setBrush(QColor(0, 0, 0, std::max(1, 9 / k)));
+                p.drawRoundedRect(dark.adjusted(-n, -n, n, n), n, n);
+            }
+        }
+        for (int y = light.top(); y <= light.bottom(); ++y)
+            for (int x = light.left(); x <= light.right(); ++x) {
+                const int grain = int(random() % 11), u = (x - light.left()) / k, v = (y - light.top()) / k;
+                QColor c(230 + grain, 228 + grain - v / 60, 224 + grain - v / 40);
+                if (u % 80 > 30 && u % 80 < 58 && v > 3 + (u / 80) * 2 && v < 250)  // (each begins a little lower than the last)
+                    c = QColor(40 + grain * 4 + v / 6, 44 + grain * 3, 60 + grain * 5 + u / 12);
+                page.setPixelColor(x, y, c);
+            }
+        for (int y = dark.top(); y <= dark.bottom(); ++y)
+            for (int x = dark.left(); x <= dark.right(); ++x) {
+                const int grain = int(random() % 9), u = (x - dark.left()) / k, v = (y - dark.top()) / k;
+                page.setPixelColor(x, y, QColor(50 + u / 5 + grain, 40 + v / 6 + grain, 80 + (u + v) / 9 + grain));
+            }
+        const std::vector<pdf::Rect> pictures{{40, 40, 560, 220}};
+        const pdf::Size size{600, 350};
+        QImage small = scale == 2 ? page : page.scaled(1200, 700, Qt::IgnoreAspectRatio, Qt::SmoothTransformation).convertToFormat(QImage::Format_RGB888);
+        auto found = findPhotos(small, 2, pictures, size);
+        REQUIRE(found.boxes.size() == 2);
+        auto shown = page;
+        PageLook look{true, 0};
+        const auto boxes = showPage(shown, look, found, pictures, scale, size);
+        const int paper = pageToneColor(true, 0).red();
+        for (const QRect& photo : {light, dark}) {
+            int most = 0, at = 0;
+            for (int n = 2; n < 14 * k; ++n)  // (a pixel may be mixed)
+                for (int m = 20; m < 100; m += 7) {
+                    const int x = photo.left() + photo.width() * m / 120, y = photo.top() + photo.height() * m / 120;
+                    for (QPoint q : {QPoint(photo.left() - n, y), QPoint(photo.right() + n, y), QPoint(x, photo.top() - n), QPoint(x, photo.bottom() + n)})
+                        if (qGray(shown.pixel(q)) > most) {
+                            most = qGray(shown.pixel(q));
+                            at = n;
+                        }
+                }
+            CAPTURE(at);
+            CHECK(most <= paper + 8);  // (the last of the shadow)
+        }
+        // the wall is as light at its rim as farther in
+        const int inside = qGray(shown.pixel(light.left() + 10 * k, light.top() + 20 * k));
+        CHECK(inside > 170);
+        for (int n = 1; n < 12 * k; ++n) {
+            CAPTURE(n);
+            CHECK(std::abs(qGray(shown.pixel(light.left() + 10 * k, light.top() + n)) - inside) < 14);
+            CHECK(std::abs(qGray(shown.pixel(light.left() + n, light.top() + 20 * k)) - inside) < 14);
+        }
+        // on gray light paper a frame is a frame
+        shown = page;
+        look = {false, 40};
+        showPage(shown, look, found, pictures, scale, size);
+        CHECK(qGray(shown.pixel(light.left() - 2 * k, light.center().y())) < qGray(shown.pixel(20 * k, 20 * k)) - 15);
+    }
+}
+
 TEST_CASE("page colours: photos side by side, framed, with a shadow, round corners, and words under them")
 {
     app();
