@@ -24,7 +24,7 @@ Windows, with an app for Android, iPhone and iPad to read, annotate, write notes
   images, ink), tag colours, reading positions and CSL styles. Zotero's files are only
   read. Re-running the import picks up items changed in Zotero since.
 - **PDF reader** — continuous scrolling, zoom/fit, thumbnails, outline, links, find. Links
-  in the PDF are shown bold, in blue when they have no colour of their own (View → Highlight
+  in the PDF are shown in a quiet blue when they have no colour of their own (View → Highlight
   Links in PDFs, the page's context menu or Preferences turn that off). A citation such as
   [12] that the PDF does not link is a link all the same, to that entry of its numbered
   references. One that the mouse rests on shows where it leads, small (a

@@ -122,6 +122,8 @@ public:
     Q_INVOKABLE QRectF pagePlace(int page) const { return page >= 0 && page < pageCount() ? places_[page] : QRectF(); }
     // The words around a place, from side to side: a column, or the page's text. Null: none there.
     Q_INVOKABLE QRectF columnAt(qreal x, qreal y) const;
+    // As far as a selection goes: its page, down and up, and its column (or the page's text) across
+    Q_INVOKABLE QRectF selectable() const;
     // And those of the whole document (some of its pages looked at)
     Q_INVOKABLE QRectF textSpan() const;
     Q_INVOKABLE QString pageLabel(int page) const;

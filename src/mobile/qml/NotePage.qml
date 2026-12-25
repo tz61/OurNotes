@@ -109,7 +109,7 @@ AppPage {
             selectionColor: Theme.accent
             selectedTextColor: Theme.overAccent
             font.pixelSize: Theme.body
-            onLinkActivated: link => { if (!note.active && /^(https?|mailto):/.test(link)) Qt.openUrlExternally(link) }
+            onLinkActivated: link => { if (!note.active) window.openAddress(link) }
             onCursorRectangleChanged: if (note.active) flick.follow()
             Keys.priority: Keys.BeforeItem
             Keys.onPressed: event => event.accepted = page.keyed(event)

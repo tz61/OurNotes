@@ -1430,6 +1430,20 @@ void Reader::selectWord(qreal x, qreal y)
     emit selectionChanged();
 }
 
+QRectF Reader::selectable() const
+{
+    if (!hasSelection())
+        return {};
+    auto area = places_[selection_.page];
+    auto rects = doc_->text(selection_.page).rectsOf(selection_.from, selection_.from);
+    auto first = rects.empty() ? QRectF() : onDocument(selection_.page, toQ(rects.front()));
+    if (auto column = columnAt(first.center().x(), first.center().y()); column.width() > 0) {
+        area.setLeft(column.left());
+        area.setRight(column.right());
+    }
+    return area;
+}
+
 void Reader::extendSelection(qreal x, qreal y)
 {
     if (!hasSelection() || word_.from < 0 || word_.page != selection_.page)

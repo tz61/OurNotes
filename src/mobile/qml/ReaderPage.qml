@@ -11,6 +11,7 @@ AppPage {
     property string mark: ""  // the annotation to open it at
     property string words: ""  // or words found in it, and the page they are on
     property int wordsPage: 0
+    property var place: null  // or a place in it: {page, y: points from the page's top}
     property var back: null  // or as it was when the app was left
     function again() {
         return ["ReaderPage", placed ? { key: key, back: { x: docX(0), y: topY, fits: fits, zoom: zoom / fitZoom, bars: bars } } : { key: key, back: back }]
@@ -89,6 +90,29 @@ AppPage {
             zoomTo(x, y, zoom < fitZoom * 1.15 ? pageZoom * 2 : fitZoom)
         }
     }
+    // To an annotation or a place, as given with the page, once it is open
+    function turnTo(where) {
+        mark = where.mark ?? ""
+        place = where.place ?? null
+        if (placed && (mark !== "" || place))
+            arrive()
+    }
+    function arrive() {
+        const at = mark !== "" ? pdf.annotations.find(a => a.key === mark) : undefined
+        const to = place
+        mark = ""
+        place = null
+        if (at) {
+            scrollTo(fitX, 6 + at.y * zoom - flick.height * 0.25)
+            pdf.select(at.key)
+        } else if (to && to.page < pdf.pageCount) {
+            // (a place on the page is not right under the bar)
+            scrollTo(fits ? fitX : flick.contentX, 6 + (pdf.pageTop(to.page) + to.y) * zoom - (to.y > 0 ? flick.height * 0.2 : 0))
+        } else {
+            return false
+        }
+        return true
+    }
     function refit() {
         if (!pdf.ready || flick.width <= 0 || flick.height <= 0)
             return
@@ -98,8 +122,6 @@ AppPage {
         if (!placed) {
             placed = true
             const last = pdf.lastPlace()
-            const at = mark !== "" ? pdf.annotations.find(a => a.key === mark) : undefined
-            mark = ""
             const found = words
             words = ""
             const was = back
@@ -113,9 +135,8 @@ AppPage {
                 return
             }
             const y = found !== "" ? pdf.pagePlace(wordsPage).y : last.y
-            scrollTo(fitX, at ? 6 + at.y * zoom - flick.height * 0.25 : y > 0 ? 6 + y * zoom : 0)
-            if (at)
-                pdf.select(at.key)
+            if (!arrive())
+                scrollTo(fitX, y > 0 ? 6 + y * zoom : 0)
             if (found !== "") {
                 finding = true
                 findText.text = found
@@ -193,6 +214,53 @@ AppPage {
                 stop()
         }
     }
+    // One finger selects also what is not in sight: held at the edge, it brings the page along, the
+    // faster the nearer to the edge, as far as the selection can go.
+    FrameAnimation {
+        id: edge
+        property point finger
+        property point from  // where it began: a word near the edge does not run away
+        property var reach: null  // selects up to where the finger is
+        property rect limits
+        property real vx: 0  // pixels a second
+        property real vy: 0
+        function begin(x, y) {
+            from = Qt.point(x, y)
+            limits = pdf.selectable()
+        }
+        // How fast, for a finger `way` pixels into the `room` before the edge
+        function speed(way, room) {
+            const part = Math.max(0, Math.min(1, way / Math.max(24, room)))
+            return part > 0 ? 50 + 950 * part * part : 0
+        }
+        function follow(x, y, reach_) {
+            finger = Qt.point(x, y)
+            reach = reach_
+            const top = bar.height + 36, bottom = view.height - view.bottomEdge - 28
+            const left = view.clearLeft + 26, right = view.clearLeft + view.clear - 26
+            vy = speed(y - Math.max(bottom, from.y + 8), view.height - window.safeBottom - 24 - bottom)
+                - speed(Math.min(top, from.y - 8) - y, top - window.safeTop - 16)
+            vx = (speed(x - Math.max(right, from.x + 8), 26) - speed(Math.min(left, from.x - 8) - x, 26)) / 3
+            running = vx !== 0 || vy !== 0
+        }
+        function end() {
+            stop()
+            reach = null
+        }
+        onTriggered: {
+            const t = Math.min(frameTime, 0.05), all = view.viewRect(limits)
+            // (what is left of it beyond the edge, and a little room)
+            const down = all.y + all.height + 12 - (view.height - view.bottomEdge), up = bar.height + 12 - all.y
+            const right = all.x + all.width + view.beside - (view.clearLeft + view.clear), left = view.clearLeft + view.beside - all.x
+            const dx = vx > 0 ? Math.min(vx * t, Math.max(0, right)) : Math.max(vx * t, -Math.max(0, left))
+            const dy = vy > 0 ? Math.min(vy * t, Math.max(0, down)) : Math.max(vy * t, -Math.max(0, up))
+            if (dx === 0 && dy === 0)
+                return
+            view.moveTo(flick.contentX + dx, flick.contentY + dy)
+            if (reach)
+                reach(finger.x, finger.y)
+        }
+    }
     // To another zoom, in steps the eye can follow
     NumberAnimation {
         id: zooming
@@ -237,7 +305,7 @@ AppPage {
         onOpened: { view.placed = false; view.fits = true; view.lookForText(); Qt.callLater(view.refit) }
         onGoTo: y => view.goTo(y)
         onFailed: message => window.say(message)
-        onLinkTapped: url => { if (/^(https?|mailto):/.test(url)) Qt.openUrlExternally(url) }
+        onLinkTapped: url => window.openAddress(url)
         onTextWanted: (x, y) => dialog.ask(qsTr("Text on the Page"), "", qsTr("Text; formulas as $…$"),
             t => pdf.addText(x, y, t, 17 / view.zoom))  // as large as the app's own text is now
         onNoteWanted: (x, y) => dialog.ask(qsTr("Note"), "", qsTr("Comment"), t => pdf.addNote(x, y, t))
@@ -447,8 +515,21 @@ AppPage {
                     view.zoomInto(x, y)
             }
             // A word, and on from there without lifting the finger; afterwards its ends have handles
-            onHeld: (x, y) => { if (pdf.tool === Reader.Select) { pdf.clearSelection(); pdf.selectWord(view.docX(x), view.docY(y)) } }
-            onHeldMoved: (x, y) => { if (pdf.tool === Reader.Select) pdf.extendSelection(view.docX(x), view.docY(y)) }
+            onHeld: (x, y) => {
+                if (pdf.tool !== Reader.Select)
+                    return
+                pdf.clearSelection()
+                pdf.selectWord(view.docX(x), view.docY(y))
+                edge.begin(x, y)
+            }
+            function select(x, y) { pdf.extendSelection(view.docX(x), view.docY(y)) }
+            onHeldMoved: (x, y) => {
+                if (pdf.tool !== Reader.Select)
+                    return
+                select(x, y)
+                edge.follow(x, y, select)
+            }
+            onBusyChanged: if (!busy) edge.end()
             onPanned: (dx, dy) => {
                 glide.stop()
                 if (rail === 0) {
@@ -552,11 +633,17 @@ AppPage {
                 onPressed: event => {
                     const middle = handle.first ? 22 + handle.place.height / 2 : handle.place.height / 2
                     above = middle - event.y
+                    const p = mapToItem(overlay, event.x, event.y)
+                    edge.begin(p.x, p.y)
                 }
+                function select(x, y) { pdf.moveSelectionEnd(handle.first, view.docX(x), view.docY(y + above)) }
                 onPositionChanged: event => {
-                    const p = mapToItem(overlay, event.x, event.y + above)
-                    pdf.moveSelectionEnd(handle.first, view.docX(p.x), view.docY(p.y))
+                    const p = mapToItem(overlay, event.x, event.y)
+                    select(p.x, p.y)
+                    edge.follow(p.x, p.y, select)
                 }
+                onReleased: edge.end()
+                onCanceled: edge.end()
             }
         }
         Handle { id: firstHandle; objectName: "firstHandle"; first: true; mark: pdf.marks.length ? pdf.marks[0] : Qt.rect(0, 0, 0, 0) }

@@ -37,7 +37,7 @@
                 android:name="android.app.arguments"
                 android:value="-- %%INSERT_APP_ARGUMENTS%% --" />
         </activity>
-        <!-- "Share" and "Open With" of other apps, for PDFs -->
+        <!-- "Share" and "Open With" of other apps, for PDFs; links -->
         <activity
             android:name="org.ournotes.ShareActivity"
             android:label="OurNotes"
@@ -56,6 +56,13 @@
                 <action android:name="android.intent.action.VIEW" />
                 <category android:name="android.intent.category.DEFAULT" />
                 <data android:scheme="content" android:mimeType="application/pdf" />
+            </intent-filter>
+            <!-- links into the library (src/mobile/link_inbox.h) -->
+            <intent-filter>
+                <action android:name="android.intent.action.VIEW" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <category android:name="android.intent.category.BROWSABLE" />
+                <data android:scheme="ournotes" />
             </intent-filter>
         </activity>
         <provider

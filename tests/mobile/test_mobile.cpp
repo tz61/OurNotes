@@ -39,6 +39,7 @@
 #include <thread>
 
 #include "core/fulltext.h"
+#include "core/links.h"
 #include "core/sync/engine.h"
 #include "gui/app_context.h"
 #include "gui/theme.h"
@@ -50,6 +51,7 @@
 #include "mobile/app.h"
 #include "mobile/items_model.h"
 #include "mobile/keyboard.h"
+#include "mobile/link_inbox.h"
 #include "mobile/note_editing.h"
 #include "mobile/page_items.h"
 #include "mobile/accounts.h"
@@ -817,6 +819,112 @@ TEST_CASE("reader: from a held word on without lifting the finger, either way")
         CHECK_FALSE(rig.reader->hasSelection());
     }
     lift(bare - QPoint(40, 200));
+}
+
+TEST_CASE("reader: a selecting finger held at the edge brings the page along, one hand is enough")
+{
+    Rig rig;
+    // two pages of two columns, 40 numbered lines each
+    std::vector<std::vector<PdfTextLine>> pages(2);
+    for (int p = 0; p < 2; ++p)
+        for (int i = 0; i < 40; ++i)
+            for (int c = 0; c < 2; ++c) {
+                PdfTextLine line;
+                line.x = 60 + c * 260;
+                line.y = 52 + i * 17;
+                line.text = "p" + std::to_string(p) + "c" + std::to_string(c) + "line" + std::to_string(i) + " some words to fill it";
+                pages[p].push_back(line);
+            }
+    std::string pdf;
+    rig.addPaper("Paper", 0, &pdf);
+    writeTextPdf(rig.lib.attachmentFile(rig.library, *rig.lib.item(rig.library, pdf)), pages);
+    rig.openPdf(pdf);
+    auto text = [&] { return ss(rig.reader->selectedText().simplified()); };
+    auto press = [&](QPoint at) { QTest::touchEvent(rig.window, rig.finger).press(++touchId, at, rig.window); };
+    auto move = [&](QPoint at) {
+        QTest::touchEvent(rig.window, rig.finger).move(touchId, at, rig.window);
+        QTest::qWait(10);
+    };
+    auto lift = [&](QPoint at) { QTest::touchEvent(rig.window, rig.finger).release(touchId, at, rig.window); };
+    auto topY = [&] { return rig.view()->property("topY").toReal(); };
+    auto lineY = [](int i) { return 52 + i * 17.0 + 6; };  // (in the page)
+    // the left column as wide as the window, and more: much of the page is below
+    QMetaObject::invokeMethod(rig.view(), "zoomInto", Q_ARG(QVariant, rig.at(100, lineY(3)).x()), Q_ARG(QVariant, rig.at(100, lineY(3)).y()));
+    QTest::qWait(500);
+    QMetaObject::invokeMethod(rig.view(), "goTo", Q_ARG(QVariant, 0));
+    QTest::qWait(300);
+    REQUIRE(rig.at(100, lineY(39)).y() > rig.window->height());
+    const qreal left = rig.find("flick")->property("contentX").toReal();
+
+    // down: the finger stays where it is, and the text comes to it, to the page's end and no further
+    const QPoint word = rig.at(75, lineY(8)), low(rig.at(150, 0).x(), rig.window->height() - 70);
+    const qreal start = topY();
+    press(word);
+    REQUIRE(QTest::qWaitFor([&] { return rig.reader->hasSelection(); }));
+    CHECK(text() == "p0c0line8");
+    QTest::qWait(200);
+    CHECK(topY() == start);  // (nothing goes by itself)
+    move((word + low) / 2);
+    const qreal before = topY();
+    QTest::qWait(150);
+    CHECK(topY() == before);  // (nor in the middle)
+    move(low);
+    CHECK(QTest::qWaitFor([&] { return text().find("p0c0line39") != std::string::npos; }, 8000));
+    CHECK(startsWith(text(), "p0c0line8"));
+    INFO(text());
+    CHECK(text().find("p1c0line") == std::string::npos);
+    qreal rests = -1;
+    CHECK(QTest::qWaitFor([&] { return rests == std::exchange(rests, topY()); }, 4000));
+    CHECK(rig.at(100, 792).y() > rig.window->height() / 2);  // the page's end, not the next one's middle
+    CHECK(rig.find("flick")->property("contentX").toReal() == doctest::Approx(left).epsilon(0.02));  // (the column stays)
+    rig.shot("edge-down");
+    // up again, without lifting it
+    move(QPoint(low.x(), rig.window->height() / 2));
+    const qreal still = topY();
+    QTest::qWait(150);
+    CHECK(topY() == still);
+    move(QPoint(low.x(), 30));
+    CHECK(QTest::qWaitFor([&] { return text().find("p0c0line1 ") != std::string::npos; }, 8000));
+    CHECK(QTest::qWaitFor([&] { return rig.at(75, lineY(0)).y() > 60; }, 4000));  // (the first line under the bar)
+    CHECK(endsWith(text(), "p0c0line8"));
+    CHECK(topY() < still);
+    lift(QPoint(low.x(), 30));
+    const qreal lifted = topY();
+    QTest::qWait(200);
+    CHECK(topY() == doctest::Approx(lifted).epsilon(0.01));
+    CHECK(QTest::qWaitFor([&] { return rig.find("bubble")->opacity() == 1; }));
+    rig.reader->clearSelection();
+
+    // a word near the edge does not run away as it is held, nor while the finger goes up from it
+    QMetaObject::invokeMethod(rig.view(), "goTo", Q_ARG(QVariant, 0));
+    QTest::qWait(300);
+    int near = 0;
+    while (rig.at(75, lineY(near + 1)).y() < rig.window->height() - 100)
+        ++near;
+    const QPoint edge = rig.at(75, lineY(near));
+    press(edge);
+    REQUIRE(QTest::qWaitFor([&] { return rig.reader->hasSelection(); }));
+    const qreal here = topY();
+    move(edge - QPoint(0, 25));
+    move(edge - QPoint(0, 26));
+    QTest::qWait(150);
+    CHECK(topY() == here);
+    lift(edge - QPoint(0, 26));
+
+    // a handle does the same
+    rig.reader->clearSelection();
+    rig.reader->selectWord(75, lineY(8));
+    QTest::qWait(300);
+    const QPoint end = rig.middle(rig.find("lastHandle"));
+    press(end);
+    move(end + QPoint(0, 40));
+    move(QPoint(end.x(), rig.window->height() - 60));
+    CHECK(QTest::qWaitFor([&] { return text().find("p0c0line38") != std::string::npos; }, 8000));
+    CHECK(startsWith(text(), "p0c0line8"));
+    lift(QPoint(end.x(), rig.window->height() - 60));
+    const qreal then = topY();
+    QTest::qWait(200);
+    CHECK(topY() == doctest::Approx(then).epsilon(0.01));
 }
 
 TEST_CASE("reader: a held word is selected, its ends moved, and marked")
@@ -4073,7 +4181,7 @@ struct Served {
                 out.insert(jstr(i, "title"));
         return out;
     }
-    void add(const std::string& user, const std::string& title)
+    std::string add(const std::string& user, const std::string& title)  // its key
     {
         TempDir computer;
         Library lib(computer / "c");
@@ -4081,8 +4189,9 @@ struct Served {
         sync::SyncEngine engine(lib, transport, "t");
         lib.defaultLibrary();
         REQUIRE(engine.syncAll().errors.empty());
-        lib.createItem(lib.libraries().front().id, Json{{"itemType", "book"}, {"title", title}});
+        auto key = jstr(lib.createItem(lib.libraries().front().id, Json{{"itemType", "book"}, {"title", title}}), "key");
         REQUIRE(engine.syncAll().errors.empty());
+        return key;
     }
 };
 
@@ -4675,6 +4784,104 @@ int main(int argc, char** argv)
 }
 
 #include "test_mobile.moc"
+
+TEST_CASE("a link into the library, from another app or a note: the item, the note, the place in the PDF")
+{
+    Rig rig(false);
+    std::string pdf, pdf2;
+    auto paper = rig.addPaper("The paper", 12, &pdf);
+    auto noPdf = jstr(rig.lib.createItem(rig.library, Json{{"itemType", "book"}, {"title", "A book"}}), "key");
+    auto note = jstr(rig.lib.createItem(rig.library, Json{{"itemType", "note"}, {"note", "<p>A note</p>"}, {"parentItem", paper}}), "key");
+    auto mark = jstr(rig.lib.createItem(rig.library, Json{{"itemType", "annotation"}, {"parentItem", pdf}, {"annotationType", "highlight"},
+        {"annotationText", "Page 10"}, {"annotationPageLabel", "10"}, {"annotationColor", "#ffd400"}, {"annotationSortIndex", "00009|000000|00072"},
+        {"annotationPosition", Json{{"pageIndex", 9}, {"rects", Json::array({Json::array({72, 700, 200, 720})})}}.dump()}}), "key");
+    auto group = rig.lib.createLibrary("Group", "group");
+    auto theirs = jstr(rig.lib.createItem(group, Json{{"itemType", "book"}, {"title", "Theirs"}}), "key");
+    auto link = [&](int64_t library, const std::string& key, int page = 0) { return referenceTo(rig.lib, library, key, page).url; };
+    auto& inbox = LinkInbox::get();
+    inbox.watch();
+    auto open = [](const std::string& url) { QDesktopServices::openUrl(QUrl(qs(url))); };  // (as the system hands them over)
+    auto depth = [&] { return rig.window->findChild<QObject*>("stack")->property("depth").toInt(); };
+    auto page = [&] { return rig.window->findChild<QObject*>("stack")->property("currentItem").value<QQuickItem*>(); };
+    auto comes = [&](const char* name, const std::string& key) {
+        INFO(name);
+        CHECK(QTest::qWaitFor([&] { return page()->objectName() == name && page()->property("key").toString() == qs(key); }));
+        QTest::qWait(450);  // (it slides in)
+    };
+    auto at = [&](int n) {
+        INFO(n);
+        CHECK(QTest::qWaitFor([&] { return rig.view()->property("placed").toBool() && rig.view()->property("page").toInt() == n; }));
+    };
+
+    // the app is started with one
+    open(link(rig.library, pdf, 5));
+    rig.begin();
+    comes("readerPage", pdf);
+    at(4);
+    CHECK(depth() == 2);
+    CHECK(inbox.take().isEmpty());  // (once)
+    // the PDF is open: to the other page, and to an annotation
+    open(link(rig.library, pdf, 9));
+    at(8);
+    auto* reader = rig.view()->findChild<Reader*>("reader");
+    CHECK(reader->selectedKey().isEmpty());
+    open(link(rig.library, mark));
+    CHECK(QTest::qWaitFor([&] { return reader->selectedKey() == qs(mark); }));
+    at(9);
+    CHECK(depth() == 2);
+    // a place on a page is seen, not under the bar
+    ItemLink place{rig.lib.library(rig.library)->uid, pdf, 3, std::array<double, 4>{72, 300, 200, 320}, {}};
+    open(itemLinkUrl(place));
+    at(2);
+    auto y = rig.at(72, reader->pageTop(2) + 300).y();
+    CHECK(y > rig.view()->property("topEdge").toInt());
+    CHECK(y < rig.window->height() / 2);
+    // a note, an item; one that is open over the page is closed
+    rig.touch("readerMenu");
+    rig.waitOpened();
+    open(link(rig.library, note));
+    comes("notePage", note);
+    CHECK(QTest::qWaitFor([&] { return rig.popup() == nullptr; }));
+    CHECK(depth() == 3);
+    QMetaObject::invokeMethod(rig.window, "openAddress", Q_ARG(QVariant, qs(link(rig.library, noPdf))));  // (a touch on one in a note)
+    comes("itemPage", noPdf);
+    // in another library
+    open(link(group, theirs));
+    comes("itemPage", theirs);
+    CHECK(rig.app->libraryId() == group);
+    // to nothing, and none at all
+    const int before = depth();
+    for (std::string bad : {"ournotes://item/" + rig.lib.library(rig.library)->uid + "/NOSUCHKY", std::string("ournotes://item/"), std::string("ournotes:x")}) {
+        rig.find<QObject>("toast")->setProperty("text", "");
+        open(bad);
+        CHECK(rig.find<QObject>("toast")->property("text").toString().contains("not in your library"));
+        CHECK(depth() == before);
+    }
+    QDesktopServices::unsetUrlHandler("ournotes");
+}
+
+TEST_CASE("a link to what the server has and the phone has not yet: it comes with a sync")
+{
+    Served server("ada");
+    Rig rig;
+    LinkInbox::get().watch();
+    rig.app->signIn(qs(server.url), "ada", "secret-word", true);
+    REQUIRE(QTest::qWaitFor([&] { return rig.app->signedIn(); }, 10000));
+    REQUIRE(still(rig));
+    auto uid = rig.lib.libraries().front().uid;
+    auto page = [&] { return rig.window->findChild<QObject*>("stack")->property("currentItem").value<QQuickItem*>(); };
+    auto key = server.add("ada", "Added in a chat");
+    QDesktopServices::openUrl(QUrl(qs(itemLinkUrl({uid, key, 0, std::nullopt, {}}))));
+    CHECK(QTest::qWaitFor([&] { return page()->objectName() == "itemPage" && page()->property("key").toString() == qs(key); }, 20000));
+    REQUIRE(still(rig));
+    // what is not there either: said when the sync is done
+    QDesktopServices::openUrl(QUrl(qs(itemLinkUrl({uid, "NOSUCHKY", 0, std::nullopt, {}}))));
+    CHECK(QTest::qWaitFor([&] { return rig.find<QObject>("toast")->property("text").toString().contains("not in your library"); }, 20000));
+    CHECK(rig.window->property("awaited").toString().isEmpty());
+    CHECK(page()->property("key").toString() == qs(key));
+    REQUIRE(still(rig));
+    QDesktopServices::unsetUrlHandler("ournotes");
+}
 
 TEST_CASE("words in the text of a PDF are found, and the line leads to them; the index is made again")
 {

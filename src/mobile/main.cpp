@@ -11,6 +11,7 @@
 #include "gui/common.h"
 #include "mobile/app.h"
 #include "mobile/keyboard.h"
+#include "mobile/link_inbox.h"
 #include "mobile/session.h"
 #include "mobile/setup.h"
 #include "ournotes/version.h"
@@ -32,6 +33,7 @@ int main(int argc, char** argv)
     QCoreApplication::setApplicationVersion(OURNOTES_VERSION);
     QQuickStyle::setStyle("Material");
     mobile::chooseFonts();
+    mobile::LinkInbox::get().watch();
     mobile::App::setBuildTime(QString::fromLatin1(kOurNotesBuildTime));
 
     int result = 1;

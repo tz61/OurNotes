@@ -149,7 +149,7 @@ Reading (always offered):
 | `list_tags`, `get_related` | tags; the items marked as related |
 | `format_citations` | a bibliography or in-text citations in a style (APA, IEEE, ...) |
 | `export_items` | BibTeX, RIS or CSL JSON |
-| `get_link` | a Markdown link that opens an item, a note or a page in OurNotes |
+| `get_link` | a Markdown link that opens an item, a note or a page in OurNotes: from other apps on the phone and the tablet (since 0.3.8), on the computer from its notes |
 
 An answer holds some 60,000 bytes (about 25,000 tokens, the most that Claude Code takes). What is
 longer comes in parts, always of whole entries: a list has `total` and, where there is more,

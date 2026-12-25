@@ -27,6 +27,7 @@
 
 #include "core/fulltext.h"
 #include "core/hash.h"
+#include "core/links.h"
 #include "core/reading_log.h"
 #include "core/schema.h"
 #include "formats/citation.h"
@@ -37,6 +38,7 @@
 #include "gui/theme.h"
 #include "mobile/accounts.h"
 #include "mobile/covers.h"
+#include "mobile/link_inbox.h"
 #include "ournotes/version.h"
 #include "sync/http_transport.h"
 
@@ -69,6 +71,8 @@ App::App(QObject* parent) : QObject(parent), items_(this)
         if (!sync_.isRunning())
             unsent_ = true;
     });
+
+    connect(&LinkInbox::get(), &LinkInbox::came, this, &App::linkCame);
 
     // (black paper smears as it scrolls on a phone's screen, and is hard on the eyes beside it)
     gui::setDefaultPageTones(0, 45);
@@ -504,6 +508,24 @@ QString App::webOf(const QString& key) const
     auto d = AppContext::get().library().item(libraryId_, ss(key));
     return d ? webAddress(*d) : QString();
 }
+
+QVariantMap App::whereTo(const QString& url) const
+{
+    auto& lib = AppContext::get().library();
+    auto link = parseItemLink(ss(url));
+    auto target = link ? linkTarget(lib, *link) : std::nullopt;
+    if (!target)
+        return {};
+    return {{"library", (qint64)target->libraryId},
+            {"key", qs(link->key)},
+            {"kind", jqs(target->item, "itemType")},
+            {"parent", jqs(target->item, "parentItem")},
+            {"page", link->page},
+            {"y", link->rect ? std::min((*link->rect)[1], (*link->rect)[3]) : 0.0},
+            {"mark", qs(link->annotation)}};
+}
+
+QString App::linkThatCame() { return LinkInbox::get().take(); }
 
 bool App::fileHere(const QString& key) const
 {

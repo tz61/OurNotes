@@ -32,6 +32,7 @@ qt_add_qml_module(ournotes_mobile
         item_fields.cpp
         items_model.cpp items_model.h
         keyboard.cpp keyboard.h
+        link_inbox.cpp link_inbox.h
         note_editing.cpp note_editing.h
         page_items.cpp page_items.h
         page_renderer.cpp page_renderer.h

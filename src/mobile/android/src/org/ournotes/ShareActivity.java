@@ -22,6 +22,7 @@ import java.util.UUID;
 
 /**
  * PDFs that other apps share, or open, with OurNotes: into its inbox (see Adder), then the app.
+ * Links into the library that they open: to the app.
  * And the other way: a PDF of OurNotes given to another app.
  */
 public class ShareActivity extends Activity {
@@ -39,7 +40,22 @@ public class ShareActivity extends Activity {
         receive(intent);
     }
 
+    // A link into the library: the app gets it as an intent of its own, which Qt hands to LinkInbox.
+    private boolean passOn(Intent intent) {
+        Uri link = intent == null ? null : intent.getData();
+        if (link == null || !"ournotes".equalsIgnoreCase(link.getScheme()))
+            return false;
+        Intent app = getPackageManager().getLaunchIntentForPackage(getPackageName());
+        if (app != null)
+            startActivity(app.setAction(Intent.ACTION_VIEW).setData(link).addFlags(Intent.FLAG_ACTIVITY_SINGLE_TOP));
+        if (coming == 0)
+            finish();
+        return true;
+    }
+
     private void receive(Intent intent) {
+        if (passOn(intent))
+            return;
         final List<Uri> uris = new ArrayList<>();
         if (intent != null) {
             if (Intent.ACTION_SEND_MULTIPLE.equals(intent.getAction())) {

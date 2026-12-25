@@ -39,6 +39,15 @@
             <key>LSItemContentTypes</key><array><string>com.adobe.pdf</string></array>
         </dict>
     </array>
+    <!-- links into the library, from other apps (src/mobile/link_inbox.h) -->
+    <key>CFBundleURLTypes</key>
+    <array>
+        <dict>
+            <key>CFBundleURLName</key><string>${MACOSX_BUNDLE_GUI_IDENTIFIER}</string>
+            <key>CFBundleTypeRole</key><string>Viewer</string>
+            <key>CFBundleURLSchemes</key><array><string>ournotes</string></array>
+        </dict>
+    </array>
     <key>LSSupportsOpeningDocumentsInPlace</key><false/>
     <key>ITSAppUsesNonExemptEncryption</key><false/>
 </dict>

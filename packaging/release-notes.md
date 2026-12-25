@@ -10,8 +10,16 @@
 - An item with very long notes says which were left out, instead of ending within one
 - A part is some 60,000 bytes: Claude Code took no answer beyond 25,000 tokens, and other apps cut them
 
-The apps for the computer, phone and tablet are as in 0.3.7. For Claude on the web and the phone,
-`ournotes-cli` is to be updated on the server.
+**Phone and tablet**
+
+- Links into the library (`ournotes://…`), such as Claude gives, open the app from other apps: at the
+  item, the note, the annotation, or the page of the PDF. What the phone does not have yet is synced
+  first. Links between notes work as well
+- Text is selected with one hand beyond what is in sight: held at the edge of the screen, the finger, or
+  a handle, brings the page along, the faster the nearer to the edge
+
+The app for the computer is as in 0.3.7. For Claude on the web and the phone, `ournotes-cli` is to be
+updated on the server.
 
 ## Downloads
 
