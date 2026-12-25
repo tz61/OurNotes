@@ -1090,7 +1090,8 @@ TEST_CASE("reader: the page colour tints the paper only, not the text nor the pi
     tone->setValue(50);
     REQUIRE(QTest::qWaitFor([&] { return at({400, 600}) == QColor(64, 64, 64) && lightnessOfText(true) > 200; }));
     // (the ink as light as reads well on that gray: lighter than on black)
-    CHECK(std::abs(lightnessOfText(true) - pageColor(Qt::black, {true, 50}).lightness()) <= 2);
+    // (once it is drawn anew: until then it is under the veil, a little darker)
+    CHECK(QTest::qWaitFor([&] { return std::abs(lightnessOfText(true) - pageColor(Qt::black, {true, 50}).lightness()) <= 2; }));
     CHECK(pageColor(Qt::black, {true, 50}).lightness() > pageColor(Qt::black, {true, 0}).lightness() + 8);
     CHECK(at({122, 242}) == QColor(Qt::red));
     if (auto dir = qEnvironmentVariable("OURNOTES_TEST_SNAPSHOT_DIR"); !dir.isEmpty())
