@@ -78,6 +78,7 @@
 #endif
 
 #include "../core/test_helpers.h"
+#include "../fake_google.h"
 #include "../fake_speaker.h"
 #include "../pdf/sample_pdf.h"
 #include "core/config.h"
@@ -14048,110 +14049,11 @@ TEST_CASE("read aloud: the language is told by the letters, and Chinese is said 
     CHECK(Speaker::words("one two  three.").size() == 3);
 }
 
-namespace {
-
-// A sound whose time the test tells
-class FakeSound : public Sound {
-public:
-    static FakeSound*& last()
-    {
-        static FakeSound* sound = nullptr;
-        return sound;
-    }
-    struct Use {
-        Use() { Sound::maker = [] { return std::make_unique<FakeSound>(); }; }
-        ~Use() { Sound::maker = nullptr; }
-    };
-    FakeSound() { last() = this; }
-    ~FakeSound() override { last() = nullptr; }
-    bool play(const std::string& sound) override
-    {
-        played.push_back(sound);
-        at = 0;
-        now = Playing;
-        return sound != "bad";
-    }
-    void stop() override { now = Over; }
-    void pause() override { paused = true; }
-    void resume() override { paused = false; }
-    double position() override { return at; }
-    State state() override { return now; }
-    std::vector<std::string> played;
-    double at = 0;
-    bool paused = false;
-    State now = Over;
-};
-
-// Google's service, as it answers: the sound is the text itself, a word begins every second
-struct FakeGoogle {
-    httplib::Server server;
-    std::thread thread;
-    std::mutex mutex;
-    std::vector<std::string> asked;  // the texts, without the marks
-    std::vector<std::string> keys;
-    std::vector<Json> bodies;
-    std::string good = "key";
-    std::atomic<bool> holds{false};
-    int port = 0;
-
-    FakeGoogle()
-    {
-        server.Post("/v1beta1/text:synthesize", [this](const httplib::Request& q, httplib::Response& a) {
-            while (holds)
-                std::this_thread::sleep_for(std::chrono::milliseconds(5));
-            const auto j = Json::parse(q.body);
-            std::string ssml = j["input"]["ssml"], text;
-            Json times = Json::array();
-            for (size_t i = 0; i < ssml.size(); ++i) {
-                if (ssml[i] != '<') {
-                    text += ssml[i];
-                    continue;
-                }
-                const auto end = ssml.find('>', i);
-                if (ssml.compare(i, 5, "<mark") == 0) {
-                    const auto name = ssml.substr(i + 12, end - i - 14);
-                    times.push_back({{"markName", name}, {"timeSeconds", (double)times.size()}});
-                }
-                i = end;
-            }
-            std::lock_guard lock(mutex);
-            keys.push_back(q.get_header_value("X-Goog-Api-Key"));
-            if (keys.back() != good) {
-                a.status = 400;
-                a.set_content(R"({"error":{"message":"API key not valid.","details":[{"reason":"API_KEY_INVALID"}]}})", "application/json");
-                return;
-            }
-            asked.push_back(text);
-            bodies.push_back(j);
-            a.set_content(Json{{"audioContent", ss(QByteArray::fromStdString(text).toBase64())}, {"timepoints", times}}.dump(), "application/json");
-        });
-        port = server.bind_to_any_port("127.0.0.1");
-        thread = std::thread([this] { server.listen_after_bind(); });
-        server.wait_until_ready();
-        GoogleSpeaker::origin = "http://127.0.0.1:" + std::to_string(port);
-    }
-    ~FakeGoogle()
-    {
-        holds = false;
-        server.stop();
-        thread.join();
-        GoogleSpeaker::origin = "https://texttospeech.googleapis.com";
-        GoogleSpeaker::access = {};
-    }
-    size_t count()
-    {
-        std::lock_guard lock(mutex);
-        return asked.size();
-    }
-};
-
-} // namespace
-
 TEST_CASE("google's voice: sentences are fetched ahead, their words told by the sound's time, and a step back asks nothing")
 {
     app();
     Env env;
-    FakeSound::Use sounds;
+    FakeSound::InTests sounds;
     FakeGoogle google;
     std::atomic<int64_t> counted{0};
     GoogleSpeaker::access = {[] { return true; }, [](bool) { return std::string("key"); }, [&](int64_t n) { counted += n; }};
@@ -14217,7 +14119,7 @@ TEST_CASE("google's voice: a key that is not good any more is asked for anew, on
 {
     app();
     Env env;
-    FakeSound::Use sounds;
+    FakeSound::InTests sounds;
     FakeGoogle google;
     google.good = "new";
     std::atomic<int> anew{0};
@@ -14264,7 +14166,7 @@ TEST_CASE("google's voice: read with if there is a key and the settings want it,
 {
     app();
     Env env;
-    FakeSound::Use sounds;
+    FakeSound::InTests sounds;
     Speaker::systemsMaker = [] { return std::make_unique<FakeSpeaker>(); };
     GoogleSpeaker::access = {[] { return false; }, {}, {}};
     CHECK(Speaker::shared()->isSystems());
@@ -14306,7 +14208,7 @@ TEST_CASE("preferences: with which voice PDFs are read aloud, and a few words to
 {
     app();
     Env env;
-    FakeSound::Use sounds;
+    FakeSound::InTests sounds;
     GoogleSpeaker::access = {};
     {
         PreferencesDialog none(nullptr);

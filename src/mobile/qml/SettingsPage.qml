@@ -296,17 +296,17 @@ AppPage {
             Card {
                 title: qsTr("Reading Aloud")
                 Voices {
-                    id: voices
+                    id: aloud
                     onFailed: message => window.say(message)
                 }
                 CardRow {
                     objectName: "readAloudVoice"
                     icon_: "read-aloud"
                     text: qsTr("Voice")
-                    value: voices.said
-                    subtitle: voices.offered ? "" : qsTr("Once your server has a Google key, Google's voices can be chosen as well.")
-                    leads: voices.offered
-                    enabled: voices.offered
+                    value: aloud.said
+                    subtitle: aloud.offered ? "" : qsTr("Once your server has a Google key, Google's voices can be chosen as well.")
+                    leads: aloud.offered
+                    enabled: aloud.offered
                     onClicked: voiceSheet.open()
                 }
                 remark: qsTr("How fast PDFs are read aloud (in a PDF's menu). One that was given a speed of its own keeps it.")
@@ -381,7 +381,7 @@ AppPage {
     }
 
     LanguageSheet { id: languages; objectName: "languages"; translator: translating }
-    VoiceSheet { id: voiceSheet; objectName: "voices"; voices: voices }
+    VoiceSheet { id: voiceSheet; objectName: "voices"; voices: aloud }
     AskDialog {
         id: leave
         objectName: "askLeave"

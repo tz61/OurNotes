@@ -9,6 +9,7 @@ Sheet {
     required property Voices voices
     title: qsTr("Read Aloud With")
     list: rows
+    onAboutToShow: rows.positionViewAtBeginning()  // (the list's own head is above its first row)
     onClosed: voices.hush()
     ListView {
         id: rows
@@ -29,8 +30,8 @@ Sheet {
                 onClicked: sheet.voices.chooseDevice()
             }
             Text {
-                x: 20
-                width: parent.width - 40
+                x: 18
+                width: parent.width - 36
                 topPadding: 8
                 bottomPadding: 4
                 wrapMode: Text.Wrap
@@ -48,7 +49,7 @@ Sheet {
             Component {
                 id: head
                 Text {
-                    leftPadding: 20
+                    leftPadding: 18
                     topPadding: 16
                     bottomPadding: 6
                     text: row.modelData.name

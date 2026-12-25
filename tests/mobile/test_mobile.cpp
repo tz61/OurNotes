@@ -57,8 +57,10 @@
 #include "gui/note_html.h"
 #include "gui/note_text.h"
 #include "core/reading_log.h"
+#include "fake_google.h"
 #include "fake_speaker.h"
 #include "gui/read_aloud.h"
+#include "gui/speaker_google.h"
 #include "mobile/adder.h"
 #include "mobile/app.h"
 #include "mobile/items_model.h"
@@ -4960,6 +4962,59 @@ void openTool(Rig& rig, const char* row, const char* page)
 } // namespace
 
 static QStringList crowded(QQuickWindow* window, qreal cut);
+
+TEST_CASE("settings: with which voice PDFs are read aloud: this device's, or for each language one of Google's, which says a few words")
+{
+    FakeSound::InTests sounds;
+    FakeSpeaker::InTests voices;
+    gui::Speaker::maker = nullptr;
+    Rig rig;
+    auto open = [&] {
+        rig.call("openSettings");
+        REQUIRE(QTest::qWaitFor([&] { return rig.find("readAloudVoice") != nullptr; }));
+        QTest::qWait(700);
+        auto* row = rig.find("readAloudVoice");
+        for (auto* f = row->parentItem(); f; f = f->parentItem())
+            if (f->property("contentY").isValid()) {
+                f->setProperty("contentY", row->mapToItem(f, {0, 0}).y() + f->property("contentY").toReal() - 300);
+                break;
+            }
+        QTest::qWait(200);
+        return row;
+    };
+    auto* none = open();
+    CHECK(none->property("value").toString() == "This device's");
+    CHECK_FALSE(none->isEnabled());
+    CHECK(none->property("subtitle").toString().contains("Once your server has a Google key"));
+    rig.shot("voice-no-key");
+    rig.call("back");
+    QTest::qWait(450);
+
+    FakeGoogle google;
+    gui::GoogleSpeaker::access = {[] { return true; }, [](bool) { return std::string("key"); }, {}};
+    auto* row = open();
+    CHECK(row->isEnabled());
+    CHECK(row->property("value").toString() == "Google, US F");
+    rig.touch("readAloudVoice");
+    REQUIRE(QTest::qWaitFor([&] { return rig.find("voice-en-US-Wavenet-F") != nullptr; }));
+    QTest::qWait(500);
+    rig.shot("voices");
+    CHECK(rig.find("voice-en-US-Wavenet-F")->property("chosen").toBool());
+    CHECK_FALSE(rig.find("voiceOfDevice")->property("chosen").toBool());
+    rig.touch("voice-en-US-Wavenet-D");
+    CHECK(gui::GoogleSpeaker::voiceFor("en-US") == "en-US-Wavenet-D");
+    CHECK(rig.find("voice-en-US-Wavenet-D")->property("chosen").toBool());
+    CHECK_FALSE(rig.find("voice-en-US-Wavenet-F")->property("chosen").toBool());
+    CHECK(row->property("value").toString() == "Google, US D");
+    REQUIRE(QTest::qWaitFor([&] { return FakeSound::last() && FakeSound::last()->played.size() == 1; }, 5000));
+    CHECK(google.bodies.back()["voice"]["name"] == "en-US-Wavenet-D");
+    rig.touch("voiceOfDevice");
+    CHECK_FALSE(gui::GoogleSpeaker::isWanted());
+    CHECK(rig.find("voiceOfDevice")->property("chosen").toBool());
+    CHECK_FALSE(rig.find("voice-en-US-Wavenet-D")->property("chosen").toBool());
+    CHECK(FakeSound::last()->now == gui::Sound::Over);
+    CHECK(row->property("value").toString() == "This device's");
+}
 
 TEST_CASE("what the server has translated this month, in the settings and on the storage page")
 {
