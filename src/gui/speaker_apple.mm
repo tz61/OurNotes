@@ -31,10 +31,10 @@
 namespace {
 
 // AVSpeechUtterance's rate goes from 0 to 1 and is not in proportion to how fast it speaks. 0.5: as
-// fast as the voice speaks by itself. (iOS and macOS alike)
+// fast as the voice speaks by itself. As measured with an English voice on macOS 26
 float appleRate(double speed)
 {
-    struct { double speed; float rate; } const known[] = {{0.5, 0.30f}, {0.75, 0.42f}, {1, 0.5f}, {1.25, 0.53f}, {1.5, 0.555f}, {1.75, 0.58f}, {2, 0.6f}, {2.5, 0.645f}, {3, 0.69f}};
+    struct { double speed; float rate; } const known[] = {{0.5, 0.f}, {0.67, 0.15f}, {0.77, 0.3f}, {0.91, 0.43f}, {1, 0.5f}, {1.12, 0.525f}, {1.29, 0.55f}, {1.43, 0.575f}, {1.59, 0.6f}, {1.83, 0.65f}, {2.11, 0.7f}, {2.49, 0.75f}, {2.81, 0.8f}, {3.12, 0.85f}};
     if (speed <= known[0].speed)
         return known[0].rate;
     for (size_t i = 1; i < std::size(known); ++i)
