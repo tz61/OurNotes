@@ -57,9 +57,10 @@ int main(int argc, char** argv)
     } catch (const std::exception& e) {
         QMessageBox::critical(nullptr, "OurNotes", QObject::tr("Could not open the library:\n\n%1").arg(gui::qs(e.what())));
     }
-#ifdef Q_OS_ANDROID
-    // (all is saved. Qt unloads libraries, OpenSSL's too, before it calls exit(), which then
-    // calls what they had registered: a crash.)
+#if defined(Q_OS_ANDROID) || defined(Q_OS_IOS)
+    // (all is saved. On Android Qt unloads libraries, OpenSSL's too, before it calls exit(), which
+    // then calls what they had registered: a crash. And on both a thread may still try to reach a
+    // server, see SyncController's end.)
     std::_Exit(result);
 #endif
     return result;
