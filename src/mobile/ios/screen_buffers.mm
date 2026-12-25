@@ -8,10 +8,11 @@
 namespace on::mobile {
 
 // A window has three pictures of the screen, 37 MB on a phone, and keeps them behind other apps. A
-// layer whose size is another lets them go when it is asked for new ones; the one seen last stays with
-// the system (iPhone 17, iOS 26: 12 MB). Qt gives the layer the right size with the first picture it
-// draws. Not at once: the system still takes a picture of the app, for the list of those that are open.
-// (It would stop the app before that time without the task.)
+// layer whose size is another lets go of them when it is asked for a new one: all but the one seen last,
+// which is what the screen shows when the app is back, until Qt has drawn (it gives the layer its size
+// again). Nothing may take that one's place: it would be black. Not at once: the system still takes a
+// picture of the app, for the list of those that are open. (It would stop the app before that time
+// without the task.)
 void dropScreenBuffers(QWindow* window, std::function<bool()> stillAway)
 {
     UIView* view = (__bridge UIView*)reinterpret_cast<void*>(window->winId());
@@ -29,14 +30,10 @@ void dropScreenBuffers(QWindow* window, std::function<bool()> stillAway)
           [CATransaction setDisableActions:YES];
           CAMetalLayer* layer = (CAMetalLayer*)seen.layer;
           layer.drawableSize = CGSizeMake(1, 1);
-          layer.contents = nil;
           [CATransaction commit];
           [CATransaction flush];
-          for (int i = 0; i < 3; ++i) {
-              @autoreleasepool {
-                  [[layer nextDrawable] present];
-              }
-              [CATransaction flush];
+          @autoreleasepool {
+              (void)[layer nextDrawable];
           }
       }
       if (task != UIBackgroundTaskInvalid)

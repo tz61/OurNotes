@@ -159,6 +159,13 @@ Reader::Reader(QObject* parent) : QObject(parent), model_(this), main_(kPageCach
     });
     readAloud_ = new gui::ReadAloud(this);
     connect(readAloud_, &gui::ReadAloud::stateChanged, this, &Reader::voiceChanged);
+    connect(readAloud_, &gui::ReadAloud::stateChanged, this, [this] {
+        // (paused on the locked screen: the system stops the app in a moment, with what it holds then)
+        if (behind_ && doc_ && readAloud_->state() != gui::ReadAloud::Reading) {
+            doc_->releaseMemory();
+            gui::releaseFreedMemory();
+        }
+    });
     connect(readAloud_, &gui::ReadAloud::moved, this, &Reader::spoken);
     connect(readAloud_, &gui::ReadAloud::speedChanged, this, &Reader::speedChanged);
     connect(readAloud_, &gui::ReadAloud::failed, this, &Reader::failed);
