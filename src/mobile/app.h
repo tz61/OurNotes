@@ -62,6 +62,8 @@ class App : public QObject {
     // ones (black .. gray). The desktop's page colour, by how bright it is.
     Q_PROPERTY(int lightBrightness READ lightBrightness WRITE setLightBrightness NOTIFY brightnessChanged)
     Q_PROPERTY(int darkBrightness READ darkBrightness WRITE setDarkBrightness NOTIFY brightnessChanged)
+    Q_PROPERTY(qreal readAloudSpeed READ readAloudSpeed WRITE setReadAloudSpeed NOTIFY readAloudSpeedChanged)  // of every PDF
+    Q_PROPERTY(QVariantList readAloudSpeeds READ readAloudSpeeds CONSTANT)  // to choose from
     Q_PROPERTY(bool penOnly READ penOnly WRITE setPenOnly NOTIFY settingsChanged)
     Q_PROPERTY(int appearance READ appearance WRITE setAppearance NOTIFY settingsChanged)  // 0 the system's, 1 light, 2 dark, 3 HUD
     Q_PROPERTY(QVariantList recent READ recent NOTIFY recentChanged)  // the PDFs read last
@@ -189,6 +191,10 @@ public:
     void setLightBrightness(int brightness);
     void setDarkBrightness(int brightness);
     Q_INVOKABLE void keepBrightness();  // in the settings: once it is let go
+    qreal readAloudSpeed() const;
+    void setReadAloudSpeed(qreal speed);
+    QVariantList readAloudSpeeds() const;
+    Q_INVOKABLE void stillReading() { reading_.activity(); }  // without a touch: it is read aloud
     bool penOnly() const;  // a finger scrolls, only a pen draws
     void setPenOnly(bool on);
     QString version() const;
@@ -207,6 +213,7 @@ signals:
     void indexChanged();
     void openCollectionsChanged();
     void brightnessChanged();
+    void readAloudSpeedChanged();
     void libraryChanged();
     void scopeChanged();
     void revisionChanged();

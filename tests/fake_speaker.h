@@ -59,7 +59,7 @@ public:
     }
     bool pause() override { return paused = pauses; }
     void resume() override { paused = false; }
-    void setAwake(bool on) override { awake = on; }
+    void setUse(Use use) override { awake = use == Use::Reading; }
     bool isSystems() const override { return systems; }
 
     // Says the next word; the end of a text and the beginning of the next go with it. False: all is said

@@ -34,6 +34,7 @@
 #include "gui/app_context.h"
 #include "gui/common.h"
 #include "gui/note_html.h"
+#include "gui/read_aloud.h"
 #include "gui/rich_text_images.h"
 #include "gui/theme.h"
 #include "mobile/accounts.h"
@@ -77,6 +78,7 @@ App::App(QObject* parent) : QObject(parent), items_(this)
     // (black paper smears as it scrolls on a phone's screen, and is hard on the eyes beside it)
     gui::setDefaultPageTones(0, 45);
     connect(&ctx, &AppContext::pageToneChanged, this, &App::brightnessChanged);
+    connect(&ctx, &AppContext::readAloudSpeedChanged, this, &App::readAloudSpeedChanged);
 
     connect(&sync_, &gui::SyncController::started, this, [this] {
         syncStatus_ = tr("Syncing…");
@@ -1062,6 +1064,17 @@ int App::darkBrightness() const { return gui::pageTone(true); }
 void App::setLightBrightness(int brightness) { gui::setPageTone(false, 100 - brightness); }
 void App::setDarkBrightness(int brightness) { gui::setPageTone(true, brightness); }
 void App::keepBrightness() { AppContext::get().config().save(); }
+
+qreal App::readAloudSpeed() const { return gui::ReadAloud::defaultSpeed(); }
+void App::setReadAloudSpeed(qreal speed) { gui::ReadAloud::setDefaultSpeed(speed); }
+
+QVariantList App::readAloudSpeeds() const
+{
+    QVariantList out;
+    for (double speed : gui::ReadAloud::speeds())
+        out << speed;
+    return out;
+}
 
 bool App::penOnly() const { return AppContext::get().config().get("/mobile/penOnly", false).get<bool>(); }
 

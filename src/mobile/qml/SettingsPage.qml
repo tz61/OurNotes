@@ -294,6 +294,23 @@ AppPage {
             }
 
             Card {
+                title: qsTr("Reading Aloud")
+                remark: qsTr("How fast PDFs are read aloud (in a PDF's menu). One that was given a speed of its own keeps it.")
+                Item {
+                    width: parent.width
+                    height: paces.height + 28
+                    Paces {
+                        id: paces
+                        objectName: "readAloudSpeeds"
+                        x: 14
+                        y: 14
+                        width: parent.width - 28
+                        current: App.readAloudSpeed
+                        onChosen: speed => App.readAloudSpeed = speed
+                    }
+                }
+            }
+            Card {
                 title: qsTr("Translation")
                 remark: translating.otherName === "" ? qsTr("Of words chosen in a PDF, by %1.").arg(translating.by)
                     : qsTr("Of words chosen in a PDF, by %1. What is in %2 already is translated into %3.").arg(translating.by).arg(translating.targetName).arg(translating.otherName)

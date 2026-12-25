@@ -23,6 +23,7 @@
 #include "gui/comment_sign.h"
 #include "gui/math_text.h"
 #include "gui/memory.h"
+#include "gui/read_aloud.h"
 #include "gui/sync_controller.h"
 #include "gui/theme.h"
 #include "mobile/share.h"
@@ -156,6 +157,11 @@ Reader::Reader(QObject* parent) : QObject(parent), model_(this), main_(kPageCach
         glance_.close();
         gui::releaseFreedMemory();
     });
+    readAloud_ = new gui::ReadAloud(this);
+    connect(readAloud_, &gui::ReadAloud::stateChanged, this, &Reader::voiceChanged);
+    connect(readAloud_, &gui::ReadAloud::moved, this, &Reader::spoken);
+    connect(readAloud_, &gui::ReadAloud::speedChanged, this, &Reader::speedChanged);
+    connect(readAloud_, &gui::ReadAloud::failed, this, &Reader::failed);
     placeTimer_.setSingleShot(true);
     placeTimer_.setInterval(1500);
     connect(&placeTimer_, &QTimer::timeout, this, &Reader::sharePlace);
@@ -163,6 +169,10 @@ Reader::Reader(QObject* parent) : QObject(parent), model_(this), main_(kPageCach
         connect(app, &QGuiApplication::applicationStateChanged, this, [this](Qt::ApplicationState state) {
             if (state != Qt::ApplicationActive && placeTimer_.isActive())
                 sharePlace();  // (the system may end it while it is away)
+#ifdef Q_OS_ANDROID
+            if (state == Qt::ApplicationSuspended)
+                readAloud_->pause();  // (nothing of the app runs behind others; iOS lets what is heard go on)
+#endif
             // (the system ends it the sooner the more it holds; the textures go with the window's
             // scene, see Session)
             if (state == Qt::ApplicationSuspended && doc_) {
@@ -270,6 +280,7 @@ void Reader::sharePlace()
 void Reader::close()
 {
     ++opening_;  // (one on its way is not wanted any more)
+    readAloud_->setDocument(nullptr);
     if (placeTimer_.isActive())
         sharePlace();
     findTimer_.stop();
@@ -365,6 +376,10 @@ void Reader::receive(std::unique_ptr<pdf::Document> doc, const std::vector<QSize
         glance_.open(doc_->path(), &places_);
         main_.setLook(look_);
         glance_.setLook(look_);
+        readAloud_->setDocument(doc_.get());
+        readAloud_->setTitle(title_);
+        const auto speed = AppContext::get().library().readerState(ss(key_)).value("readAloudSpeed", Json());
+        readAloud_->setOwnSpeed(speed.is_number() ? std::optional<double>(speed.get<double>()) : std::nullopt);
         importEmbedded();
         reload();
     } catch (const std::exception& e) {
@@ -1897,5 +1912,90 @@ void Reader::clearFind()
     findLeft_ = -1;
     emit findChanged();
 }
+
+// --- reading aloud ----------------------------------------------------------------------------------
+
+Reader::Voice Reader::voice() const
+{
+    switch (readAloud_->state()) {
+    case gui::ReadAloud::Reading:
+        return readAloud_->isGettingReady() ? GettingReady : Speaking;
+    case gui::ReadAloud::Paused:
+        return Paused;
+    default:
+        return Silent;
+    }
+}
+
+void Reader::spoken()
+{
+    auto onView = [this](const std::vector<gui::ReadAloud::Place>& places) {
+        QVariantList out;
+        for (auto& place : places)
+            if (place.page < pageCount())
+                out << onDocument(place.page, place.box);
+        return out;
+    };
+    if (auto sentence = onView(readAloud_->sentence()); sentence != spokenSentence_) {
+        spokenSentence_ = sentence;
+        emit spokenSentenceChanged();
+    }
+    if (auto word = onView(readAloud_->word()); word != spokenWord_) {
+        spokenWord_ = word;
+        emit spokenChanged();
+    }
+}
+
+qreal Reader::speed() const { return readAloud_->speed(); }
+bool Reader::ownSpeed() const { return readAloud_->ownSpeed().has_value(); }
+
+void Reader::setSpeed(qreal speed)
+{
+    readAloud_->setSpeed(speed);
+    if (ownSpeed())
+        setOwnSpeed(true);
+}
+
+void Reader::setOwnSpeed(bool own)
+{
+    readAloud_->setOwnSpeed(own ? std::optional<double>(readAloud_->speed()) : std::nullopt);
+    if (!doc_)
+        return;
+    auto& lib = AppContext::get().library();
+    auto state = lib.readerState(ss(key_));
+    if (own)
+        state["readAloudSpeed"] = readAloud_->speed();
+    else
+        state.erase("readAloudSpeed");
+    lib.setReaderState(ss(key_), state);
+}
+
+void Reader::readAloud(const QRectF& seen)
+{
+    if (!doc_)
+        return;
+    const int page = pageAt(seen.top() + seen.height() * 0.3);
+    readAloud_->startIn(page, seen.translated(-places_[page].topLeft()));
+}
+
+bool Reader::readAloudAt(qreal x, qreal y)
+{
+    if (!doc_)
+        return false;
+    const int page = pageAt(y);
+    return readAloud_->startAt(page, QPointF(x, y) - places_[page].topLeft());
+}
+
+void Reader::readSelectionAloud()
+{
+    const auto from = selection_;
+    clearSelection();
+    if (doc_ && from.from >= 0)
+        readAloud_->start(from.page, from.from);
+}
+
+void Reader::pauseReading() { readAloud_->toggle(); }
+void Reader::stepReading(int by) { readAloud_->step(by); }
+void Reader::endReading() { readAloud_->stop(); }
 
 } // namespace on::mobile

@@ -36,8 +36,10 @@ public:
     // Within a word, to go on from there. False: this one cannot, stop it and say the rest again
     virtual bool pause() { return false; }
     virtual void resume() {}
-    // A phone: the screen stays on; what is read, for the lock screen
-    virtual void setAwake(bool) {}
+    // A phone: the screen stays on while it is read, and the sound is the app's own until the end;
+    // what is read, for the lock screen
+    enum class Use { None, Paused, Reading };
+    virtual void setUse(Use) {}
     virtual void setTitle(const QString&) {}
 
     // Where the words of a text are: offset and length. Chinese and Japanese, written without
