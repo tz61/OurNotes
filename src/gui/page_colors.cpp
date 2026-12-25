@@ -381,7 +381,7 @@ Photos findPhotos(const QImage& page, double scale, const std::vector<pdf::Rect>
         if ((g.share < 0.08 || (g.share < 0.3 && g.edge < 0.35)) && (g.shades > 0.35 || g.share + g.edge < 0.1) && g.flat < 0.3 &&
             px.width() > 16 && px.height() > 16) {
             photos.push_back(px);
-            box(px);
+            found.boxes.push_back(r);  // (its own edges, not those of the pixels it touches)
         } else {
             areas.push_back(px);
         }
@@ -645,6 +645,86 @@ QColor toneVeil(bool dark, int from, int to)
     return veil;
 }
 
+std::vector<QRectF> keptParts(const PageLook& look, const Photos& photos, const std::vector<pdf::Rect>& pictures, pdf::Size size)
+{
+    std::vector<QRectF> parts;
+    auto add = [&](const pdf::Rect& r) { parts.emplace_back(QPointF(r.x0, r.y0), QPointF(r.x1, r.y1)); };
+    if (!look.adapt) {
+        for (auto& r : pictures)
+            if (!coversPage(r, size))
+                add(r);
+    } else if (look.dark || !look.dimPictures) {
+        for (auto& r : photos.boxes)
+            add(r);
+    }
+    return parts;
+}
+
+namespace {
+
+// The rim of a photo that stands on white: its outermost pixels are mixed with the white around it,
+// and would be a light line about it on dark paper (or, adapted, about a dark one). They are mixed
+// with the paper instead, as much as they were with the white. How much is told where the photo is
+// dark; where it is light, it is what it is elsewhere on that side.
+void mendRim(QImage& image, const QImage& original, const QRect& box, const QColor& paper, const PhotoPixels& kept)
+{
+    constexpr int out = 2, in = 1, beside = 3;  // pixels: to both sides of the edge; where it is surely photo, surely white
+    if (box.width() < 8 || box.height() < 8)
+        return;
+    const QRect all = image.rect();
+    const int ground[3] = {paper.red(), paper.green(), paper.blue()};
+    auto light = [](const uchar* px) { return (px[0] * 54 + px[1] * 183 + px[2] * 19) >> 8; };
+    auto was = [&](QPoint p) { return original.constScanLine(p.y()) + p.x() * 3; };
+    auto side = [&](QPoint from, QPoint along, int length, QPoint inwards) {  // `from`: the edge's first pixel inside
+        std::array<std::vector<int>, out + in + 1> shares;
+        // the photo there; at a corner, a little along: beside it is the other side's rim
+        auto photoAt = [&](int n) { return from + along * std::clamp(n, beside, length - 1 - beside) + inwards * beside; };
+        auto shareOf = [&](QPoint p, int dark) { return std::clamp((255 - light(was(p))) * 256 / (255 - dark), 0, 256); };
+        std::vector<int> white;  // where there is white beside it
+        for (int n = 0; n < length; ++n) {
+            const QPoint at = from + along * n, inner = photoAt(n), outer = at - inwards * beside;
+            if (!all.contains(at) || !all.contains(inner) || !all.contains(outer) || least(was(outer)) < 250)
+                continue;
+            white.push_back(n);
+            if (const int dark = light(was(inner)); dark < 150)
+                for (int k = -out; k <= in; ++k)
+                    shares[k + out].push_back(shareOf(at + inwards * k, dark));
+        }
+        if (shares[0].size() < 4)
+            return;  // (a light photo: its rim is hardly seen)
+        std::array<int, out + in + 1> usual;
+        for (size_t k = 0; k < shares.size(); ++k) {
+            auto middle = shares[k].begin() + shares[k].size() / 2;
+            std::nth_element(shares[k].begin(), middle, shares[k].end());
+            usual[k] = *middle;
+        }
+        for (int n : white) {
+            const QPoint at = from + along * n;
+            const uchar* photo = was(photoAt(n));
+            const int dark = light(photo);
+            uchar own[3];
+            kept.apply(photo, own);
+            for (int k = -out; k <= in; ++k) {
+                const QPoint p = at + inwards * k;
+                const int share = dark < 150 ? shareOf(p, dark) : usual[k + out];
+                uchar* to = image.scanLine(p.y()) + p.x() * 3;
+                if (share > 235) {
+                    kept.apply(was(p), to);
+                    continue;
+                }
+                for (int i = 0; i < 3; ++i)
+                    to[i] = uchar((own[i] * share + ground[i] * (256 - share)) >> 8);
+            }
+        }
+    };
+    side(box.topLeft(), {1, 0}, box.width(), {0, 1});
+    side(box.bottomLeft(), {1, 0}, box.width(), {0, -1});
+    side(box.topLeft(), {0, 1}, box.height(), {1, 0});
+    side(box.topRight(), {0, 1}, box.height(), {-1, 0});
+}
+
+} // namespace
+
 void showPage(QImage& image, const PageLook& look, const Photos& photos, const std::vector<pdf::Rect>& pictures, double scale,
               pdf::Size size, pdf::Point origin)
 {
@@ -675,6 +755,7 @@ void showPage(QImage& image, const PageLook& look, const Photos& photos, const s
             for (int i = 0; i < px.width() * 3; i += 3)
                 kept.apply(from + i, to + i);
         }
+        mendRim(image, original, px, pageToneColor(look.dark, look.tone), kept);
     }
     if (photos.cut.empty())
         return;

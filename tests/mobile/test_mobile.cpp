@@ -4782,6 +4782,38 @@ TEST_CASE("reader: how bright the paper is, of dark pages and of light ones, for
     CHECK(rig.find("settingsPage"));
 }
 
+TEST_CASE("reader: while the brightness changes, a picture's white is the paper, and its photo stays")
+{
+    Rig rig;
+    std::string pdf;
+    rig.addPaper("Pictures", 0, &pdf);
+    writePicturesPdf(rig.lib.attachmentFile(rig.library, *rig.lib.item(rig.library, pdf)));
+    rig.openPdf(pdf);
+    rig.reader->setDark(true);
+    auto shownAt = [&](double x, double y) {
+        auto shot = rig.window->grabWindow();
+        return shot.pixelColor(rig.at(x, y) * shot.devicePixelRatio());
+    };
+    auto paperNow = [&] { return gui::pageToneColor(true, gui::pageTone(true)).red(); };
+    REQUIRE(QTest::qWaitFor([&] { return std::abs(shownAt(180, 200).red() - paperNow()) <= 1; }, 5000));
+    QTest::qWait(400);
+    const auto photo = shownAt(300, 200), own = shownAt(200, 480);
+    rig.shot("pictures");
+    for (int brightness : {95, 10}) {
+        CAPTURE(brightness);
+        rig.app->setProperty("darkBrightness", brightness);
+        for (bool drawnAnew : {false, true}) {
+            CAPTURE(drawnAnew);
+            if (drawnAnew)
+                QTest::qWait(900);
+            CHECK(std::abs(shownAt(30, 200).red() - paperNow()) <= 2);
+            CHECK(std::abs(shownAt(180, 200).red() - paperNow()) <= 2);  // (the drawing's white: no block)
+            CHECK(ss(shownAt(300, 200).name()) == ss(photo.name()));
+            CHECK(ss(shownAt(200, 480).name()) == ss(own.name()));
+        }
+    }
+}
+
 TEST_CASE("the collections are closed until one is opened, by a button apart from its name; and when an item was added")
 {
     Rig rig(false);

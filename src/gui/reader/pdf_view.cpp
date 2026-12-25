@@ -422,7 +422,6 @@ void PdfView::open(const fs::path& path)
     hideTranslation();
     cache_.clear();
     links_.clear();
-    pictureRects_.clear();
     photos_ = {};
     startWorker();
     relayout(false);
@@ -460,10 +459,15 @@ void PdfView::startWorker()
 {
     worker_ = std::make_unique<RenderWorker>(path_);
     connect(worker_.get(), &RenderWorker::rendered, this,
-            [this, file = files_](int page, double scale, quint64 generation, bool thumbnail, const PageLook& shown, const QImage& image) {
+            [this, file = files_](int page, double scale, quint64 generation, bool thumbnail, const PageLook& shown, const QImage& image,
+                                    const QList<QRectF>& photos) {
                 if (file == files_)  // (not a page of the file shown before)
-                    onRendered(page, scale, generation, thumbnail, shown, image);
+                    onRendered(page, scale, generation, thumbnail, shown, image, photos);
             });
+    connect(worker_.get(), &RenderWorker::photosFound, this, [this, file = files_](int page, const QList<QRectF>& photos) {
+        if (auto it = cache_.find(page); file == files_ && it != cache_.end() && !it->second.look.changesPage())
+            it->second.photos = photos;
+    });
 }
 
 void PdfView::setReleaseDelays(int imagesMs, int allMs)
@@ -830,7 +834,8 @@ void PdfView::requestRenders()
 
 PageLook PdfView::look() const { return {darkPages_, tone_, adaptColors_, linksMarked_}; }
 
-void PdfView::onRendered(int page, double scale, quint64 generation, bool thumbnail, const PageLook& shown, const QImage& image)
+void PdfView::onRendered(int page, double scale, quint64 generation, bool thumbnail, const PageLook& shown, const QImage& image,
+                         const QList<QRectF>& photos)
 {
     if (shown.dark != darkPages_)
         return;  // rendered before dark mode was switched
@@ -847,7 +852,7 @@ void PdfView::onRendered(int page, double scale, quint64 generation, bool thumbn
         return;  // keep the existing image until the right one arrives
     QImage img = image;
     img.setDevicePixelRatio(devicePixelRatioF());
-    cache_[page] = {img, scale, shown};
+    cache_[page] = {img, scale, shown, photos};
     auto [first, last] = visiblePages();
     if (page >= first && page <= last)
         viewport()->update(pageRects_[page].translated(-scrollOffset()).toAlignedRect());
@@ -940,8 +945,8 @@ void PdfView::paintEvent(QPaintEvent*)
         if (it != cache_.end() && it->second.look.tone != tone_) {  // the slider moves: the paper at once
             p.save();
             QRegion paper(r.toAlignedRect());
-            for (auto& picture : pictureRects(i))
-                paper -= QRegion(toView(i, picture).toAlignedRect());
+            for (auto& photo : it->second.photos)
+                paper -= QRegion(toView(i, photo).toRect());
             p.setClipRegion(paper);
             p.fillRect(r, toneVeil(darkPages_, it->second.look.tone, tone_));
             p.restore();
@@ -1971,23 +1976,6 @@ void PdfView::goForward()
 }
 
 QWidget* PdfView::linkPreview() const { return linkPreview_; }
-
-const std::vector<QRectF>& PdfView::pictureRects(int page)
-{
-    auto it = pictureRects_.find(page);
-    if (it != pictureRects_.end())
-        return it->second;
-    std::vector<QRectF> rects;
-    try {
-        double area = pageSizes_[page].width() * pageSizes_[page].height();
-        for (auto& r : doc_->imageRects(page))
-            if (double(r.width()) * r.height() <= 0.75 * area)
-                rects.push_back(toQ(r));
-    } catch (const std::exception&) {
-        // (none known: the page colour over all of it)
-    }
-    return pictureRects_[page] = std::move(rects);
-}
 
 std::pair<int, int> PdfView::pageLinkAt(QPointF pos)
 {

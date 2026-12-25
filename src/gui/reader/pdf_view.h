@@ -206,6 +206,7 @@ private:
         QImage image;
         double scale = 0;
         PageLook look;
+        QList<QRectF> photos;  // on it (page points)
     };
 
     // geometry
@@ -225,7 +226,8 @@ private:
     // MuPDF caches; they come back when it is shown again.
     void releaseMemory();
     void startWorker();
-    void onRendered(int page, double scale, quint64 generation, bool thumbnail, const PageLook& shown, const QImage& image);
+    void onRendered(int page, double scale, quint64 generation, bool thumbnail, const PageLook& shown, const QImage& image,
+                    const QList<QRectF>& photos);
     PageLook look() const;  // as the pages are to be shown
 
     // annotations
@@ -361,11 +363,6 @@ private:
     QTimer linkPreviewTimer_;
     QTimer previewLeaveTimer_;  // the mouse left the link: hidden, unless it went into the preview
     int previewPage_ = -1, previewIndex_ = -1;  // the link the mouse rests on
-
-    // where pictures are drawn on a page (page points), which the page colour leaves as they
-    // are; one over most of the page (a scan) is its paper
-    const std::vector<QRectF>& pictureRects(int page);
-    std::map<int, std::vector<QRectF>> pictureRects_;
 
     int placePage_ = -1;  // a place shown (showPlace), fading
     QRectF place_;

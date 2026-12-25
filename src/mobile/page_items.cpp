@@ -1,6 +1,7 @@
 #include "mobile/page_items.h"
 
 #include <QQuickWindow>
+#include <QRegion>
 #include <QSGFlatColorMaterial>
 #include <QSGGeometryNode>
 #include <QSGSimpleRectNode>
@@ -16,13 +17,50 @@ namespace on::mobile {
 
 namespace {
 
-struct PageNode : QSGNode {
+// (Nodes whose children come and go are transform nodes: Qt's software renderer, of the tests,
+// would place a child added to a plain one as if the page were at the window's corner.)
+
+// A colour over a part of the page, but for the photos on it
+struct VeilNode : QSGTransformNode {
+    void set(const QRectF& over, const QColor& color, const std::vector<QRectF>& photos)
+    {
+        if (over == over_ && color == color_ && photos == photos_)
+            return;
+        over_ = over;
+        color_ = color;
+        photos_ = photos;
+        while (auto* child = firstChild()) {
+            removeChildNode(child);
+            delete child;
+        }
+        if (over.isEmpty() || color.alpha() == 0)
+            return;
+        if (photos.empty()) {
+            appendChildNode(new QSGSimpleRectNode(over, color));
+            return;
+        }
+        constexpr int finer = 4;  // (parts of a pixel)
+        auto whole = [](const QRectF& r) { return QRectF(r.topLeft() * finer, r.size() * finer).toRect(); };
+        QRegion rest(whole(over));
+        for (auto& photo : photos)
+            rest -= whole(photo);
+        for (const QRect& r : rest)
+            appendChildNode(new QSGSimpleRectNode(QRectF(QPointF(r.topLeft()) / finer, QSizeF(r.size()) / finer), color));
+    }
+
+private:
+    QRectF over_;
+    QColor color_;
+    std::vector<QRectF> photos_;
+};
+
+struct PageNode : QSGTransformNode {
     QSGSimpleRectNode paper;
     QSGSimpleTextureNode* image = nullptr;
     QSGSimpleTextureNode* detail = nullptr;
     QRectF detailPlace;
     // over each: until it is there in the brightness chosen since (gui::toneVeil)
-    QSGSimpleRectNode veil, detailVeil;
+    VeilNode veil, detailVeil;
 
     PageNode()
     {
@@ -134,10 +172,15 @@ QSGNode* PageItem::updatePaintNode(QSGNode* old, UpdatePaintNodeData*)
         qreal s = width() / reader_->places()[page_].width();
         node->detail->setRect(QRectF(node->detailPlace.topLeft() * s, node->detailPlace.size() * s));
     }
-    auto cover = [&](QSGSimpleRectNode& veil, QSGSimpleTextureNode* over, bool detail) {
+    std::vector<QRectF> photos;
+    if (reader_ && !small_ && page_ >= 0 && page_ < reader_->pageCount()) {
+        const qreal s = width() / reader_->places()[page_].width();
+        for (auto& r : reader_->photosOf(page_))
+            photos.emplace_back(r.topLeft() * s, r.size() * s);
+    }
+    auto cover = [&](VeilNode& veil, QSGSimpleTextureNode* over, bool detail) {
         const auto color = over && reader_ ? gui::toneVeil(dark, reader_->toneOf(page_, small_, detail), tone) : QColor(0, 0, 0, 0);
-        veil.setRect(color.alpha() > 0 ? over->rect() : QRectF());
-        veil.setColor(color);
+        veil.set(over ? over->rect() : QRectF(), color, photos);
     };
     cover(node->veil, node->image, false);
     cover(node->detailVeil, node->detail, true);

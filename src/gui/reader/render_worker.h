@@ -35,7 +35,10 @@ public:
     void addRequests(const std::deque<Request>& requests);
 
 signals:
-    void rendered(int page, double scale, quint64 generation, bool thumbnail, const on::gui::PageLook& look, const QImage& image);
+    void rendered(int page, double scale, quint64 generation, bool thumbnail, const on::gui::PageLook& look, const QImage& image,
+                  const QList<QRectF>& photos);  // photos: where they are (page points)
+    // Where they are on a page that was told without them, as it is shown as it is.
+    void photosFound(int page, const QList<QRectF>& photos);
 
 private:
     void run();

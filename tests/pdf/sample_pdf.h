@@ -48,6 +48,40 @@ inline void writeManyPagesPdf(const on::fs::path& path, int pages)
     std::ofstream(path, std::ios::binary) << pdf;
 }
 
+// A page with two pictures: a drawing on white, 72..372 wide and 100..300 from the top, with a
+// green bar (100..140, 140..280) and a dark photo (220..350, 140..260) in it; and a photo of its
+// own whose edges lie between the pixels (72.4..272.4, 400.3..550.3).
+inline void writePicturesPdf(const on::fs::path& path)
+{
+    auto photo = [](int x, int y) {
+        const int grain = (x * 7919 + y * 104729 + x * y * 31) % 17 - 8;
+        return std::string{char(40 + x / 5 + grain), char(30 + y / 5 + grain), char(50 + (x + y) / 9 + grain)};
+    };
+    std::string drawing, own;
+    for (int y = 0; y < 400; ++y)
+        for (int x = 0; x < 600; ++x)
+            drawing += x >= 296 && x < 556 && y >= 80 && y < 320  ? photo(x - 296, y - 80)
+                       : x >= 56 && x < 136 && y >= 80 && y < 360 ? std::string("\x10\x90\x40")
+                                                                  : std::string("\xff\xff\xff");
+    for (int y = 0; y < 300; ++y)
+        for (int x = 0; x < 400; ++x)
+            own += photo(x, y);
+    auto picture = [](int id, int wide, int high, const std::string& pixels) {
+        return std::to_string(id) + " 0 obj << /Type /XObject /Subtype /Image /Width " + std::to_string(wide) + " /Height " +
+               std::to_string(high) + " /ColorSpace /DeviceRGB /BitsPerComponent 8 /Length " + std::to_string(pixels.size()) +
+               " >> stream\n" + pixels + "\nendstream endobj\n";
+    };
+    std::string content = "q 300 0 0 200 72 492 cm /D Do Q\nq 200 0 0 150 72.4 241.7 cm /P Do Q\n";
+    std::string pdf = "%PDF-1.4\n1 0 obj << /Type /Catalog /Pages 2 0 R >> endobj\n"
+                      "2 0 obj << /Type /Pages /Kids [3 0 R] /Count 1 >> endobj\n"
+                      "3 0 obj << /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Contents 4 0 R "
+                      "/Resources << /XObject << /D 5 0 R /P 6 0 R >> >> >> endobj\n4 0 obj << /Length " +
+                      std::to_string(content.size()) + " >> stream\n" + content + "endstream endobj\n" +
+                      picture(5, 600, 400, drawing) + picture(6, 400, 300, own) +
+                      "xref\n0 7\n0000000000 65535 f \ntrailer << /Size 7 /Root 1 0 R >>\nstartxref\n0\n%%EOF\n";
+    std::ofstream(path, std::ios::binary) << pdf;
+}
+
 // A three-page PDF with links in it: on page 1, "[1]" (72..300 wide at y 700) leads to an
 // entry in the right column of page 3 (x 320, 372 points from its top), set in two columns
 // there; on page 2, "Back to page", in green, leads to the top of page 1.

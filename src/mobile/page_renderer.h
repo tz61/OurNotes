@@ -24,6 +24,7 @@ public:
         double scale = 1;  // pixels per point
         QRectF clip;       // a part of the page (points); null: all of it
         gui::PageLook look;
+        std::vector<QRectF> photos = {};  // told with the image: where they are on the page (points)
 
         bool operator==(const Request& o) const
         {

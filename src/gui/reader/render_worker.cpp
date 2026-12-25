@@ -92,17 +92,34 @@ void RenderWorker::run()
         }
         if (req.page < 0 || req.page >= doc->pageCount())
             continue;
+        bool shown = false;
         try {
             auto img = doc->render(req.page, (float)req.scale, req.look.links, req.look.changesPage() && req.look.adapt);
             QImage image = QImage(img.pixels.data(), img.width, img.height, img.stride, QImage::Format_RGB888).copy();
-            if (req.look.changesPage())
-                showPage(image, req.look, photos.of(*doc, req.page, image, req.scale), doc->imageRects(req.page), req.scale,
-                         doc->pageSize(req.page));
-            emit rendered(req.page, req.scale, req.generation, req.thumbnail, req.look, image);
+            const auto pictures = doc->imageRects(req.page);
+            const auto size = doc->pageSize(req.page);
+            QList<QRectF> kept;
+            auto keep = [&](const Photos& found) {
+                for (auto& part : keptParts(req.look, found, pictures, size))
+                    kept.push_back(part);
+            };
+            if (req.look.changesPage()) {
+                auto& found = photos.of(*doc, req.page, image, req.scale);
+                showPage(image, req.look, found, pictures, req.scale, size);
+                keep(found);
+            }
+            emit rendered(req.page, req.scale, req.generation, req.thumbnail, req.look, image, kept);
+            shown = true;
+            if (!req.look.changesPage() && !req.thumbnail && !pictures.empty()) {
+                keep(photos.of(*doc, req.page, image, req.scale));  // (the page is not kept waiting for it)
+                emit photosFound(req.page, kept);
+            }
         } catch (const std::exception&) {
+            if (shown)
+                continue;
             QImage blank(1, 1, QImage::Format_RGB888);
             blank.fill(pageToneColor(req.look.dark, req.look.tone));
-            emit rendered(req.page, req.scale, req.generation, req.thumbnail, req.look, blank);
+            emit rendered(req.page, req.scale, req.generation, req.thumbnail, req.look, blank, {});
         }
     }
 }

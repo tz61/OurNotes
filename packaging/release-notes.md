@@ -7,7 +7,7 @@
   seen. The ink is a little softer on black and lighter on gray. *Preferences → PDFs* turns it off
 - Charts, formulas and diagrams that are pictures lose their white boxes: their white becomes the
   paper and their black the ink. Photos, renderings and heat maps keep their colours, also those
-  inside a chart, and their whites glare less
+  inside a chart; their whites glare less, and no light line is left about them
 - The same on the phone, where the pages follow the brightness as it moves
 
 **Links in PDFs**

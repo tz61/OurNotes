@@ -319,6 +319,7 @@ void Reader::receive(std::unique_ptr<pdf::Document> doc, const std::vector<QSize
                     if (r.clip.isNull()) {
                         page.image = image;
                         page.look = r.look;
+                        page.photos = r.photos;
                         page.scale = r.scale;
                         page.drawn = {};
                     } else {
@@ -429,6 +430,12 @@ gui::PageLook Reader::lookNow() const
     look.links = gui::highlightPdfLinks();
     look.dimPictures = true;
     return look;
+}
+
+std::vector<QRectF> Reader::photosOf(int page) const
+{
+    auto it = images_.find(page);
+    return it == images_.end() ? std::vector<QRectF>() : it->second.photos;
 }
 
 int Reader::toneOf(int page, bool small, bool detail) const

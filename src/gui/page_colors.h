@@ -75,4 +75,7 @@ QColor pageColor(QColor color, const PageLook& look);  // one colour, so shown
 // tone's gray at once. Transparent when there is nothing to do.
 QColor toneVeil(bool dark, int from, int to);
 
+// Where showPage leaves a page as it is whatever the tone (page points): what the veil is not over.
+std::vector<QRectF> keptParts(const PageLook& look, const Photos& photos, const std::vector<pdf::Rect>& pictures, pdf::Size size);
+
 } // namespace on::gui

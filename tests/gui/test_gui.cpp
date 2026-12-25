@@ -2612,6 +2612,92 @@ TEST_CASE("page colours: a chart is adapted to dark paper, the photos in it and 
     CHECK(shown.pixelColor(500, 100) == QColor(Qt::white));
 }
 
+TEST_CASE("page colours: a photo has no light line about it on dark paper, at any size")
+{
+    app();
+    TempDir tmp;
+    auto file = tmp.path / "pictures.pdf";
+    writePicturesPdf(file);
+    auto doc = pdf::Document::open(file);
+    const auto pictures = doc->imageRects(0);
+    REQUIRE(pictures.size() == 2);
+    PagePhotos photos;
+    PageLook look{true, 25};
+    const auto paper = pageToneColor(true, 25);
+    for (double scale : {1.3, 2.0, 2.7, 4.3}) {
+        CAPTURE(scale);
+        auto img = doc->render(0, (float)scale);
+        QImage page = QImage(img.pixels.data(), img.width, img.height, img.stride, QImage::Format_RGB888).copy();
+        auto& found = photos.of(*doc, 0, page, scale);
+        REQUIRE(found.boxes.size() == 2);
+        showPage(page, look, found, pictures, scale, doc->pageSize(0));
+        int lightest = 0;
+        for (QRectF edge : {QRectF(72.4, 400.3, 200, 150), QRectF(220, 140, 130, 120)})
+            for (int y = int((edge.top() - 4) * scale); y < (edge.bottom() + 4) * scale; ++y)
+                for (int x = int((edge.left() - 4) * scale); x < (edge.right() + 4) * scale; ++x)
+                    lightest = std::max(lightest, qGray(page.pixel(x, y)));
+        CHECK(lightest < 115);  // (the photo's own lightest; its rim half white was about 170)
+        CHECK(page.pixelColor(int(60 * scale), int(450 * scale)) == paper);
+    }
+    // what stays as it is while the slider moves
+    const auto& found = photos.of(*doc, 0);
+    CHECK(keptParts(look, found, pictures, doc->pageSize(0)).size() == 2);
+    look.adapt = false;
+    CHECK(keptParts(look, found, pictures, doc->pageSize(0)).at(0).width() > 299);  // (whole pictures)
+    look = {false, 40};
+    CHECK(keptParts(look, found, pictures, doc->pageSize(0)).size() == 2);
+    look.dimPictures = true;  // (the phone's light pages: they are dimmed with the paper)
+    CHECK(keptParts(look, found, pictures, doc->pageSize(0)).empty());
+}
+
+TEST_CASE("pdf view: while the slider moves, a picture's white is the paper, and its photo stays")
+{
+    app();
+    Env env;
+    TempDir tmp;
+    auto file = tmp.path / "pictures.pdf";
+    writePicturesPdf(file);
+    setPageTone(true, 0);
+    PdfView view;
+    view.resize(900, 1100);
+    view.open(file);
+    view.setDarkPages(true);
+    view.fitPage();
+    view.show();
+    auto shownAt = [&](double x, double y) {
+        auto img = view.viewport()->grab().toImage();
+        return img.pixelColor((view.pageToViewport(0, {x, y}) * img.devicePixelRatio()).toPoint());
+    };
+    REQUIRE(QTest::qWaitFor([&] { return view.renderedPages() > 0 && shownAt(180, 200) == pageToneColor(true, 0); }));
+    const auto photo = shownAt(300, 200), own = shownAt(200, 480);
+    for (int tone : {70, 20}) {  // lighter, and darker
+        setPageTone(true, tone);
+        emit env.context.pageToneChanged();
+        for (bool drawnAnew : {false, true}) {
+            CAPTURE(tone);
+            CAPTURE(drawnAnew);
+            if (drawnAnew)
+                QTest::qWait(500);
+            const int paper = pageToneColor(true, tone).red();
+            CHECK(std::abs(shownAt(30, 200).red() - paper) <= 2);
+            CHECK(std::abs(shownAt(180, 200).red() - paper) <= 2);  // (the drawing's white: no block)
+            CHECK(shownAt(300, 200) == photo);
+            CHECK(shownAt(200, 480) == own);
+        }
+    }
+    setPageTone(true, 0);
+    // light pages as they are, and the slider's first move
+    view.setDarkPages(false);
+    REQUIRE(QTest::qWaitFor([&] { return shownAt(180, 200) == QColor(Qt::white); }));
+    QTest::qWait(300);
+    const auto lit = shownAt(300, 200);
+    setPageTone(false, 60);
+    emit env.context.pageToneChanged();
+    CHECK(std::abs(shownAt(180, 200).red() - pageToneColor(false, 60).red()) <= 2);
+    CHECK(shownAt(300, 200) == lit);
+    setPageTone(false, 0);
+}
+
 TEST_CASE("pdf view: a link up the side whose box cuts its letters is blue all over, and lit under the pointer")
 {
     app();

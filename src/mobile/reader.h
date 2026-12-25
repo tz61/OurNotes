@@ -132,6 +132,7 @@ public:
     // Pages small, for an overview: those shown there, `width` device pixels wide.
     Q_INVOKABLE void showSmall(int first, int last, int width);
     QImage smallImage(int page);  // with its annotations; null: not rendered yet
+    std::vector<QRectF> photosOf(int page) const;  // where its photos are, as far as is known (page points)
     int toneOf(int page, bool small, bool detail) const;  // the page colour its image was rendered for
 
     // --- a finger or pen on the document -----------------------------------------------------
@@ -236,6 +237,7 @@ private:
         QRectF detailPlace;
         qreal detailScale = 0;
         gui::PageLook look, detailLook;  // as they were rendered
+        std::vector<QRectF> photos;
     };
     struct Small {
         QImage image;
