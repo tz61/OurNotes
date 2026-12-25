@@ -2526,9 +2526,8 @@ TEST_CASE("pdf view: links' text is blue and bold (in a colour of its own: that 
     QTest::qWait(200);
     marked = inkIn(0, one);
     setHighlightPdfLinks(false);
-    QApplication::processEvents();
+    CHECK(QTest::qWaitFor([&] { return inkIn(0, one).blue == 0; }));
     auto plain = inkIn(0, one);
-    CHECK(plain.blue == 0);
     CHECK(marked.count > plain.count);  // (bold: thicker)
     CHECK(env.config.get("/reader/highlightLinks", true) == false);
     // green of its own: kept, bold
@@ -2536,7 +2535,7 @@ TEST_CASE("pdf view: links' text is blue and bold (in a colour of its own: that 
     REQUIRE(QTest::qWaitFor([&] { return inkIn(1, back).count > 0; }));
     auto green = inkIn(1, back);
     setHighlightPdfLinks(true);
-    QApplication::processEvents();
+    CHECK(QTest::qWaitFor([&] { return inkIn(1, back).count > green.count; }));
     auto greenMarked = inkIn(1, back);
     CHECK(greenMarked.blue == 0);
     CHECK(greenMarked.green > greenMarked.count / 3);
@@ -2550,9 +2549,8 @@ TEST_CASE("pdf view: links' text is blue and bold (in a colour of its own: that 
     REQUIRE(box);
     CHECK(box->isChecked());
     box->setChecked(false);
-    QApplication::processEvents();
     CHECK(!highlightPdfLinks());
-    CHECK(inkIn(1, back).count == green.count);
+    CHECK(QTest::qWaitFor([&] { return inkIn(1, back).count == green.count; }));
 }
 
 TEST_CASE("reader: text highlighted across two pages is one annotation, on both (Zotero's nextPageRects)")

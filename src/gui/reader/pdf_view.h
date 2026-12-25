@@ -135,6 +135,7 @@ public:
     // Dark mode for the pages themselves (see darkPdfPages()); follows the theme.
     bool darkPages() const { return darkPages_; }
     void setDarkPages(bool dark);
+    void setLinksMarked(bool on);
 
 signals:
     void darkPagesChanged(bool dark);
@@ -204,16 +205,7 @@ private:
     struct Cached {
         QImage image;
         double scale = 0;
-        // its links' text as marked (paintLinks), made once: each one's part of the image, where it
-        // is on it, its letters (page points) and their height
-        struct MarkedLink {
-            QRect pixels;
-            QImage part;
-            std::vector<QRectF> glyphs;
-            double height = 0;
-        };
-        std::vector<MarkedLink> links;
-        bool linksMarked = false;
+        quint64 generation = 0;  // what it was asked for with
     };
 
     // geometry
@@ -283,10 +275,6 @@ private:
     void paintTextSelection(QPainter& p, int page);
     void paintHighlight(QPainter& p, const QRectF& onView, QColor color) const;
     void paintUnderline(QPainter& p, const QRectF& onView, const QColor& color) const;
-    void paintLinks(QPainter& p, int page, Cached& cached, const QRectF& onView);
-    // each link's letters on a page (the characters with their middle in its box); no text: its box
-    const std::vector<std::vector<QRectF>>& linkGlyphs(int page);
-    std::map<int, std::vector<std::vector<QRectF>>> linkGlyphs_;
     void showPopup();
     void hidePopup();
     void selectionMade();  // with the select tool: the buttons, and the translation if at once
@@ -309,6 +297,8 @@ private:
     quint64 generation_ = 0;
     double renderDpr_ = 0;  // the devicePixelRatioF() pages were last asked for at
     bool darkPages_ = false;
+    bool linksMarked_ = false;
+    quint64 linksSince_ = 0;  // images asked for before have links marked otherwise
     int tone_ = 0;  // the page colour (pageTone) for darkPages_
     std::map<int, Cached> cache_;
     int lastPage_ = -1;

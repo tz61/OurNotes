@@ -367,11 +367,12 @@ PdfView::PdfView(QWidget* parent) : QAbstractScrollArea(parent)
         emit annotationChanged(data, Json(a->data));
     });
     darkPages_ = darkPdfPages();
+    linksMarked_ = highlightPdfLinks();
     tone_ = pageTone(darkPages_);
     if (auto* ctx = AppContext::tryGet()) {
         connect(ctx, &AppContext::appearanceChanged, this, [this] {
             setDarkPages(darkPdfPages());
-            viewport()->update();  // (links tinted or not)
+            setLinksMarked(highlightPdfLinks());
         });
         connect(ctx, &AppContext::pageToneChanged, this, [this] {
             tone_ = pageTone(darkPages_);
@@ -447,7 +448,6 @@ void PdfView::open(const fs::path& path)
     hideTranslation();
     cache_.clear();
     links_.clear();
-    linkGlyphs_.clear();
     pictureRects_.clear();
     startWorker();
     relayout(false);
@@ -834,7 +834,7 @@ void PdfView::requestRenders()
     std::vector<int> pages;
     for (int i = first; i <= last; ++i) {
         auto it = cache_.find(i);
-        if (it == cache_.end() || std::abs(it->second.scale - want) > 1e-3)
+        if (it == cache_.end() || std::abs(it->second.scale - want) > 1e-3 || it->second.generation < linksSince_)
             pages.push_back(i);
     }
     std::sort(pages.begin(), pages.end(), [&](int a, int b) {
@@ -842,7 +842,7 @@ void PdfView::requestRenders()
     });
     std::deque<RenderWorker::Request> q;
     for (int p : pages)
-        q.push_back({p, want, generation_, false, darkPages_});
+        q.push_back({p, want, generation_, false, darkPages_, linksMarked_});
     worker_->setQueue(std::move(q));
     // drop images far from the viewport
     for (auto it = cache_.begin(); it != cache_.end();) {
@@ -863,12 +863,14 @@ void PdfView::onRendered(int page, double scale, quint64 generation, bool thumbn
     }
     double want = scale_ * devicePixelRatioF();
     auto it = cache_.find(page);
+    if (generation < linksSince_)
+        return;  // (its links not as they are to be: the one on its way is)
     bool exact = std::abs(scale - want) < 1e-3;
     if (!exact && it != cache_.end() && generation < generation_)
         return;  // keep the existing image until the right one arrives
     QImage img = image;
     img.setDevicePixelRatio(devicePixelRatioF());
-    cache_[page] = {img, scale, {}, false};
+    cache_[page] = {img, scale, generation};
     auto [first, last] = visiblePages();
     if (page >= first && page <= last)
         viewport()->update(pageRects_[page].translated(-scrollOffset()).toAlignedRect());
@@ -881,7 +883,7 @@ void PdfView::requestThumbnails(double scale, const std::vector<bool>& have)
     std::deque<RenderWorker::Request> q;
     for (int i = 0; i < pageCount(); ++i)
         if (i >= (int)have.size() || !have[i])
-            q.push_back({i, scale, 0, true, darkPages_});
+            q.push_back({i, scale, 0, true, darkPages_, false});
     worker_->addRequests(q);
 }
 
@@ -919,6 +921,15 @@ void PdfView::setDarkPages(bool dark)
     emit darkPagesChanged(dark);
 }
 
+void PdfView::setLinksMarked(bool on)
+{
+    if (on == linksMarked_)
+        return;
+    linksMarked_ = on;
+    linksSince_ = ++generation_;  // (the pages stay as they are until they are drawn anew)
+    requestRenders();
+}
+
 void PdfView::changeEvent(QEvent* e)
 {
     QAbstractScrollArea::changeEvent(e);
@@ -954,11 +965,9 @@ void PdfView::paintEvent(QPaintEvent*)
             QPointF at(std::round(r.x() * dpr) / dpr, std::round(r.y() * dpr) / dpr);
             p.setRenderHint(QPainter::SmoothPixmapTransform, false);
             p.drawImage(at, it->second.image);
-            paintLinks(p, i, it->second, QRectF(at, QSizeF(it->second.image.size()) / dpr));
             p.setRenderHint(QPainter::SmoothPixmapTransform);
         } else if (it != cache_.end()) {
             p.drawImage(r, it->second.image);  // another zoom's, until this one's arrives
-            paintLinks(p, i, it->second, r);  // (its links as marked meanwhile)
         }
         if (tone_ > 0) {  // the page colour: white (or black) paper towards gray, not the text on
             // it (no lighter, or darker, than the gray) nor the pictures
@@ -1098,120 +1107,6 @@ void PdfView::paintAnnotations(QPainter& p, int page)
             paintCommentBadge(p, commentBadge(a, b), a.color);
         }
     p.restore();
-}
-
-namespace {
-
-// Whether the ink in a part of a page is coloured (most of what is not paper: a link's own
-// colour), or black or gray (on dark pages: white).
-bool colouredInk(const QImage& part, bool darkPages)
-{
-    int ink = 0, coloured = 0;
-    for (int y = 0; y < part.height(); ++y) {
-        auto* line = reinterpret_cast<const QRgb*>(part.constScanLine(y));
-        for (int x = 0; x < part.width(); ++x) {
-            int r = qRed(line[x]), g = qGreen(line[x]), b = qBlue(line[x]);
-            int most = std::max({r, g, b}), least = std::min({r, g, b});
-            if (darkPages ? most < 70 : least > 185)
-                continue;  // (paper, and the edges of letters)
-            ++ink;
-            if (most - least > 60)
-                ++coloured;
-        }
-    }
-    return ink > 0 && coloured * 2 > ink;
-}
-
-} // namespace
-
-// The text of the links on a page marked, and bold: a PDF does not always mark its links (a
-// reference's number, a figure's) apart from its text. Its part of the page (`cached`'s image,
-// drawn over `onView`; another zoom's too, stretched, while the zoom changes): black or gray
-// ink turned blue (on dark pages: the light ink light blue), the paper as it is; ink of a
-// colour of its own kept. Drawn again a pixel to the right, the darker (lighter) of the two
-// kept: thicker strokes. Not over pictures. The parts made once an image (each paint, at
-// every step of a scroll, was milliseconds a page).
-void PdfView::paintLinks(QPainter& p, int page, Cached& cached, const QRectF& onView)
-{
-    if (!highlightPdfLinks())
-        return;
-    const QImage& image = cached.image;
-    double imageScale = cached.scale;
-    if (image.isNull() || imageScale <= 0)
-        return;
-    if (!cached.linksMarked) {
-        if (!links_.count(page))
-            links_[page] = doc_->links(page);
-        QColor ink = darkPages_ ? QColor(150, 190, 255) : QColor(20, 100, 235);
-        auto& glyphs = linkGlyphs(page);
-        for (size_t i = 0; i < links_[page].size() && i < glyphs.size(); ++i) {
-            QRectF area = toQ(links_[page][i].rect);
-            bool onPicture = false;
-            for (auto& picture : pictureRects(page))
-                if (auto common = picture & area; common.width() * common.height() > 0.3 * area.width() * area.height())
-                    onPicture = true;
-            // its letters, whole (not those its box cuts, nor the next line's), and only they
-            QRectF letters;
-            double height = 0;
-            for (auto& g : glyphs[i]) {
-                letters = letters.isNull() ? g : letters.united(g);
-                height += g.height();
-            }
-            QRect pixels = QRectF(letters.topLeft() * imageScale, letters.size() * imageScale).toAlignedRect() & image.rect();
-            if (onPicture || pixels.isEmpty())
-                continue;
-            QImage part = image.copy(pixels).convertToFormat(QImage::Format_RGB32);
-            if (!colouredInk(part, darkPages_)) {  // (screened: black ink blue, white paper white)
-                QPainter q(&part);
-                q.setCompositionMode(darkPages_ ? QPainter::CompositionMode_Multiply : QPainter::CompositionMode_Screen);
-                q.fillRect(part.rect(), ink);
-            }
-            cached.links.push_back({pixels, std::move(part), glyphs[i], height / glyphs[i].size()});
-        }
-        cached.linksMarked = true;
-    }
-    if (cached.links.empty())
-        return;
-    double dpr = devicePixelRatioF(), across = onView.width() / image.width();  // (view units a pixel)
-    auto onScreen = [&](const QRectF& r) {  // page points: where the image has them drawn
-        return QRectF(onView.topLeft() + r.topLeft() * imageScale * across, r.size() * imageScale * across);
-    };
-    p.save();
-    for (auto& link : cached.links) {
-        QPainterPath clip;
-        for (auto& g : link.glyphs)
-            clip.addRect(onScreen(g));
-        QRectF to(onView.topLeft() + QPointF(link.pixels.topLeft()) * across, QSizeF(link.pixels.size()) * across);
-        p.setClipPath(clip);
-        p.setCompositionMode(QPainter::CompositionMode_SourceOver);
-        p.drawImage(to, link.part);
-        // bold: as much thicker as the letters are high (a pixel or more), the darker (lighter) kept
-        p.setCompositionMode(darkPages_ ? QPainter::CompositionMode_Lighten : QPainter::CompositionMode_Darken);
-        int bold = std::clamp(int(std::lround(link.height * imageScale * across * dpr * 0.04)), 1, 4);
-        for (int k = 1; k <= bold; ++k)
-            p.drawImage(to.translated(k / dpr, 0), link.part);
-    }
-    p.restore();
-}
-
-const std::vector<std::vector<QRectF>>& PdfView::linkGlyphs(int page)
-{
-    auto it = linkGlyphs_.find(page);
-    if (it != linkGlyphs_.end())
-        return it->second;
-    auto& text = doc_->text(page);
-    std::vector<std::vector<QRectF>> all;
-    for (auto& link : links_[page]) {
-        QRectF area = toQ(link.rect);
-        std::vector<QRectF> glyphs;
-        for (auto& c : text.chars)
-            if (c.c != ' ' && area.contains(toQ(c.box).center()))
-                glyphs.push_back(toQ(c.box));
-        if (glyphs.empty())  // (no text: the box)
-            glyphs.push_back(area);
-        all.push_back(std::move(glyphs));
-    }
-    return linkGlyphs_[page] = std::move(all);
 }
 
 void PdfView::paintHighlight(QPainter& p, const QRectF& onView, QColor color) const

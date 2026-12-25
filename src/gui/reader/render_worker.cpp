@@ -38,7 +38,7 @@ void RenderWorker::setQueue(std::deque<Request> requests)
             requests.erase(std::remove_if(requests.begin(), requests.end(),
                                           [this](const Request& r) {
                                               return r.page == busy_.page && r.thumbnail == busy_.thumbnail &&
-                                                     r.dark == busy_.dark && std::abs(r.scale - busy_.scale) < 1e-9;
+                                                     r.dark == busy_.dark && r.links == busy_.links && std::abs(r.scale - busy_.scale) < 1e-9;
                                           }),
                            requests.end());
         queue_ = std::move(requests);
@@ -92,7 +92,7 @@ void RenderWorker::run()
         if (req.page < 0 || req.page >= doc->pageCount())
             continue;
         try {
-            auto img = doc->render(req.page, (float)req.scale);
+            auto img = doc->render(req.page, (float)req.scale, req.links);
             QImage image = QImage(img.pixels.data(), img.width, img.height, img.stride, QImage::Format_RGB888).copy();
             if (req.dark)
                 darkenPage(image, doc->imageRects(req.page), req.scale, doc->pageSize(req.page));

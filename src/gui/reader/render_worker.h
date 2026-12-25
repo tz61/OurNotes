@@ -24,6 +24,7 @@ public:
         quint64 generation = 0;
         bool thumbnail = false;
         bool dark = false;  // recolour for dark mode
+        bool links = false;  // the text of links marked
     };
 
     explicit RenderWorker(const fs::path& path, QObject* parent = nullptr);
