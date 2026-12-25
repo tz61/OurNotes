@@ -135,6 +135,7 @@ void RenderWorker::run()
     struct Exact {
         Photos photos;
         double scale = 0;
+        bool dark = false;  // (the bands about them are looked for on dark pages only)
     };
     std::map<int, Exact> exact;
     try {
@@ -166,7 +167,7 @@ void RenderWorker::run()
                 const Photos* found = nullptr;
                 if (req.look.changesPage()) {
                     auto it = exact.find(req.page);
-                    found = it != exact.end() ? &it->second.photos : &photos.of(*doc, req.page);
+                    found = it != exact.end() && it->second.dark == req.look.dark ? &it->second.photos : &photos.of(*doc, req.page);
                 }
                 QList<QRectF> kept;
                 const auto image = renderPart(*doc, req, found, &kept);
@@ -183,15 +184,14 @@ void RenderWorker::run()
             };
             if (req.look.changesPage()) {
                 auto& found = photos.of(*doc, req.page, image, req.scale);
-                const auto edges = showPage(image, req.look, found, pictures, req.scale, size);
+                Photos all;
+                const auto edges = showPage(image, req.look, found, pictures, req.scale, size, {}, &all);
                 keep(edges);
                 if (!req.thumbnail && req.look.adapt && req.scale >= kPhotosScale && !edges.empty()) {
                     if (exact.size() > 8 && !exact.count(req.page))
                         exact.erase(exact.begin());
-                    if (auto& it = exact[req.page]; req.scale >= it.scale) {
-                        it = {found, req.scale};
-                        it.photos.boxes = edges;
-                    }
+                    if (auto& it = exact[req.page]; req.scale >= it.scale || req.look.dark != it.dark)
+                        it = {std::move(all), req.scale, req.look.dark};
                 }
             }
             emit rendered(req.page, req.scale, req.generation, req.thumbnail, req.look, image, kept);

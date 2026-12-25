@@ -40,6 +40,19 @@ struct Photos {
     int columns = 0;
     std::vector<uchar> cut;
     std::vector<std::array<uchar, 3>> grounds;  // (white: all that is about white)
+    // What showPage found out about each box in an image of the whole page. With it `boxes` are taken as
+    // they are: parts of the page, drawn one by one, are alike where they meet.
+    struct About {
+        // left, right, top, bottom, in points:
+        std::array<float, 4> bands{};    // how wide a light frame or shadow about it is
+        std::array<float, 4> soft{};     // how far in its edge is mixed with what is beside it
+        struct Corner {
+            float x = 0, y = 0;              // how far it is round, points; 0: it is not
+            std::array<uchar, 3> ground{};  // what is beside it
+        };
+        std::array<Corner, 4> corners{};  // top left, top right, bottom left, bottom right
+    };
+    std::vector<About> about;
 
     bool isCut(double x, double y) const
     {
@@ -64,8 +77,10 @@ Photos findPhotos(const QImage& page, double scale, const std::vector<pdf::Rect>
 // what glares in them on dark paper.
 // Not adapted, all pictures stay as they are but those that cover most of the page (a scan).
 // Returns where the photos (its boxes) are in the image, exactly: `photos` was found in a small one.
+// `exact`, from an image of the whole page: the same photos with their exact edges and all that is
+// told about them, for its parts.
 std::vector<pdf::Rect> showPage(QImage& image, const PageLook& look, const Photos& photos, const std::vector<pdf::Rect>& pictures,
-                                double scale, pdf::Size size, pdf::Point origin = {});
+                                double scale, pdf::Size size, pdf::Point origin = {}, Photos* exact = nullptr);
 // The same of a page as it was rendered (RGB888).
 std::vector<pdf::Rect> photoEdges(const QImage& page, const Photos& photos, double scale, pdf::Point origin = {});
 // The photos of a document's pages, found as they are first needed (from an image of the whole page

@@ -2735,6 +2735,20 @@ TEST_CASE("page colours: a thin light frame or a soft shadow about a photo is no
             CHECK(std::abs(qGray(shown.pixel(light.left() + 10 * k, light.top() + n)) - inside) < 14);
             CHECK(std::abs(qGray(shown.pixel(light.left() + n, light.top() + 20 * k)) - inside) < 14);
         }
+        // parts of the page, with what was told of the whole of it, are as the whole is
+        Photos exact;
+        auto whole = page;
+        showPage(whole, look, found, pictures, scale, size, {}, &exact);
+        REQUIRE(exact.about.size() == 2);
+        for (QRect part : {QRect(90 * k, 90 * k, 60 * k, 40 * k), QRect(560 * k, 380 * k, 200 * k, 40 * k), QRect(300 * k, 85 * k, 90 * k, 200 * k)}) {
+            auto one = page.copy(part);
+            showPage(one, look, exact, pictures, scale, size, {float(part.x()) / scale, float(part.y()) / scale});
+            int off = 0;
+            for (int y = 0; y < one.height(); ++y)
+                for (int x = 0; x < one.width(); ++x)
+                    off += std::abs(qGray(one.pixel(x, y)) - qGray(whole.pixel(part.x() + x, part.y() + y))) > 12;
+            CHECK(off <= one.width() * one.height() / 200);
+        }
         // on gray light paper a frame is a frame
         shown = page;
         look = {false, 40};
