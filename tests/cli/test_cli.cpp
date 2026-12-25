@@ -1237,6 +1237,134 @@ TEST_CASE("cli: mcp: the protocol, and only the tools that read unless --write")
     CHECK(Json::parse(second)["id"] == 9);
 }
 
+TEST_CASE("cli: mcp: what is too long for one answer comes in parts, of whole entries")
+{
+    constexpr size_t most = 60500;  // (kPart, and what stands about the list)
+    Cli cli;
+    auto& lib = cli.lib;
+    auto mine = lib.defaultLibrary();
+    auto many = jstr(lib.createCollection(mine, "Many"), "key");
+    std::set<std::string> keys;
+    std::string words;
+    for (int i = 0; i < 40; ++i)
+        words += "\u7528\u8a9e ";  // (three bytes each)
+    for (int i = 0; i < 300; ++i)
+        keys.insert(jstr(lib.createItem(mine, Json{{"itemType", "journalArticle"},
+                                                   {"title", "Paper " + std::to_string(i) + " " + words},
+                                                   {"date", "2020"},
+                                                   {"collections", Json::array({many})}}),
+                         "key"));
+    auto one = [&](const std::string& tool, const Json& arguments) {
+        auto r = mcp(cli, {call(1, tool, arguments)});
+        REQUIRE(r.size() == 1);
+        auto [text, error] = answer(r[0]);
+        CHECK(!error);
+        CHECK(text.size() < most);
+        return text;
+    };
+    // every part a whole JSON, and together all of it, each once
+    auto all = [&](const std::string& tool, const char* list, Json arguments, int& parts) {
+        std::vector<Json> out;
+        parts = 0;
+        for (;;) {
+            auto j = Json::parse(one(tool, arguments));
+            ++parts;
+            CHECK(!j[list].empty());
+            for (auto& e : j[list])
+                out.push_back(e);
+            if (!j.contains("next_offset")) {
+                CHECK(j["total"] == out.size());
+                return out;
+            }
+            CHECK(j["next_offset"] == out.size());
+            arguments["offset"] = j["next_offset"];
+            REQUIRE(parts < 50);
+        }
+    };
+    int parts = 0;
+    std::set<std::string> found;
+    auto items = all("search_items", "items", Json{{"limit", 500}}, parts);
+    CHECK(parts > 2);
+    for (auto& i : items)
+        found.insert(jstr(i, "key"));
+    CHECK(items.size() == 300);
+    CHECK(found == keys);
+    CHECK(all("search_items", "items", Json{{"limit", 100}, {"collection", "Many"}}, parts).size() == 300);
+    CHECK(Json::parse(one("search_items", Json{{"offset", 1000}}))["items"].empty());
+    for (auto wrong : {Json(-1), Json("next")}) {
+        auto [said, error] = answer(mcp(cli, {call(1, "search_items", Json{{"offset", wrong}})})[0]);
+        CHECK(error);
+        CHECK(said.find("offset should be") == 0);
+    }
+
+    // annotations; and a PDF's text, in whole pages
+    auto paper = *keys.begin();
+    auto pdfPath = cli.dir.path / "long.pdf";
+    writeManyPagesPdf(pdfPath, 3);
+    auto pdf = jstr(lib.importAttachment(mine, pdfPath, paper), "key");
+    for (int i = 0; i < 250; ++i)
+        lib.createItem(mine, Json{{"itemType", "annotation"},
+                                  {"parentItem", pdf},
+                                  {"annotationType", "highlight"},
+                                  {"annotationText", std::to_string(i) + words},
+                                  {"annotationPageLabel", "1"}});
+    CHECK(all("get_annotations", "annotations", Json{{"key", paper}}, parts).size() == 250);
+    CHECK(parts > 1);
+    auto [code, text] = cli.run({"text", pdf, "--most", "1000"});
+    CHECK(code == 0);
+    CHECK(text.find("[page 3]") != std::string::npos);  // (short pages: all there)
+
+    // notes: their HTML alone, then the longest left out, which their keys give
+    auto book = jstr(lib.createItem(mine, Json{{"itemType", "book"}, {"title", "With long notes"}}), "key");
+    auto note = [&](size_t length, const std::string& title) {
+        return jstr(lib.createItem(mine, Json{{"itemType", "note"}, {"parentItem", book}, {"note", "<p>" + title + "</p><p>" + std::string(length, 'x') + "</p>"}}), "key");
+    };
+    auto small = note(1000, "small"), middle = note(28000, "middle");
+    auto two = Json::parse(one("get_item", Json{{"key", book}}));
+    REQUIRE(two["notes"].size() == 2);
+    CHECK(two["notes"][1].contains("text"));
+    auto large = note(50000, "large");
+    auto three = Json::parse(one("get_item", Json{{"key", book}}));
+    REQUIRE(three["notes"].size() == 3);
+    for (auto& n : three["notes"]) {
+        CHECK_FALSE(n.contains("text"));
+        CHECK(n.contains("html") == (n["key"] != large));
+        CHECK(n.contains("left_out") == (n["key"] == large));
+    }
+    CHECK(jstr(Json::parse(one("get_item", Json{{"key", large}}))["item"], "note").size() > 50000);
+
+    // an export: whole entries, each once; and what fits is as it was
+    for (auto [format, start] : {std::pair<std::string, std::string>{"bibtex", "@article{"}, {"ris", "TY  - "}}) {
+        std::string together;
+        size_t offset = 0;
+        for (int n = 0; n < 50; ++n) {
+            auto part = one("export_items", Json{{"collection", "Many"}, {"format", format}, {"offset", offset}});
+            CHECK(part.compare(0, start.size(), start) == 0);
+            auto last = part.rfind("\n(");
+            together += part.substr(0, last);
+            auto next = part.find("next_offset: ", last);
+            CHECK(part.find(" of 300", last) != std::string::npos);
+            if (next == std::string::npos)
+                break;
+            offset = std::stoul(part.substr(next + 13));
+        }
+        CHECK(together == cli.run({"export", "--collection", "Many", "--format", format}).second);
+    }
+    auto same = [&](const std::string& key) {  // (one entry: as it is, however long)
+        return answer(mcp(cli, {call(1, "export_items", Json{{"keys", key}})})[0]).first == cli.run({"export", key}).second;
+    };
+    CHECK(same(*keys.rbegin()));
+    CHECK(same(book));
+    size_t cited = 0;
+    for (size_t offset = 0; offset < 300;) {
+        auto part = one("format_citations", Json{{"collection", "Many"}, {"offset", offset}});
+        auto next = part.find("next_offset: ");
+        cited += std::count(part.begin(), part.end(), '\n');
+        offset = next == std::string::npos ? 300 : std::stoul(part.substr(next + 13));
+    }
+    CHECK(cited >= 300);
+}
+
 TEST_CASE("cli: mcp: items searched and read, a PDF in parts, its annotations, citations")
 {
     Cli cli;
@@ -1284,16 +1412,19 @@ TEST_CASE("cli: mcp: items searched and read, a PDF in parts, its annotations, c
     auto [found, e1] = answer(r[0]);
     CHECK(!e1);
     auto items = Json::parse(found);
-    REQUIRE(items.size() == 1);
-    CHECK(items[0]["key"] == paper);
+    CHECK(items["total"] == 1);
+    CHECK_FALSE(items.contains("next_offset"));
+    REQUIRE(items["items"].size() == 1);
+    CHECK(items["items"][0]["key"] == paper);
 
     auto [limited, e2] = answer(r[1]);
     CHECK(!e2);
-    CHECK(limited.find("(1 of 2 items") != std::string::npos);
-    CHECK(Json::parse(limited.substr(0, limited.find('\n'))).size() == 1);
+    CHECK(Json::parse(limited)["total"] == 2);
+    CHECK(Json::parse(limited)["next_offset"] == 1);
+    CHECK(Json::parse(limited)["items"].size() == 1);
 
     auto [filed, e3] = answer(r[2]);
-    CHECK(Json::parse(filed).size() == 1);
+    CHECK(Json::parse(filed)["items"].size() == 1);
 
     auto [shown, e4] = answer(r[3]);
     CHECK(Json::parse(shown)["item"]["title"] == "Attention Is All You Need");
@@ -1323,7 +1454,8 @@ TEST_CASE("cli: mcp: items searched and read, a PDF in parts, its annotations, c
     CHECK(!unknown.empty());
     auto [none, e12] = answer(r[11]);
     CHECK(!e12);
-    CHECK(none.find("(no items)") != std::string::npos);
+    CHECK(Json::parse(none)["total"] == 0);
+    CHECK(Json::parse(none)["items"].empty());
     auto [bibtex, e13] = answer(r[12]);  // (one key given alone, not in a list)
     CHECK(!e13);
     CHECK(bibtex.find("@article") != std::string::npos);

@@ -140,7 +140,7 @@ Reader::Reader(QObject* parent) : QObject(parent), model_(this)
             // (the sooner the more it holds)
             if (state == Qt::ApplicationSuspended && doc_) {
                 doc_->releaseMemory();
-                for (auto* r : {renderer_.get(), smallRenderer_.get()})
+                for (auto* r : {renderer_.get(), smallRenderer_.get(), glanceRenderer_.get()})
                     if (r)
                         r->releaseMemory();
             }
@@ -240,8 +240,10 @@ void Reader::close()
     findTimer_.stop();
     renderer_.reset();
     smallRenderer_.reset();
+    glanceRenderer_.reset();
     images_.clear();
     small_.clear();
+    glance_.clear();
     model_.reset({});
     places_.clear();
     anns_.clear();
@@ -661,6 +663,40 @@ QImage Reader::smallImage(int page)
     auto it = small_.find(page);
     if (it == small_.end() || !marked(page))
         return it == small_.end() ? QImage() : it->second.image;
+    auto drawn = it->second.image;
+    QPainter painter(&drawn);
+    paint(painter, page, drawn.width() / places_[page].width());
+    return drawn;
+}
+
+void Reader::showGlance(int page, qreal scale)
+{
+    glance_.clear();
+    if (!doc_ || page < 0 || page >= pageCount() || scale <= 0) {
+        if (glanceRenderer_)
+            glanceRenderer_->setQueue({});
+        return;
+    }
+    if (!glanceRenderer_) {
+        glanceRenderer_ = std::make_unique<PageRenderer>(doc_->path());
+        connect(glanceRenderer_.get(), &PageRenderer::rendered, this, [this](const PageRenderer::Request& r, const QImage& image) {
+            glance_[r.page] = {image, r.look};
+            emit glanceChanged(r.page);
+        });
+    }
+    std::deque<PageRenderer::Request> wanted;
+    for (int i = page; i <= page + 1 && i < pageCount(); ++i) {
+        auto size = places_[i].size();
+        wanted.push_back({i, std::min(scale, std::sqrt(kMaxPixels / (size.width() * size.height()))), {}, look_});
+    }
+    glanceRenderer_->setQueue(std::move(wanted));
+}
+
+QImage Reader::glanceImage(int page)
+{
+    auto it = glance_.find(page);
+    if (it == glance_.end() || !marked(page))
+        return it == glance_.end() ? QImage() : it->second.image;
     auto drawn = it->second.image;
     QPainter painter(&drawn);
     paint(painter, page, drawn.width() / places_[page].width());
@@ -1405,16 +1441,43 @@ bool Reader::tap(qreal x, qreal y, qreal reach)
         select({});
         return true;
     }
-    for (auto& link : doc_->links(page)) {
-        if (!toQ(link.rect).adjusted(-3, -3, 3, 3).contains(pt))
-            continue;
-        if (link.page >= 0)
-            emit goTo(pageTop(link.page) + (std::isfinite(link.y) ? link.y : 0));
-        else
-            emit linkTapped(qs(link.uri));
+    if (auto link = linkAt(x, y, reach); !link.isEmpty()) {
+        emit linkTapped(link);
         return true;
     }
     return false;
+}
+
+QVariantMap Reader::linkAt(qreal x, qreal y, qreal reach) const
+{
+    if (!doc_ || places_.empty())
+        return {};
+    const int page = pageAt(y);
+    const QPointF pt = onPage(page, {x, y});
+    // (a citation's number is narrower than a finger)
+    std::optional<pdf::Link> at;
+    qreal nearest = std::max<qreal>(3, reach);
+    for (auto& link : doc_->links(page)) {
+        const auto box = toQ(link.rect);
+        const qreal away = std::hypot(std::max({box.left() - pt.x(), 0.0, pt.x() - box.right()}),
+                                      std::max({box.top() - pt.y(), 0.0, pt.y() - box.bottom()}));
+        if (away < nearest || (away == nearest && !at)) {
+            nearest = away;
+            at = link;
+        }
+    }
+    if (!at)
+        return {};
+    const QVariant box = onDocument(page, toQ(at->rect));
+    if (at->page < 0 || at->page >= pageCount())
+        return {{"box", box}, {"url", qs(at->uri)}};
+    const auto [left, right] = doc_->textAcross(at->page, at->x, at->y);
+    const auto& there = places_[at->page];
+    return {{"box", box},
+            {"page", at->page},
+            {"y", there.top() + (std::isfinite(at->y) ? std::clamp<qreal>(at->y, 0, there.height()) : 0)},
+            {"left", there.left() + left},
+            {"width", right - left}};
 }
 
 void Reader::selectWord(qreal x, qreal y)
@@ -1428,6 +1491,20 @@ void Reader::selectWord(qreal x, qreal y)
     select({});
     selection_ = word_ = {page, a, b};
     emit selectionChanged();
+}
+
+QRectF Reader::selectable() const
+{
+    if (!hasSelection())
+        return {};
+    auto area = places_[selection_.page];
+    auto rects = doc_->text(selection_.page).rectsOf(selection_.from, selection_.from);
+    auto first = rects.empty() ? QRectF() : onDocument(selection_.page, toQ(rects.front()));
+    if (auto column = columnAt(first.center().x(), first.center().y()); column.width() > 0) {
+        area.setLeft(column.left());
+        area.setRight(column.right());
+    }
+    return area;
 }
 
 void Reader::extendSelection(qreal x, qreal y)

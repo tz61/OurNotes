@@ -140,16 +140,21 @@ Reading (always offered):
 |------|---------------|
 | `list_libraries` | your libraries and group libraries |
 | `list_collections` | every collection's path (`FA26/CS8803`), key and number of items |
-| `search_items` | items by words (titles and authors; every field and the notes; or the PDFs' text too), collection, tags, unfiled or in the trash; 50 at a time unless asked for more |
+| `search_items` | items by words (titles and authors; every field and the notes; or the PDFs' text too), collection, tags, unfiled or in the trash; 50 at a time unless asked for more or fewer |
 | `get_item` | one item's fields, notes and attachments |
 | `read_text` | a PDF's text, 20 pages at a time from any page, or a note's |
 | `view_page` | a PDF's page, or a part of it, as a picture with its annotations: figures, tables, scanned pages |
 | `get_annotations` | your highlights, underlines, notes and drawings in an item's PDFs |
-| `reading_time` | how long you read PDFs on your devices, by day and by paper |
+| `reading_time` | how long you read PDFs on your devices, by day and by paper; with `sessions`, when and on which |
 | `list_tags`, `get_related` | tags; the items marked as related |
 | `format_citations` | a bibliography or in-text citations in a style (APA, IEEE, ...) |
 | `export_items` | BibTeX, RIS or CSL JSON |
-| `get_link` | a Markdown link that opens an item, a note or a page in OurNotes |
+| `get_link` | a Markdown link that opens an item, a note or a page in OurNotes: from other apps on the phone and the tablet (since 0.3.8), on the computer from its notes |
+
+An answer holds some 60,000 bytes (about 25,000 tokens, the most that Claude Code takes). What is
+longer comes in parts, always of whole entries: a list has `total` and, where there is more,
+`next_offset`, which the same tool takes as `offset`; a PDF ends at a page and says which. An item's
+notes that are too long together are named, to be asked for by their own keys.
 
 Changing (with `--write`):
 

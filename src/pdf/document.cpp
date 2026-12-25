@@ -1309,6 +1309,38 @@ std::vector<Link> Document::citationLinks(int n, const std::vector<Link>& except
     return out;
 }
 
+std::pair<float, float> Document::textAcross(int page, float x, float y)
+{
+    const auto size = pageSize(page);
+    x = std::isfinite(x) ? x : 0;
+    y = std::isfinite(y) ? std::max(0.f, y) : 0;
+    // the line at the place (nearest it across), and the lines under it beside that one
+    float left = 0, right = size.width, best = 1e9f;
+    auto& lines = text(page).lines;
+    const TextLine* first = nullptr;
+    for (auto& line : lines) {
+        if (line.vertical || line.box.y1 < y - 2 || line.box.y0 > y + 40)
+            continue;
+        float across = x < line.box.x0 ? line.box.x0 - x : x > line.box.x1 ? x - line.box.x1 : 0;
+        float score = 2 * across + std::max(0.f, line.box.y0 - y);
+        if (score < best) {
+            best = score;
+            first = &line;
+        }
+    }
+    if (!first)
+        return {left, right};
+    left = first->box.x0;
+    right = first->box.x1;
+    for (int pass = 0; pass < 2; ++pass)
+        for (auto& line : lines)
+            if (!line.vertical && line.box.y1 >= y && line.box.y0 <= y + 200 && line.box.x0 < right && line.box.x1 > left) {
+                left = std::min(left, line.box.x0);
+                right = std::max(right, line.box.x1);
+            }
+    return {std::max(0.f, left - 8), std::min(size.width, right + 8)};
+}
+
 // --- coordinates ---------------------------------------------------------------------------
 
 // The page is loaded (load()) only the first time: the view converts every annotation's

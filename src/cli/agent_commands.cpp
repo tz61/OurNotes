@@ -417,8 +417,17 @@ int cmdText(Library& lib, Args& args)
     int end = total;
     if (!args.option("--pages").empty())
         end = std::min(total, first + (int)numberOption(args, "--pages", 1, 1, 1e6));
-    for (int i = first; i < end; ++i)
-        std::cout << "[page " << (i + 1) << "]\n" << doc->pageText(i) << "\n";
+    const auto most = (size_t)numberOption(args, "--most", 0, 1000, 1e9);  // bytes, in whole pages (0: all)
+    size_t given = 0;
+    for (int i = first; i < end; ++i) {
+        auto page = "[page " + std::to_string(i + 1) + "]\n" + doc->pageText(i) + "\n";
+        if (most && i > first && given + page.size() > most) {
+            end = i;
+            break;
+        }
+        given += page.size();
+        std::cout << page;
+    }
     if (first > 0 || end < total)  // (a part: where it is in the whole)
         std::cout << "[pages " << (first + 1) << "-" << end << " of " << total << "]\n";
     return 0;

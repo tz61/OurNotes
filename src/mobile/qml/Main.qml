@@ -26,6 +26,7 @@ ApplicationWindow {
         if (where !== "")
             say(qsTr("The library of %1").arg(where))
         comeBack()
+        openLinkThatCame()
     }
 
     // (each page keeps clear of the system's bars itself, so that its colours go under them)
@@ -75,6 +76,64 @@ ApplicationWindow {
     function openPdf(key) { stack.push("ReaderPage.qml", { key: key }) }
     function openMark(key, mark) { stack.push("ReaderPage.qml", { key: key, mark: mark }) }  // at an annotation of it
     function openWords(key, words, page) { stack.push("ReaderPage.qml", { key: key, words: words, wordsPage: page }) }  // found in it
+    // --- links into the library (ournotes://item/...), of notes, PDFs and other apps ------------
+    property string awaited: ""  // one to what is not here yet: it may come with the sync
+    function openLinkThatCame() {
+        const link = App.linkThatCame()
+        if (link === "")
+            return
+        for (const p of popups)
+            if (p && p.visible)
+                p.close()
+        openLink(link)
+    }
+    function openAddress(url) {
+        if (/^ournotes:/i.test(url))
+            openLink(url)
+        else if (/^(https?|mailto):/i.test(url))
+            Qt.openUrlExternally(url)
+    }
+    function openLink(url, synced) {
+        const to = App.whereTo(url)
+        awaited = ""
+        if (to.key === undefined) {
+            if (App.signedIn && !synced && /^ournotes:\/\/item\//i.test(url)) {
+                awaited = url
+                say(qsTr("Not on this device yet: syncing…"))
+                App.sync()
+            } else {
+                say(qsTr("What this link leads to is not in your library"))
+            }
+            return
+        }
+        if (App.libraryId !== to.library)
+            App.libraryId = to.library
+        if (to.kind === "note")
+            openNote(to.key)
+        else if (to.kind === "annotation")
+            openPlace(to.parent, { mark: to.key })
+        else if (to.kind === "attachment" && App.pdfOf(to.key) === to.key)
+            openPlace(to.key, to.mark !== "" ? { mark: to.mark } : to.page > 0 ? { place: { page: to.page - 1, y: to.y } } : {})
+        else if (to.kind === "attachment")
+            openItem(to.key)
+        else
+            openDetails(to.key)
+    }
+    function openPlace(key, where) {  // of a PDF; one that is in front goes there
+        const front = stack.currentItem
+        if (front && front.objectName === "readerPage" && front.key === key)
+            front.turnTo(where)
+        else
+            stack.push("ReaderPage.qml", Object.assign({ key: key }, where))
+    }
+    Connections {
+        target: App
+        function onLinkCame() { window.openLinkThatCame() }
+        function onSyncChanged() {
+            if (window.awaited !== "" && !App.syncing)
+                window.openLink(window.awaited, true)
+        }
+    }
     function openNote(key) { stack.push("NotePage.qml", { key: key }) }
     function newNote(about) {  // of an item, or in the collection shown
         stack.push("NotePage.qml", { parentKey: about, collection: about === "" ? App.collection : "" })

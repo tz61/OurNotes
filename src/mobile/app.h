@@ -102,6 +102,10 @@ public:
     Q_INVOKABLE QString pdfOf(const QString& key) const;
     Q_INVOKABLE QString webOf(const QString& key) const;  // of a web page: its address (webAddress())
     Q_INVOKABLE bool fileHere(const QString& key) const;
+    // Where a link into the library leads: {library, key, kind, parent, page (from 1), y (points from
+    // its top), mark}; empty: to nothing that is here.
+    Q_INVOKABLE QVariantMap whereTo(const QString& link) const;
+    Q_INVOKABLE QString linkThatCame();  // from another app (LinkInbox), once; empty: none
     Q_INVOKABLE QString cover(const QString& pdf) const;  // its first page, small; empty: not here
     // A PDF is read: at `page` of `pages`. {key, title, subtitle, cover, progress} of each in `recent`.
     Q_INVOKABLE void reading(const QString& pdf, int page, int pages);
@@ -198,6 +202,7 @@ public:
     gui::SyncController& controller() { return sync_; }
 
 signals:
+    void linkCame();
     void left();  // the app, for another or for the home screen: what was open has been saved
     void indexChanged();
     void openCollectionsChanged();

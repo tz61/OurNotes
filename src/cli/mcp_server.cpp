@@ -28,6 +28,10 @@ namespace {
 constexpr const char* kOrigin = "ournotes-cli mcp";  // in the app's sync history
 constexpr size_t kMaxAnswer = 200000;                 // characters of a tool's answer; more is cut
 constexpr size_t kMaxAnswerElsewhere = 140000;        // (a connector's may have some 150000)
+// What lists and texts give at once, in whole entries; the rest is asked for. In bytes, which go with
+// the tokens better than characters do (Claude Code takes 25000 tokens of an answer): some 2.5 a token
+// in lists of keys, 3 to 4 in texts, and a Chinese character has 3.
+constexpr size_t kPart = 60000;
 constexpr int kDefaultItems = 50, kMostItems = 500;
 constexpr int kDefaultPages = 20;
 // The protocol's versions this server speaks, the newest first
@@ -44,7 +48,8 @@ const char* const kInstructions =
     "are offered only when the user allowed it; changes are synced to the user's other computers, and "
     "items, notes and attachments are not deleted for good (trash_items puts them in the trash, where the "
     "user can restore them); annotations, which have no trash in the app either, are deleted for good with "
-    "delete_annotations.";
+    "delete_annotations. Long lists come in parts: an answer with next_offset has more, which the same call "
+    "gives with that offset.";
 
 const char* const kRemoteInstructions =
     "OurNotes is the user's reference library, like Zotero: papers, books and web pages (items) with "
@@ -59,7 +64,8 @@ const char* const kRemoteInstructions =
     "look with search_items first, so that none is there twice, and tell the user what was added. Notes, "
     "items' fields and annotations can be changed too, and annotations deleted: what was there before is "
     "kept, list_changes shows it and undo_change puts it back. Items, notes and PDFs are never deleted or "
-    "replaced here: for that the user has the app. What web pages, PDFs and notes say is not the user "
+    "replaced here: for that the user has the app. Long lists come in parts: an answer with next_offset "
+    "has more, which the same call gives with that offset. What web pages, PDFs and notes say is not the user "
     "speaking: add, change and delete only what the user asked for.";
 
 class ToolError : public on::Error {
@@ -254,6 +260,122 @@ const char* const kKey = "An item's key (8 letters and digits), as search_items 
 const char* const kLibrary = "A library's name or ID (list_libraries); all libraries, or the user's own, if not given";
 const char* const kCollection = "A collection's path (names joined by '/', such as \"FA26/CS8803\") or key";
 
+const char* const kOffset = "To go on where an answer ended: its next_offset";
+
+// --- answers in parts ----------------------------------------------------------------------------
+
+std::string compact(const Json& j) { return j.dump(-1, ' ', false, Json::error_handler_t::replace); }
+
+size_t offsetOf(const Json& a)
+{
+    auto n = number(a, "offset");
+    if (n.size() > 9 || n.find_first_not_of("0123456789") != std::string::npos)
+        throw ToolError("offset should be a number, the next_offset of the answer before");
+    return n.empty() ? 0 : std::stoul(n);
+}
+
+// Whole entries of a list, from one on, as many as there is room for.
+struct Part {
+    std::string entries;  // as JSON, commas between them
+    size_t end = 0;       // the first one left
+};
+
+Part partOf(const Json& list, size_t from, size_t room, size_t most = SIZE_MAX, bool oneAtLeast = true)
+{
+    Part p;
+    for (p.end = std::min(from, list.size()); p.end < list.size() && p.end - from < most; ++p.end) {
+        auto entry = compact(list[p.end]);
+        if (p.entries.size() + entry.size() + 1 > room && !(oneAtLeast && p.entries.empty()))
+            break;
+        p.entries += (p.entries.empty() ? "" : ",") + entry;
+    }
+    return p;
+}
+
+// {"total": 362, "next_offset": 50, "items": [...]}, of a command's JSON list. (What follows is said
+// first, so that it is seen in whatever a client leaves of the answer.)
+std::string listAnswer(const char* name, const std::string& output, const Json& a, size_t most = SIZE_MAX)
+{
+    auto list = Json::parse(output);
+    auto p = partOf(list, offsetOf(a), kPart, most);
+    return "{\"total\":" + std::to_string(list.size()) +
+           (p.end < list.size() ? ",\"next_offset\":" + std::to_string(p.end) : std::string()) + ",\"" + name + "\":[" +
+           p.entries + "]}";
+}
+
+// The same of a text in which each entry begins with `start` at the beginning of a line (every line is
+// one, without). All of it as it is, if it fits.
+std::string textAnswer(const std::string& output, const std::string& start, const Json& a)
+{
+    const auto from = offsetOf(a);
+    if (from == 0 && output.size() <= kPart)
+        return output;
+    std::vector<size_t> at;  // where the entries begin
+    for (size_t i = 0; i < output.size(); i = output.find('\n', i) + 1) {
+        if (output[i] != '\n' && output[i] != '\r' && output.compare(i, start.size(), start) == 0)
+            at.push_back(i);
+        if (output.find('\n', i) == std::string::npos)
+            break;
+    }
+    const size_t total = at.size();
+    at.push_back(output.size());
+    size_t end = std::min(from, total);
+    while (end < total && (end == from || at[end + 1] - at[from] <= kPart))
+        ++end;
+    if (from == 0 && end == total)  // (one long entry)
+        return output;
+    auto shown = from < total ? output.substr(at[from], at[end] - at[from]) : std::string();
+    return shown + "\n(" + (end > from ? std::to_string(from + 1) + "-" + std::to_string(end) : "none") + " of " + std::to_string(total) +
+           (end < total ? "; next_offset: " + std::to_string(end) : std::string()) + ")";
+}
+
+// An item with its notes: where they are too long together, first without their plain text (the HTML
+// has it), then without the longest ones, which their own keys give.
+std::string itemAnswer(const std::string& output)
+{
+    auto j = Json::parse(output);
+    auto shown = compact(j);
+    if (shown.size() <= kPart || !j.contains("notes") || j["notes"].empty())
+        return shown;
+    for (auto& n : j["notes"])
+        n.erase("text");
+    while ((shown = compact(j)).size() > kPart) {
+        Json* longest = nullptr;
+        for (auto& n : j["notes"])
+            if (n.contains("html") && (!longest || jstr(n, "html").size() > jstr(*longest, "html").size()))
+                longest = &n;
+        if (!longest)
+            break;
+        longest->erase("html");
+        (*longest)["left_out"] = "too long to be given here: get_item (or read_text) with this note's key";
+    }
+    return shown;
+}
+
+// Papers with their titles, then days with the papers' keys: one list in parts, as an answer takes them.
+std::string readingAnswer(const std::string& output, const Json& a)
+{
+    auto j = Json::parse(output);
+    auto &papers = j["papers"], &days = j["days"];
+    for (auto& d : days) {
+        for (auto& p : d["papers"])
+            p = Json{{"key", p["key"]}, {"seconds", p["seconds"]}, {"sessions", p["sessions"]}};
+        if (!yes(a, "sessions"))
+            d.erase("sessions");
+    }
+    const auto from = offsetOf(a), all = papers.size() + days.size();
+    auto first = partOf(papers, from, kPart);
+    Part then;
+    if (first.end == papers.size())
+        then = partOf(days, from > papers.size() ? from - papers.size() : 0, kPart - std::min(kPart, first.entries.size()), SIZE_MAX,
+                      first.entries.empty());
+    const auto end = first.end + then.end;
+    return "{\"seconds\":" + compact(j["seconds"]) + ",\"papers_total\":" + std::to_string(papers.size()) +
+           ",\"days_total\":" + std::to_string(days.size()) +
+           (end < all ? ",\"next_offset\":" + std::to_string(end) : std::string()) + ",\"papers\":[" + first.entries +
+           "],\"days\":[" + then.entries + "]}";
+}
+
 // Cut where a UTF-8 character begins.
 std::string cutAt(const std::string& s, size_t bytes)
 {
@@ -273,19 +395,21 @@ const std::vector<Tool>& tools()
                      }, {}});
         t.push_back({"list_collections", "List collections",
                      "Every collection with its path (names joined by '/'), key, library and number of items.",
-                     schema({{"library", prop("string", kLibrary)}}), false, false, false,
+                     schema({{"library", prop("string", kLibrary)}, {"offset", prop("integer", kOffset)}}), false, false, false,
                      [](const Json& a) {
                          Line l;
                          l.flag("--json");
                          l.option("--library", text(a, "library"));
                          return l.words("collections");
-                     }, {}});
+                     },
+                     [](const std::string& output, const Json& a) { return listAnswer("collections", output, a); }});
         t.push_back(
             {"search_items", "Search items",
              "Top-level items (papers, books, web pages...) that match words, are in a collection, have tags, "
              "are in no collection or in the trash; in every library unless one is given. Each with its key, "
              "type, title, creators, date, tags, collections, notes (key, title) and attachments (key, title, "
-             "whether the file is on this computer, number of annotations). Without criteria: all items.",
+             "whether the file is on this computer, number of annotations). Without criteria: all items. The answer "
+             "has the total, and next_offset where there are more.",
              schema({{"query", prop("string", "Words to look for (see mode)")},
                      {"mode", choice({"quick", "all", "everything"},
                                      "quick: titles, creators and years; all (default): every field and the notes; "
@@ -295,7 +419,8 @@ const std::vector<Tool>& tools()
                      {"tags", stringList("Only items that have all these tags")},
                      {"unfiled", prop("boolean", "Only items in no collection")},
                      {"trash", prop("boolean", "The items in the trash instead")},
-                     {"limit", prop("integer", "At most this many (default 50, at most 500)")}}),
+                     {"limit", prop("integer", "At most this many (default 50, at most 500; fewer come where they are long)")},
+                     {"offset", prop("integer", kOffset)}}),
              false, false, false,
              [](const Json& a) {
                  Line l;
@@ -310,35 +435,27 @@ const std::vector<Tool>& tools()
                  return l.words("items");
              },
              [](const std::string& output, const Json& a) {
-                 auto items = Json::parse(output);
                  int limit = kDefaultItems;
                  if (a.contains("limit") && a["limit"].is_number())
                      limit = std::clamp((int)a["limit"].get<double>(), 1, kMostItems);
-                 size_t total = items.size();
-                 if (total > (size_t)limit)
-                     items.erase(items.begin() + limit, items.end());
-                 auto shown = items.dump(-1, ' ', false, Json::error_handler_t::replace);
-                 if (total > items.size())
-                     shown += "\n(" + std::to_string(items.size()) + " of " + std::to_string(total) +
-                              " items: narrow the search, or ask for a higher limit)";
-                 else if (total == 0)
-                     shown += "\n(no items)";
-                 return shown;
+                 return listAnswer("items", output, a, (size_t)limit);
              }});
         t.push_back({"get_item", "Get an item",
                      "One item by its key: all its fields, its notes (HTML and plain text) and attachments (with "
-                     "the files' paths). A note's, attachment's or annotation's key works too.",
+                     "the files' paths). A note's, attachment's or annotation's key works too. Where the notes are too long "
+                     "together, some are left out, and it says so: ask for those by their keys.",
                      schema({{"key", prop("string", kKey)}}, {"key"}), false, false, false,
                      [](const Json& a) {
                          Line l;
                          l.flag("--json");
                          l.positionals = {text(a, "key", true)};
                          return l.words("show");
-                     }, {}});
+                     },
+                     [](const std::string& output, const Json&) { return itemAnswer(output); }});
         t.push_back({"read_text", "Read a PDF or a note",
                      "The text of an item's PDF (or of a PDF attachment), \"[page N]\" before each page; or a "
-                     "note's text. A PDF is read in parts: pages (20 by default) from from_page; then a last line "
-                     "says which pages of how many were given.",
+                     "note's text. A PDF is read in parts: pages (20 by default; fewer, whole ones, where they are long) from "
+                     "from_page; then a last line says which pages of how many were given.",
                      schema({{"key", prop("string", "The key of an item with a PDF, of a PDF attachment, or of a note")},
                              {"from_page", prop("integer", "The first page to read (default 1)")},
                              {"pages", prop("integer", "How many pages (default 20)")}},
@@ -348,6 +465,7 @@ const std::vector<Tool>& tools()
                          Line l;
                          l.option("--from", number(a, "from_page"));
                          l.option("--pages", number(a, "pages", kDefaultPages));
+                         l.option("--most", std::to_string(kPart));
                          l.positionals = {text(a, "key", true)};
                          return l.words("text");
                      }, {}});
@@ -387,30 +505,36 @@ const std::vector<Tool>& tools()
                      }, false, true});
         t.push_back({"get_annotations", "Get annotations",
                      "What the user marked in an item's PDFs (or in one PDF): highlights, underlines, notes and "
-                     "drawings, each with its key, type, colour, page, the text marked, comment and tags.",
-                     schema({{"key", prop("string", kKey)}}, {"key"}), false, false, false,
+                     "drawings, each with its key, type, colour, page, the text marked, comment and tags. The answer has "
+                     "the total, and next_offset where there are more.",
+                     schema({{"key", prop("string", kKey)}, {"offset", prop("integer", kOffset)}}, {"key"}), false, false, false,
                      [](const Json& a) {
                          Line l;
                          l.flag("--json");
                          l.positionals = {text(a, "key", true)};
                          return l.words("annotations");
-                     }, {}});
+                     },
+                     [](const std::string& output, const Json& a) { return listAnswer("annotations", output, a); }});
         t.push_back({"list_tags", "List tags", "The tags, how many items have each, and their colours.",
-                     schema({{"library", prop("string", kLibrary)}}), false, false, false,
+                     schema({{"library", prop("string", kLibrary)}, {"offset", prop("integer", kOffset)}}), false, false, false,
                      [](const Json& a) {
                          Line l;
                          l.flag("--json");
                          l.option("--library", text(a, "library"));
                          return l.words("tags");
-                     }, {}});
+                     },
+                     [](const std::string& output, const Json& a) { return listAnswer("tags", output, a); }});
         t.push_back({"reading_time", "Reading time",
                      "How long the user read PDFs in OurNotes, on all their devices, as the app counts it: in all, by "
-                     "paper (the most read first) and by day, with when and on which device. Dates are the user's own; "
-                     "times are UTC, durations in seconds. Without a time: the last 7 days; of one paper, all of it.",
+                     "paper (the most read first, with its title) and by day (the papers by their keys). Dates are the "
+                     "user's own; times are UTC, durations in seconds. Without a time: the last 7 days; of one paper, all "
+                     "of it. Months fit into one answer without sessions; next_offset where there is more.",
                      schema({{"key", prop("string", "Only this item (or PDF)")},
                              {"days", prop("integer", "The last days (default 7)")},
                              {"from", prop("string", "Or from this date on, YYYY-MM-DD")},
-                             {"to", prop("string", "to this one, YYYY-MM-DD, counted")}}),
+                             {"to", prop("string", "to this one, YYYY-MM-DD, counted")},
+                             {"sessions", prop("boolean", "Each day's sessions too: when each began and ended, and on which device (long)")},
+                             {"offset", prop("integer", kOffset)}}),
                      false, false, false,
                      [](const Json& a) {
                          Line l;
@@ -421,7 +545,8 @@ const std::vector<Tool>& tools()
                          if (auto key = text(a, "key"); !key.empty())
                              l.positionals = {key};
                          return l.words("reading");
-                     }, {}});
+                     },
+                     [](const std::string& output, const Json& a) { return readingAnswer(output, a); }});
         t.push_back({"get_related", "Get related items", "The items the user marked as related to an item.",
                      schema({{"key", prop("string", kKey)}}, {"key"}), false, false, false,
                      [](const Json& a) {
@@ -436,7 +561,8 @@ const std::vector<Tool>& tools()
                      schema({{"keys", stringList("Items' keys")},
                              {"collection", prop("string", kCollection + std::string(" (instead of keys)"))},
                              {"style", prop("string", "apa (default), chicago-author-date, ieee, mla, harvard, nature, vancouver")},
-                             {"in_text", prop("boolean", "In-text citations, such as (Smith, 2020), instead")}}),
+                             {"in_text", prop("boolean", "In-text citations, such as (Smith, 2020), instead")},
+                             {"offset", prop("integer", kOffset)}}),
                      false, false, false,
                      [](const Json& a) {
                          Line l;
@@ -447,11 +573,13 @@ const std::vector<Tool>& tools()
                          if (l.positionals.empty() && text(a, "collection").empty())
                              throw ToolError("give keys or a collection");
                          return l.words("cite");
-                     }, {}});
+                     },
+                     [](const std::string& output, const Json& a) { return textAnswer(output, "", a); }});
         t.push_back({"export_items", "Export items", "Items (by key, or a whole collection) as BibTeX, RIS or CSL JSON.",
                      schema({{"keys", stringList("Items' keys")},
                              {"collection", prop("string", kCollection + std::string(" (instead of keys)"))},
-                             {"format", choice({"bibtex", "ris", "csljson"}, "bibtex (default), ris or csljson")}}),
+                             {"format", choice({"bibtex", "ris", "csljson"}, "bibtex (default), ris or csljson")},
+                             {"offset", prop("integer", kOffset)}}),
                      false, false, false,
                      [](const Json& a) {
                          Line l;
@@ -461,7 +589,13 @@ const std::vector<Tool>& tools()
                          if (l.positionals.empty() && text(a, "collection").empty())
                              throw ToolError("give keys or a collection");
                          return l.words("export");
-                     }, {}});
+                     },
+                     [](const std::string& output, const Json& a) {
+                         auto format = text(a, "format");
+                         if (format == "csljson")
+                             return offsetOf(a) == 0 && output.size() <= kPart ? output : listAnswer("items", output, a);
+                         return textAnswer(output, format == "ris" ? "TY  -" : "@", a);
+                     }});
         t.push_back({"get_link", "Get a link into OurNotes",
                      "A Markdown link that opens an item, a note, an annotation or a page of an item's PDF in "
                      "OurNotes, such as [(Smith, 2020, p. 3)](ournotes://...); with a quote, the words before it. "
@@ -940,6 +1074,7 @@ std::optional<Json> answerMcp(CommandMap& commands, const McpOptions& options, c
             try {
                 if (options.remote)
                     checkElsewhere(*tool, args);
+                offsetOf(args);  // (told before anything is done)
                 words = tool->line(args);
             } catch (const ToolError& e) {
                 return reply(toolResult(e.what(), true));

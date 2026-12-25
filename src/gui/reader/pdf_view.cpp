@@ -2103,36 +2103,9 @@ void PdfView::showLinkPreview()
     if (target < 0 || target >= pageCount())
         return;
     QSizeF size = pageSizes_[target];
-    double x = std::isfinite(link.x) ? link.x : 0, y = std::isfinite(link.y) ? std::max<double>(0, link.y) : 0;
-    // as wide as the text there: the line at the place (nearest it across), and the lines
-    // under it beside that one (a reference in one column of two: that column)
-    double left = 0, right = size.width();
-    auto& text = doc_->text(target);
-    const pdf::TextLine* first = nullptr;
-    double best = 1e9;
-    for (auto& line : text.lines) {
-        if (line.vertical || line.box.y1 < y - 2 || line.box.y0 > y + 40)
-            continue;
-        double across = x < line.box.x0 ? line.box.x0 - x : x > line.box.x1 ? x - line.box.x1 : 0;
-        double score = 2 * across + std::max(0.0, line.box.y0 - y);
-        if (score < best) {
-            best = score;
-            first = &line;
-        }
-    }
-    if (first) {
-        left = first->box.x0;
-        right = first->box.x1;
-        for (int pass = 0; pass < 2; ++pass)
-            for (auto& line : text.lines)
-                if (!line.vertical && line.box.y1 >= y && line.box.y0 <= y + 200 && line.box.x0 < right &&
-                    line.box.x1 > left) {
-                    left = std::min<double>(left, line.box.x0);
-                    right = std::max<double>(right, line.box.x1);
-                }
-        left = std::max(0.0, left - 8);
-        right = std::min(size.width(), right + 8);
-    }
+    const double y = std::isfinite(link.y) ? std::max<double>(0, link.y) : 0;
+    const auto across = doc_->textAcross(target, link.x, link.y);  // (as wide as the text there)
+    const double left = across.first, right = across.second;
     // at the page's zoom, unless that is wider than a preview
     double widest = std::clamp(viewport()->width() * 0.6, 260.0, 600.0);
     double scale = std::min(scale_, widest / std::max(1.0, right - left));

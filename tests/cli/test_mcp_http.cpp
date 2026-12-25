@@ -515,12 +515,49 @@ TEST_CASE("mcp over http: how long was read, by day and by paper, on all devices
     REQUIRE(all["days"].size() == 2);
     CHECK(all["days"][0]["date"] == "2026-12-20");
     CHECK(all["days"][0]["seconds"] == 4200);
-    CHECK(all["days"][0]["sessions"][2]["device"] == "phone");
+    CHECK(all["papers_total"] == 2);
+    CHECK(all["days_total"] == 2);
+    CHECK_FALSE(all.contains("next_offset"));
+    CHECK(all["days"][0]["papers"][0] == Json{{"key", one}, {"seconds", 3600}, {"sessions", 2}});
+    CHECK_FALSE(all["days"][0].contains("sessions"));  // (when each was: only asked for)
+    auto when = read({{"from", "2026-12-20"}, {"to", "2026-12-21"}, {"sessions", true}});
+    CHECK(when["days"][0]["sessions"][2]["device"] == "phone");
+    CHECK(when["seconds"] == 4500);
     CHECK(read({{"from", "2026-12-21"}, {"to", "2026-12-21"}})["seconds"] == 300);
     CHECK(read({{"key", two}})["seconds"] == 1500);  // (one paper: whenever it was)
     CHECK(read({{"key", pdf1}})["seconds"] == 3600);
     CHECK(read({{"from", "2020-01-01"}, {"to", "2020-02-01"}})["days"].empty());
     CHECK(has(s.refused("reading_time", {{"from", "yesterday"}}), "YYYY-MM-DD"));
+    // months of it, more than one answer holds: the papers, then the days, each once
+    for (int d = 1; d <= 28; ++d) {
+        auto day = std::string("202611") + (d < 10 ? "0" : "") + std::to_string(d);
+        auto noon = at("2026-11-01T12:00:00Z") + (d - 1) * 86400;
+        for (int i = 0; i < 60; ++i)
+            recordReadingSession(s.computer, lib, day, "pc", "desk", {noon + i * 600, noon + i * 600 + 60, uid, i % 2 ? pdf1 : pdf2, i % 2 ? one : two, "First Paper", {}});
+    }
+    s.sync();
+    Json ask{{"from", "2026-11-01"}, {"to", "2026-12-21"}, {"sessions", true}};
+    std::vector<std::string> dates;
+    size_t papers = 0, parts = 0;
+    for (bool more = true; more && parts < 20; ++parts) {
+        auto text = s.ok("reading_time", ask);
+        CHECK(text.size() < 60500);
+        auto j = Json::parse(text);
+        CHECK(j["seconds"] == 28 * 60 * 60 + 4500);
+        papers += j["papers"].size();
+        for (auto& d : j["days"])
+            dates.push_back(jstr(d, "date"));
+        more = j.contains("next_offset");
+        if (more)
+            ask["offset"] = j["next_offset"];
+    }
+    CHECK(parts > 1);
+    CHECK(papers == 2);
+    CHECK(dates.size() == 30);
+    CHECK(std::set<std::string>(dates.begin(), dates.end()).size() == 30);
+    ask.erase("offset");
+    ask.erase("sessions");
+    CHECK(read(ask)["days"].size() == 30);  // (without when each was: all at once)
     s.token = s.store.createToken("bob", "Claude");  // another user's is none
     CHECK(read({{"from", "2026-12-20"}, {"to", "2026-12-21"}})["seconds"] == 0);
 }

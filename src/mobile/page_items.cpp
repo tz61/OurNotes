@@ -118,14 +118,15 @@ void PageItem::setReader(Reader* reader)
         reader_->disconnect(this);
     reader_ = reader;
     if (reader_) {
-        auto redraw = [this](bool small, int page) {
-            if (small == small_ && (page < 0 || page == page_)) {
+        auto redraw = [this](bool mine, int page) {
+            if (mine && (page < 0 || page == page_)) {
                 changed_ = true;
                 update();
             }
         };
-        connect(reader_, &Reader::pageChanged, this, [redraw](int page) { redraw(false, page); });
-        connect(reader_, &Reader::smallChanged, this, [redraw](int page) { redraw(true, page); });
+        connect(reader_, &Reader::pageChanged, this, [this, redraw](int page) { redraw(!small_ && !glance_, page); });
+        connect(reader_, &Reader::smallChanged, this, [this, redraw](int page) { redraw(small_, page); });
+        connect(reader_, &Reader::glanceChanged, this, [this, redraw](int page) { redraw(glance_, page); });
     }
     changed_ = true;
     update();
@@ -161,8 +162,8 @@ QSGNode* PageItem::updatePaintNode(QSGNode* old, UpdatePaintNodeData*)
     const int tone = gui::pageTone(dark);
     node->paper.setColor(gui::pageToneColor(dark, tone));
     if (changed_ && reader_ && page_ >= 0 && page_ < reader_->pageCount()) {
-        node->set(node->image, window(), small_ ? reader_->smallImage(page_) : reader_->pageImage(page_));
-        if (!small_)
+        node->set(node->image, window(), glance_ ? reader_->glanceImage(page_) : small_ ? reader_->smallImage(page_) : reader_->pageImage(page_));
+        if (!small_ && !glance_)
             node->set(node->detail, window(), reader_->detailImage(page_, &node->detailPlace));
         changed_ = false;
     }
@@ -173,13 +174,13 @@ QSGNode* PageItem::updatePaintNode(QSGNode* old, UpdatePaintNodeData*)
         node->detail->setRect(QRectF(node->detailPlace.topLeft() * s, node->detailPlace.size() * s));
     }
     std::vector<QRectF> photos;
-    if (reader_ && !small_ && page_ >= 0 && page_ < reader_->pageCount()) {
+    if (reader_ && !small_ && !glance_ && page_ >= 0 && page_ < reader_->pageCount()) {
         const qreal s = width() / reader_->places()[page_].width();
         for (auto& r : reader_->photosOf(page_))
             photos.emplace_back(r.topLeft() * s, r.size() * s);
     }
     auto cover = [&](VeilNode& veil, QSGSimpleTextureNode* over, bool detail) {
-        const auto color = over && reader_ ? gui::toneVeil(dark, reader_->toneOf(page_, small_, detail), tone) : QColor(0, 0, 0, 0);
+        const auto color = over && reader_ && !glance_ ? gui::toneVeil(dark, reader_->toneOf(page_, small_, detail), tone) : QColor(0, 0, 0, 0);
         veil.set(over ? over->rect() : QRectF(), color, photos);
     };
     cover(node->veil, node->image, false);
