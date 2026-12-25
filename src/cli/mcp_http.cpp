@@ -32,6 +32,7 @@ namespace {
 
 constexpr size_t kMaxBody = 8u << 20;                    // a message (a note with pictures in it)
 constexpr std::chrono::seconds kSign{10};                // while a tool runs: that it does
+constexpr size_t kMostFiles = 5;                         // PDFs that one note's pictures are of
 constexpr const char* kFilesHere = "files-here.json";    // the PDFs fetched, the last read last
 constexpr const char* kTarget = "server";
 // Browsers say from which page a request is: from another than these it is not Claude's
@@ -146,22 +147,47 @@ struct McpHttpServer::State {
         }
     };
 
-    // What the tool is to read, fetched if it is not here
-    void fetchFor(Library& lib, const std::string& token, const std::string& user, const std::string& tool, const Json& args)
+    // The PDFs that the tool is to read (or the item, or the annotation, that they are of)
+    static std::set<std::string> toRead(const std::string& tool, const Json& args)
     {
-        if (tool != "read_text" && tool != "annotate_pdf" && !(tool == "get_link" && args.contains("page")))
+        std::set<std::string> keys;
+        if (tool == "read_text" || tool == "view_page" || tool == "annotate_pdf" || (tool == "get_link" && args.contains("page")))
+            keys = {jstr(args, "key")};
+        if (tool == "add_note" || tool == "edit_note") {  // places of PDFs, as pictures in the text
+            const auto text = jstr(args, "text");
+            for (size_t at = 0; (at = text.find("pdf:", at)) != std::string::npos; at += 4)
+                if (auto key = text.substr(at + 4, 8); isValidKey(key))
+                    keys.insert(key);
+            if (keys.size() > kMostFiles)
+                throw Error("pictures of at most " + std::to_string(kMostFiles) + " PDFs in one call");
+        }
+        return keys;
+    }
+
+    // Those, if they are not here
+    void fetchFor(Library& lib, const std::string& token, const std::string& user, const std::set<std::string>& keys)
+    {
+        if (keys.empty())
             return;
-        const auto key = jstr(args, "key");
         Files files(folder(user));
+        for (auto& key : keys)
+            fetch(lib, token, key, files);
+        files.keepLast(lib, std::max(options.keptFiles, keys.size()));
+    }
+
+    void fetch(Library& lib, const std::string& token, const std::string& key, Files& files)
+    {
         for (auto& l : lib.libraries()) {
             auto item = lib.item(l.id, key);
+            if (item && jstr(*item, "itemType") == "annotation")  // (its place on the page)
+                item = lib.item(l.id, jstr(*item, "parentItem"));
             if (!item)
                 continue;
             std::vector<Json> pdfs;
             if (jstr(*item, "itemType") == "attachment")
                 pdfs = {*item};
             else
-                pdfs = lib.children(l.id, key, "attachment");
+                pdfs = lib.children(l.id, jstr(*item, "key"), "attachment");
             for (auto& a : pdfs) {
                 if (jstr(a, "contentType") != "application/pdf" || !schema::isStoredLinkMode(jstr(a, "linkMode")) || jbool(a, "deleted"))
                     continue;
@@ -175,7 +201,6 @@ struct McpHttpServer::State {
                 files.read(l.id, jstr(a, "key"));
             }
         }
-        files.keepLast(lib, options.keptFiles);
     }
 
     // --- a message -----------------------------------------------------------------------------
@@ -198,12 +223,13 @@ struct McpHttpServer::State {
         };
         o.before = [&](const std::string& tool, const Json& args) {
             auto lib = open();
+            const auto files = toRead(tool, args);
             try {
                 if (auto it = synced.find(user); it == synced.end() || Clock::now() - it->second > options.fresh) {
                     syncCopy(*lib, token);
                     synced[user] = Clock::now();
                 }
-                fetchFor(*lib, token, user, tool, args);
+                fetchFor(*lib, token, user, files);
             } catch (const std::exception& e) {
                 throw Error(std::string("the user's library cannot be read from the server just now: ") + e.what());
             }

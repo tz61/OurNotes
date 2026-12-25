@@ -81,8 +81,8 @@ Anthropic's own addresses. If you have an [ournotesd server](server.md), `ournot
 --http` beside it is one: you ask for papers on a subject, and those you want are in your
 library with their PDFs, on all your devices.
 
-It offers the tools that read, those that **add** (papers, notes, marks in PDFs,
-collections, tags), and those that change notes, items' fields and annotations or delete
+It offers the tools that read (pages as pictures too), those that **add** (papers, notes, marks
+in PDFs, collections, tags), and those that change notes, items' fields and annotations or delete
 annotations. What was there before such a change is kept on the server (the last 200):
 ask Claude what it changed, or to undo it, and it uses `list_changes` and `undo_change`; what
 you wrote since is not written over unless you say so. Items, notes and PDFs cannot be
@@ -126,6 +126,10 @@ PDFs' text is not offered; reading a PDF is.
 
 `journalctl -u ournotes-mcp` tells which tool was used when, not with what.
 
+Claude does not hand the files of a chat (one you gave it, a PDF it made) to a connector that is
+added by its address. On the phone, *Share → OurNotes* takes such a PDF; or ask for a note
+instead.
+
 ## The tools
 
 Reading (always offered):
@@ -137,6 +141,7 @@ Reading (always offered):
 | `search_items` | items by words (titles and authors; every field and the notes; or the PDFs' text too), collection, tags, unfiled or in the trash; 50 at a time unless asked for more |
 | `get_item` | one item's fields, notes and attachments |
 | `read_text` | a PDF's text, 20 pages at a time from any page, or a note's |
+| `view_page` | a PDF's page, or a part of it, as a picture with its annotations: figures, tables, scanned pages |
 | `get_annotations` | your highlights, underlines, notes and drawings in an item's PDFs |
 | `list_tags`, `get_related` | tags; the items marked as related |
 | `format_citations` | a bibliography or in-text citations in a style (APA, IEEE, ...) |
@@ -151,7 +156,7 @@ Changing (with `--write`):
 | `set_fields` | an item's title, date, abstract, DOI and other fields |
 | `tag_items`, `file_items` | tags added and removed; items put into a collection |
 | `create_collection` | a new collection |
-| `annotate_pdf` | a highlight, underline or note on a passage of a PDF, found by its words |
+| `annotate_pdf` | a highlight, underline or note on a passage of a PDF, found by its words; or an area of a page marked |
 | `edit_annotation` | an annotation's comment or colour |
 | `replace_file` | a PDF's file replaced by a new version (a path on your computer), its annotations, links and page kept; or the previous file put back |
 | `add_items` | items by DOI, arXiv ID, ISBN or PMID (looked up online) |
@@ -160,7 +165,9 @@ Changing (with `--write`):
 
 Notes are written in Markdown; coloured text is `<span style="color: #ff6666">...</span>`
 in it (the app's colours: red `#ff6666`, blue `#2ea8e5`, green `#5fb236`, ...), and
-`<u>`, `<s>`, `<sub>`, `<sup>` work too. To change a note you formatted, Claude reads its
+`<u>`, `<s>`, `<sub>`, `<sup>` work too. A figure or any place of a PDF's page is put in as a picture
+with `![caption](pdf:KEY?page=3&area=72,90,540,300)` (points from the page's top left; without
+`area`, the whole page). To change a note you formatted, Claude reads its
 HTML with `get_item`, changes what it should, and sends it back whole with `format: html`,
 so your colours stay. If the note is open in OurNotes when Claude changes it, Ctrl+Z in
 the note takes the change back (and Ctrl+Shift+Z brings it again), while it stays open.

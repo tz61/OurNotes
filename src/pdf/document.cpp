@@ -1459,6 +1459,18 @@ void Document::exportWithAnnotations(const fs::path& out, const std::vector<Json
 void Document::renderPng(int n, float scale, const Rect& clip, const std::vector<Json>& annotations, bool withPage,
                          const fs::path& out)
 {
+    renderFile(n, scale, clip, annotations, withPage, out, 0);
+}
+
+size_t Document::renderJpeg(int n, float scale, const Rect& clip, const std::vector<Json>& annotations, const fs::path& out,
+                          size_t most)
+{
+    return renderFile(n, scale, clip, annotations, true, out, std::max<size_t>(most, 1));
+}
+
+size_t Document::renderFile(int n, float scale, const Rect& clip, const std::vector<Json>& annotations, bool withPage,
+                          const fs::path& out, size_t mostOfJpeg)
+{
     if (n < 0 || n >= pageCount_)
         throw Error("no page " + std::to_string(n + 1));
     // A separate instance gets the annotations, so the open document stays untouched.
@@ -1482,8 +1494,10 @@ void Document::renderPng(int n, float scale, const Rect& clip, const std::vector
     fz_pixmap* pix = nullptr;
     fz_device* dev = nullptr;
     bool failed = false;
+    size_t bytes = mostOfJpeg + 1;
     fz_var(pix);
     fz_var(dev);
+    fz_var(bytes);
     fz_try(ctx)
     {
         fz_matrix ctm = fz_scale(scale, scale);
@@ -1501,7 +1515,17 @@ void Document::renderPng(int n, float scale, const Rect& clip, const std::vector
         }
         fz_run_page_annots(ctx, page, dev, ctm, nullptr);
         fz_close_device(ctx, dev);
-        fz_save_pixmap_as_png(ctx, pix, file.c_str());
+        if (mostOfJpeg == 0)
+            fz_save_pixmap_as_png(ctx, pix, file.c_str());
+        for (int quality : {88, 75, 60, 45, 35}) {
+            if (bytes <= mostOfJpeg || mostOfJpeg == 0)
+                break;
+            fz_save_pixmap_as_jpeg(ctx, pix, file.c_str(), quality);
+            std::error_code ec;
+            bytes = (size_t)fs::file_size(out, ec);
+            if (bytes > mostOfJpeg)
+                fs::remove(out, ec);
+        }
     }
     fz_always(ctx)
     {
@@ -1511,6 +1535,7 @@ void Document::renderPng(int n, float scale, const Rect& clip, const std::vector
     fz_catch(ctx) { failed = true; }
     if (failed)
         im.fail("cannot draw page " + std::to_string(n + 1) + " into " + file);
+    return bytes;
 }
 
 } // namespace on::pdf

@@ -120,7 +120,8 @@ Annotations (KEY: a PDF, or the item it is under; X,Y: points from the page's to
   note-from-annotations KEY [--to NOTE]
                                     a note quoting an item's, a PDF's, or one annotation
   export-pdf KEY [-o FILE]          a copy of the PDF with its annotations in it
-  render KEY [--page N] [--rect X0,Y0,X1,Y1] [--dpi D] [--no-page] [-o FILE.png]
+  render KEY [--page N] [--rect X0,Y0,X1,Y1] [--dpi D | --fit PIXELS] [--no-page]
+         [-o FILE.png | FILE.jpg [--most BYTES]] [--json]
                                     a page with its annotations as a picture; KEY an
                                     annotation (a doodle): its place on the page, --margin M
                                     around it; --no-page: the annotations alone, on clear

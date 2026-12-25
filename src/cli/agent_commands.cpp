@@ -620,8 +620,14 @@ std::vector<NotePicture> notePictures(Library& lib, const std::string& html, con
                 throw Error("a note shows PNG, JPEG, GIF and SVG pictures: the data: one is none");
             p.file = name.concat(kind);
             writeFileAtomic(p.file, bytes);
+        } else if (startsWith(src, "pdf:")) {
+            p.file = name.concat(".png");
+            int width = pictureOfPage(lib, src.substr(4), p.file);
+            if (p.attrs.find(" width=") == std::string::npos && p.attrs.find(" height=") == std::string::npos)
+                p.attrs += " width=\"" + std::to_string(width) + "\"";
         } else if (confined()) {
-            throw Error("a picture cannot be put in from a file or an address here: give a link to it, or its data (data:image/png;base64,...)");
+            throw Error("a picture cannot be put in from a file or an address here: give a link to it, its data "
+                        "(data:image/png;base64,...), or a place in one of the library's PDFs (pdf:KEY?page=N&area=X0,Y0,X1,Y1)");
         } else if (startsWith(src, "http://") || startsWith(src, "https://")) {
             formats::downloadFile(src, name, false);
             auto kind = pictureKind(readFile(name).substr(0, 512));

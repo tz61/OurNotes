@@ -145,8 +145,9 @@ ournotes-cli rename-tag todo later     # tag-color later red
   `1.` lists (not nested), `>` quotes, code blocks between ```` ``` ````, `---`, tables
   (a header row, a `|---|:-:|--:|` row, then rows of cells; `\|` for a | in a cell),
   `**bold**`, `*italic*`, `` `code` ``, `[links](https://...)`, pictures
-  (`![what it shows](figure.png)`: a PNG, JPEG, GIF or SVG file, a web address or a
-  `data:` URI, stored in the note as the app stores a pasted one), and formulas: `$x^2$`
+  (`![what it shows](figure.png)`: a PNG, JPEG, GIF or SVG file, a web address, a
+  `data:` URI, or a place of a PDF's page, `pdf:KEY?page=3&area=72,90,540,300` (points from
+  its top left; no area: the page), stored in the note as the app stores a pasted one), and formulas: `$x^2$`
   in a line, `$$...$$` on lines of their own, shown as formulas in the app. Coloured text:
   `<span style="color: #ff6666">...</span>` (red; blue `#2ea8e5`, green `#5fb236`, orange
   `#f19837`; `background-color` too); `<u>`, `<s>`, `<sub>`, `<sup>`. Other tags are text.
@@ -181,6 +182,7 @@ To look at annotations as they are drawn, doodles (`ink`) above all, make a pict
 
 ```sh
 ournotes-cli render ABCD2345 --page 3 -o page3.png       # the page with its annotations
+ournotes-cli render ABCD2345 --page 3 --fit 1500 --json -o page3.jpg   # 1500 pixels long; where it is
 ournotes-cli render INK23456 -o doodle.png               # a doodle's place on its page
 ournotes-cli render INK23456 --no-page -o doodle.png     # the doodle alone, on clear
 ```

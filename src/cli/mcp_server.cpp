@@ -1,5 +1,7 @@
 #include "cli/mcp_server.h"
 
+#include <algorithm>
+#include <cmath>
 #include <cstdio>
 #include <functional>
 #include <iostream>
@@ -7,6 +9,7 @@
 #include <sstream>
 #include <streambuf>
 
+#include "core/hash.h"
 #include "core/json.h"
 #include "core/util.h"
 #include "ournotes/version.h"
@@ -125,6 +128,43 @@ std::string commaJoined(const std::vector<std::string>& tags, const char* name)
 // (and there is nothing there), so it is written as Markdown's "\\-" (a dash).
 std::string markdownText(const std::string& s) { return s == "-" ? "\\-" : s; }
 
+// An area of a page: four numbers, as the commands take them ("" when none is given)
+std::string areaText(const Json& a, bool required = false)
+{
+    if (!a.contains("area") || a["area"].is_null()) {
+        if (required)
+            throw ToolError("missing argument: area");
+        return {};
+    }
+    std::string out;
+    if (a["area"].is_array() && a["area"].size() == 4)
+        for (auto& v : a["area"])
+            if (v.is_number())
+                out += (out.empty() ? "" : ",") + v.dump();
+    if (std::count(out.begin(), out.end(), ',') != 3)
+        throw ToolError("area should be four numbers: x0, y0, x1, y1");
+    return out;
+}
+
+std::string base64(const std::string& in)
+{
+    static const char* letters = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+    std::string out;
+    out.reserve((in.size() + 2) / 3 * 4);
+    for (size_t i = 0; i < in.size(); i += 3) {
+        uint32_t n = (uint32_t)(unsigned char)in[i] << 16;
+        if (i + 1 < in.size())
+            n |= (uint32_t)(unsigned char)in[i + 1] << 8;
+        if (i + 2 < in.size())
+            n |= (unsigned char)in[i + 2];
+        out += letters[n >> 18];
+        out += letters[(n >> 12) & 63];
+        out += i + 1 < in.size() ? letters[(n >> 6) & 63] : '=';
+        out += i + 2 < in.size() ? letters[n & 63] : '=';
+    }
+    return out;
+}
+
 // A command line: the command, its options, then (after "--", so that none is taken for an
 // option) the positionals.
 struct Line {
@@ -172,6 +212,7 @@ struct Tool {
     std::function<std::vector<std::string>(const Json&)> line;
     std::function<std::string(const std::string& output, const Json& args)> answer;  // (else the output)
     bool elsewhereOnly = false;  // for a chat at another computer (McpOptions::remote)
+    bool picture = false;        // the command draws one, into a file given it with -o: shown with the answer
 };
 
 Json prop(const char* type, const std::string& description) { return Json{{"type", type}, {"description", description}}; }
@@ -195,11 +236,20 @@ Json schema(Json properties, const std::vector<std::string>& required = {})
     return s;
 }
 
+// (as the chat has them: 150000 characters are the most of an answer, a picture's bytes 4 for 3)
+constexpr int kPictureBytes = 100000;
+constexpr int kPicturePixels = 1568;
+
+const char* const kArea =
+    "Four numbers, x0, y0, x1, y1: the place on the page in points from its top left corner, as view_page tells them";
+
 const char* const kNoteFormat =
     "markdown (default): headings, lists, tables, **bold**, *italic*, links, $formulas$; a colour as "
     "<span style=\"color: #ff6666\">...</span> (the app's: red #ff6666, orange #f19837, yellow #ffd400, "
     "green #5fb236, blue #2ea8e5, purple #a28ae5, magenta #e56eee, gray #aaaaaa; background-color too), "
-    "<u>, <s>, <sub>, <sup>. html: the note's HTML, as get_item gives it";
+    "<u>, <s>, <sub>, <sup>; a figure or any place of a PDF's page as a picture: "
+    "![caption](pdf:KEY?page=3&area=72,90,540,300), KEY the PDF's or its item's, the area in points as "
+    "view_page tells them (without area: the whole page). html: the note's HTML, as get_item gives it";
 const char* const kKey = "An item's key (8 letters and digits), as search_items or get_item gave it";
 const char* const kLibrary = "A library's name or ID (list_libraries); all libraries, or the user's own, if not given";
 const char* const kCollection = "A collection's path (names joined by '/', such as \"FA26/CS8803\") or key";
@@ -301,6 +351,40 @@ const std::vector<Tool>& tools()
                          l.positionals = {text(a, "key", true)};
                          return l.words("text");
                      }, {}});
+        t.push_back({"view_page", "Look at a page of a PDF",
+                     "A page of an item's PDF as a picture, with the annotations on it: for figures, tables, formulas, "
+                     "drawings and scanned pages, which read_text does not give. area shows a part of it, larger; key can be "
+                     "an annotation's too (an area or a drawing the user marked): that place. The answer tells the size of "
+                     "the page in points, to give an area in: to look closer, to mark it (annotate_pdf) or to put it "
+                     "into a note.",
+                     schema({{"key", prop("string", "The key of the item, of its PDF, or of an annotation")},
+                             {"page", prop("integer", "The page (default 1; not for an annotation)")},
+                             {"area", Json{{"type", "array"}, {"items", Json{{"type", "number"}}}, {"minItems", 4}, {"maxItems", 4}, {"description", kArea}}}},
+                            {"key"}),
+                     false, false, false,
+                     [](const Json& a) {
+                         Line l;
+                         l.flag("--json");
+                         l.option("--page", number(a, "page"));
+                         l.option("--rect", areaText(a));
+                         l.option("--fit", std::to_string(kPicturePixels));
+                         l.option("--most", std::to_string(kPictureBytes));
+                         l.positionals = {text(a, "key", true)};
+                         return l.words("render");
+                     },
+                     [](const std::string& out, const Json&) {
+                         auto j = Json::parse(out);
+                         auto n = [](const Json& v) {
+                             char s[32];
+                             std::snprintf(s, sizeof s, "%g", std::round(v.get<double>() * 10) / 10);
+                             return std::string(s);
+                         };
+                         auto& r = j["rect"];
+                         return "Page " + j["page"].dump() + " of " + j["pages"].dump() + ", " + n(j["pageWidth"]) + " by " +
+                                n(j["pageHeight"]) + " points. The picture shows x " + n(r[0]) + " to " + n(r[2]) + ", y " +
+                                n(r[1]) + " to " + n(r[3]) + " (from the page's top left), " + n(j["pixelsPerPoint"]) +
+                                " pixels to a point.";
+                     }, false, true});
         t.push_back({"get_annotations", "Get annotations",
                      "What the user marked in an item's PDFs (or in one PDF): highlights, underlines, notes and "
                      "drawings, each with its key, type, colour, page, the text marked, comment and tags.",
@@ -488,20 +572,29 @@ const std::vector<Tool>& tools()
                      }, {}});
         t.push_back({"annotate_pdf", "Mark a passage in a PDF",
                      "Marks a passage of an item's PDF, found by its words (quote: in any case, on page or on the "
-                     "first page that has them): a highlight (default), an underline, or a note beside it; with a "
+                     "first page that has them): a highlight (default), an underline, or a note beside it; or an area "
+                     "of a page, as a figure (type area, with page and area; view_page shows where); with a "
                      "colour and a comment. Answers with the annotation's key.",
                      schema({{"key", prop("string", "The key of the item (or of its PDF)")},
-                             {"quote", prop("string", "The words to mark, as in the PDF")},
-                             {"type", choice({"highlight", "underline", "note"}, "highlight (default), underline, or note")},
-                             {"page", prop("integer", "The page to look on")},
+                             {"quote", prop("string", "The words to mark, as in the PDF (not for an area)")},
+                             {"type", choice({"highlight", "underline", "note", "area"}, "highlight (default), underline, note, or area")},
+                             {"page", prop("integer", "The page to look on; an area's page")},
+                             {"area", Json{{"type", "array"}, {"items", Json{{"type", "number"}}}, {"minItems", 4}, {"maxItems", 4}, {"description", kArea}}},
                              {"color", prop("string", "yellow (default), red, green, blue, purple, magenta, orange, gray, or #rrggbb")},
                              {"comment", prop("string", "A comment on it")}},
-                            {"key", "quote"}),
+                            {"key"}),
                      true, false, false,
                      [](const Json& a) {
                          Line l;
-                         l.option("--quote", text(a, "quote", true));
-                         l.option("--type", text(a, "type"));
+                         if (text(a, "type") == "area") {
+                             l.option("--type", "image");
+                             l.option("--rect", areaText(a, true));
+                             if (number(a, "page").empty())
+                                 throw ToolError("missing argument: page (the area's)");
+                         } else {
+                             l.option("--quote", text(a, "quote", true));
+                             l.option("--type", text(a, "type"));
+                         }
                          l.option("--page", number(a, "page"));
                          l.option("--color", text(a, "color"));
                          l.option("--comment", text(a, "comment"));
@@ -834,6 +927,19 @@ std::optional<Json> answerMcp(CommandMap& commands, const McpOptions& options, c
             }
             if (options.before)
                 options.before(name, args);
+            struct Picture {  // (gone with its file)
+                fs::path file;
+                ~Picture()
+                {
+                    std::error_code ec;
+                    if (!file.empty())
+                        fs::remove(file, ec);
+                }
+            } picture;
+            if (tool->picture) {
+                picture.file = fs::temp_directory_path() / u8path("ournotes-page-" + randomToken(8) + ".jpg");
+                words.insert(words.begin() + 1, {"-o", pathString(picture.file)});
+            }
             auto answer = runCommand(commands, options, words);
             auto remark = options.after ? options.after(tool->writes) : std::string();
             if (answer.ok && tool->answer) {
@@ -845,7 +951,11 @@ std::optional<Json> answerMcp(CommandMap& commands, const McpOptions& options, c
             }
             if (!remark.empty())
                 answer.text += "\n" + remark;
-            return reply(toolResult(answer.text, !answer.ok, options.remote ? kMaxAnswerElsewhere : kMaxAnswer));
+            auto result = toolResult(answer.text, !answer.ok, options.remote ? kMaxAnswerElsewhere : kMaxAnswer);
+            if (tool->picture && answer.ok)
+                result["content"].insert(result["content"].begin(),
+                                         Json{{"type", "image"}, {"data", base64(readFile(picture.file))}, {"mimeType", "image/jpeg"}});
+            return reply(std::move(result));
         }
         if (method == "resources/list")
             return reply(Json{{"resources", Json::array()}});

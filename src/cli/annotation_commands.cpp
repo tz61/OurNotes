@@ -26,9 +26,9 @@ constexpr double kNoteSize = 22;  // points, as in the app
 double r3(double v) { return std::round(v * 1000) / 1000; }
 
 // The PDF given, or the item's.
-std::pair<int64_t, Json> pdfAttachment(Library& lib, const Args& args)
+std::pair<int64_t, Json> pdfAttachment(Library& lib, const std::string& key, std::optional<int64_t> library)
 {
-    auto [id, item] = findItem(lib, args.positional(0), libraryOption(lib, args));
+    auto [id, item] = findItem(lib, key, library);
     if (schema::isRegularType(jstr(item, "itemType"))) {
         auto best = lib.bestAttachment(id, jstr(item, "key"));
         if (!best || jstr(*best, "contentType") != "application/pdf")
@@ -38,6 +38,11 @@ std::pair<int64_t, Json> pdfAttachment(Library& lib, const Args& args)
     if (jstr(item, "itemType") != "attachment" || jstr(item, "contentType") != "application/pdf")
         throw Error(jstr(item, "key") + " is no PDF (give a PDF attachment, or the item it is under)");
     return {id, item};
+}
+
+std::pair<int64_t, Json> pdfAttachment(Library& lib, const Args& args)
+{
+    return pdfAttachment(lib, args.positional(0), libraryOption(lib, args));
 }
 
 std::unique_ptr<pdf::Document> openPdf(Library& lib, int64_t id, const Json& att)
@@ -605,6 +610,12 @@ int cmdRender(Library& lib, Args& args)
     }
     auto doc = openPdf(lib, id, att);
     float scale = (float)numberOption(args, "--dpi", 150, 30, 600) / 72;
+    auto out = args.option("-o");
+    auto ending = toLower(out.substr(out.size() - std::min<size_t>(out.size(), 5)));
+    bool jpeg = endsWith(ending, ".jpg") || endsWith(ending, ".jpeg");
+    auto most = (size_t)numberOption(args, "--most", 0, 10000, 1e9);
+    if (most && !jpeg)
+        throw Error("--most is for a JPEG file: -o FILE.jpg");
     bool withPage = !args.flag("--no-page");
     auto drawn = lib.annotationsToDraw(id, jstr(att, "key"));
     int page = 0;
@@ -638,17 +649,40 @@ int cmdRender(Library& lib, Args& args)
         }
     }
     auto size = clip.isEmpty() ? doc->pageSize(page) : pdf::Size{clip.width(), clip.height()};
+    if (!args.option("--fit").empty())  // as large as that allows, within reason for a small place
+        scale = std::min((float)numberOption(args, "--fit", 0, 50, 12000) / std::max(size.width, size.height), 300.f / 72);
     if (size.width * scale > 12000 || size.height * scale > 12000)
         throw Error("that is too large a picture at that --dpi");
-    auto out = args.option("-o");
     auto name = pathString(lib.attachmentFile(id, att).stem()) +
                 (annotation ? " " + jstr(item, "key") : " p" + std::to_string(page + 1)) + ".png";
     auto dest = out.empty() ? fs::current_path() / u8path(name) : u8path(out);
     std::error_code ec;
     if (out.empty() && fs::exists(dest, ec) && !args.flag("--force"))
         throw Error(pathString(dest) + " is there already: add --force to replace it, or give another with -o");
-    doc->renderPng(page, scale, clip, drawn, withPage, dest);
-    std::cout << pathString(fs::absolute(dest, ec)) << "\n";
+    if (jpeg) {
+        if (!withPage)
+            throw Error("a JPEG has no clear background: --no-page is for a PNG");
+        const size_t allowed = most ? most : (size_t)1 << 30;
+        for (size_t bytes; (bytes = doc->renderJpeg(page, scale, clip, drawn, dest, allowed)) > allowed;) {
+            scale *= std::clamp((float)std::sqrt((double)allowed / bytes) * 0.97f, 0.5f, 0.95f);  // (as the area)
+            if (scale < 30.f / 72 && std::max(size.width, size.height) * scale < 300)
+                throw Error("the picture cannot be made so small");
+        }
+    } else {
+        doc->renderPng(page, scale, clip, drawn, withPage, dest);
+    }
+    if (!args.flag("--json")) {
+        std::cout << pathString(fs::absolute(dest, ec)) << "\n";
+        return 0;
+    }
+    auto whole = doc->pageSize(page);
+    if (clip.isEmpty())
+        clip = {0, 0, whole.width, whole.height};
+    std::cout << Json{{"file", pathString(fs::absolute(dest, ec))}, {"page", page + 1}, {"pages", doc->pageCount()},
+                      {"pageWidth", r3(whole.width)}, {"pageHeight", r3(whole.height)},
+                      {"rect", {r3(clip.x0), r3(clip.y0), r3(clip.x1), r3(clip.y1)}}, {"pixelsPerPoint", r3(scale)}}
+                     .dump(2)
+              << "\n";
     return 0;
 }
 
@@ -869,6 +903,44 @@ int cmdViewState(Library& lib, Args& args)
 }
 
 } // namespace
+
+int pictureOfPage(Library& lib, const std::string& spec, const fs::path& out)
+{
+    const std::string how = "a picture of a PDF's page is pdf:KEY?page=N or pdf:KEY?page=N&area=X0,Y0,X1,Y1 (points from "
+                            "the page's top left)";
+    auto mark = spec.find('?');
+    std::string page, area;
+    for (auto& part : split(mark == std::string::npos ? std::string() : spec.substr(mark + 1), '&')) {
+        if (startsWith(part, "page="))
+            page = part.substr(5);
+        else if (startsWith(part, "area="))
+            area = part.substr(5);
+        else if (!part.empty())
+            throw Error("what is \"" + part + "\"? " + how);
+    }
+    auto [id, att] = pdfAttachment(lib, spec.substr(0, mark), std::nullopt);
+    auto doc = openPdf(lib, id, att);
+    int n = 0;
+    try {
+        n = std::stoi(page);
+    } catch (const std::exception&) {
+        throw Error(how);
+    }
+    if (n < 1 || n > doc->pageCount())
+        throw Error("no page " + page + ": the PDF has " + std::to_string(doc->pageCount()));
+    auto size = doc->pageSize(n - 1);
+    pdf::Rect clip{0, 0, size.width, size.height};
+    if (!area.empty()) {
+        auto v = numbers(area, 4, "the area: X0,Y0,X1,Y1 (points from the page's top left)");
+        clip = pdf::Rect{v[0], v[1], v[2], v[3]}.normalized();
+        if (clip.width() < 3 || clip.height() < 3)
+            throw Error("the area is too small");
+        requireOnPage(*doc, n - 1, clip);
+    }
+    float scale = std::min(200.f / 72, 2400 / std::max(clip.width(), clip.height()));
+    doc->renderPng(n - 1, scale, clip, {}, true, out);  // (the paper's own, without the user's marks)
+    return (int)std::lround(clip.width() * 96 / 72);
+}
 
 void registerAnnotationCommands(CommandMap& commands, Config& config)
 {

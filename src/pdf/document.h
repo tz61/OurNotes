@@ -151,11 +151,17 @@ public:
     // file's own; without the page (withPage false), those annotations alone, on clear.
     void renderPng(int page, float scale, const Rect& clip, const std::vector<Json>& annotations, bool withPage,
                    const fs::path& out);
+    // The same into a JPEG file of at most `most` bytes, as good as that allows. Its size; more
+    // than `most` (and no file) when it cannot be so small and be read: a smaller scale is wanted.
+    size_t renderJpeg(int page, float scale, const Rect& clip, const std::vector<Json>& annotations, const fs::path& out,
+                    size_t most);
 
     struct Impl;  // MuPDF state (document.cpp)
 
 private:
     Document() = default;
+    size_t renderFile(int page, float scale, const Rect& clip, const std::vector<Json>& annotations, bool withPage,
+                    const fs::path& out, size_t mostOfJpeg);  // (0: a PNG)
     void* loadPage(int page);  // fz_page*, cached
     // Adds them to this document's pages (in memory); external: also the file's own ones
     // the library keeps (left out otherwise: the file has them already).

@@ -179,7 +179,7 @@ TEST_CASE("mcp over http: only with a token of the server, only from Claude, and
         tools[jstr(t, "name")] = t;
     }
     for (auto name : {"search_items", "get_item", "read_text", "get_annotations", "add_items", "add_note", "annotate_pdf",
-                      "file_items", "create_collection", "tag_items", "list_changes"}) {
+                      "file_items", "create_collection", "tag_items", "list_changes", "view_page"}) {
         REQUIRE(tools.count(name));
         CHECK_FALSE(tools[name]["annotations"]["destructiveHint"].get<bool>());
     }
@@ -409,6 +409,83 @@ TEST_CASE("mcp over http: notes, fields and annotations are changed, and what wa
     s.token = s.store.createToken("bob", "Claude");
     CHECK(s.ok("list_changes", Json::object()) == "[]\n");
     CHECK(has(s.refused("undo_change", {{"change", 1}}), "no change 1"));
+}
+
+TEST_CASE("mcp over http: a page is seen, a place on it marked, and put into a note as a picture")
+{
+    Setup s;
+    auto lib = s.library();
+    std::string pdf;
+    auto paper = paperWithPdf(s.computer, lib, s.dir.path, "Paper", &pdf);
+    s.sync();
+    auto look = [&](const Json& arguments) {
+        auto res = s.post(Json{{"jsonrpc", "2.0"}, {"id", 1}, {"method", "tools/call"}, {"params", Json{{"name", "view_page"}, {"arguments", arguments}}}});
+        REQUIRE(res);
+        auto content = Json::parse(res->body)["result"]["content"];
+        REQUIRE(content.size() == 2);
+        CHECK(content[0]["type"] == "image");
+        CHECK(content[0]["mimeType"] == "image/jpeg");
+        CHECK(startsWith(jstr(content[0], "data"), "/9j/"));  // (a JPEG's first bytes)
+        CHECK(jstr(content[0], "data").size() % 4 == 0);
+        CHECK(jstr(content[0], "data").size() < 140000);
+        CHECK_FALSE(has(jstr(content[1], "text"), "ournotes-page"));
+        return jstr(content[1], "text");
+    };
+    auto whole = look({{"key", paper}});
+    CHECK(has(whole, "Page 1 of 1, 612 by 792 points."));
+    CHECK(has(whole, "x 0 to 612, y 0 to 792"));
+    CHECK(has(look({{"key", pdf}, {"page", 1}, {"area", {60, 70, 400, 140}}}), "x 60 to 400, y 70 to 140"));
+    CHECK(s.filesHere() == std::set<std::string>{pdf});
+    CHECK(has(s.refused("view_page", {{"key", paper}, {"page", 2}}), "no page 2"));
+    CHECK(has(s.refused("view_page", {{"key", paper}, {"area", {1, 2, 3}}}), "four numbers"));
+    CHECK(has(s.refused("view_page", {{"key", paper}, {"area", {0, 0, 5000, 5000}}}), "off the page"));
+    // an area marked is an annotation as the app's own, and is seen by its key
+    auto area = trim(s.ok("annotate_pdf", {{"key", paper}, {"type", "area"}, {"page", 1}, {"area", {60, 70, 400, 140}}, {"comment", "the title"}}));
+    CHECK(has(s.refused("annotate_pdf", {{"key", paper}, {"type", "area"}, {"page", 1}}), "area"));
+    CHECK(has(s.refused("annotate_pdf", {{"key", paper}, {"type", "area"}, {"area", {60, 70, 400, 140}}}), "page"));
+    CHECK(has(s.refused("annotate_pdf", {{"key", paper}}), "quote"));
+    CHECK(has(look({{"key", area}}), "x 42 to 418"));
+    s.sync();
+    auto mark = *s.computer.item(lib, area);
+    CHECK(jstr(mark, "annotationType") == "image");
+    CHECK(jstr(mark, "annotationComment") == "the title");
+    CHECK(mark["annotationPosition"]["rects"][0] == Json::array({60.0, 652.0, 400.0, 722.0}));
+    // a place of the page in a note: the note's own picture, that comes to the computer with it
+    auto note = trim(s.ok("add_note", {{"text", "# Figures\n\n![The *title*](pdf:" + paper + "?page=1&area=60,70,400,140)\n\nand all of it:\n\n![](pdf:" + pdf + "?page=1)"},
+                                       {"item_key", paper}}));
+    s.sync();
+    auto html = jstr(*s.computer.item(lib, note), "note");
+    INFO(html);
+    CHECK_FALSE(has(html, "pdf:"));
+    CHECK(has(html, "width=\"453\""));
+    CHECK(has(html, "width=\"816\""));
+    auto pictures = s.computer.children(lib, note, "attachment");
+    REQUIRE(pictures.size() == 2);
+    for (auto& p : pictures) {
+        CHECK(jstr(p, "linkMode") == "embedded_image");
+        CHECK(has(html, "data-attachment-key=\"" + jstr(p, "key") + "\""));
+        REQUIRE(s.computer.attachmentFileExists(lib, p));
+        CHECK(startsWith(readFile(s.computer.attachmentFile(lib, p)), "\x89PNG"));
+    }
+    s.ok("edit_note", {{"note_key", note}, {"text", "![again](pdf:" + pdf + "?page=1&area=60,70,400,140)"}, {"append", true}});
+    s.sync();
+    CHECK(s.computer.children(lib, note, "attachment").size() == 3);
+    CHECK(jstr(*s.computer.item(lib, note), "note").size() > html.size());
+    // what is none
+    for (auto& bad : {pdf + "?page=9", pdf, pdf + "?page=1&area=1,2", pdf + "?page=1&file=/etc/passwd", std::string("ZZZZZZZZ?page=1"),
+                      note + "?page=1", std::string("/etc/passwd?page=1")})
+        s.refused("add_note", {{"text", "![x](pdf:" + bad + ")"}, {"item_key", paper}});
+    s.sync();
+    CHECK(s.computer.children(lib, paper, "note").size() == 1);
+    // no picture is left behind where it runs
+    std::error_code ec;
+    int left = 0;
+    for (auto& e : fs::directory_iterator(fs::temp_directory_path(), ec))
+        left += startsWith(pathString(e.path().filename()), "ournotes-page-");
+    CHECK(left == 0);
+    // another user's PDF is none
+    s.token = s.store.createToken("bob", "Claude");
+    s.refused("view_page", {{"key", pdf}});
 }
 
 TEST_CASE("mcp over http: an annotation with a picture is not deleted, and one whose PDF is gone not put back")
