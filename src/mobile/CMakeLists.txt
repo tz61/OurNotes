@@ -117,6 +117,13 @@ if(IOS)
 endif()
 target_include_directories(ournotes_mobile PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}")
 target_link_libraries(ournotes_mobile PUBLIC ournotes_mobile_shared ournotes_formats Qt6::Quick Qt6::QuickControls2)
+# (its private headers are for its very version; without them a little more is held behind other apps)
+set(QT_NO_PRIVATE_MODULE_WARNING ON)
+find_package(Qt6GuiPrivate ${Qt6_VERSION} EXACT QUIET)
+if(TARGET Qt6::GuiPrivate)
+    target_link_libraries(ournotes_mobile PRIVATE Qt6::GuiPrivate)
+    set_source_files_properties(setup.cpp PROPERTIES COMPILE_DEFINITIONS OURNOTES_QT_PRIVATE)
+endif()
 
 # Certificate authorities (Mozilla's, as curl publishes them): a phone has none OpenSSL finds
 set(_cacert "${CMAKE_BINARY_DIR}/mobile-files/cacert.pem")

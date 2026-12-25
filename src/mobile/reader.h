@@ -378,6 +378,8 @@ private:
     void spoken();  // another word
     gui::ReadAloud* readAloud_;
     QVariantList spokenWord_, spokenSentence_;
+    bool behind_ = false;  // the app, other apps
+    int heard_ = -1;       // the page read aloud last while it is
 };
 
 } // namespace on::mobile

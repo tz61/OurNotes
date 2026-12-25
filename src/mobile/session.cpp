@@ -68,6 +68,7 @@ void Session::open()
                 window->releaseResources();
                 engine->collectGarbage();
                 engine->trimComponentCache();
+                releaseFontTables();
                 gui::releaseFreedMemory();
             };
             if (!window->isExposed()) {

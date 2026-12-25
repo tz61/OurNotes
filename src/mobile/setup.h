@@ -25,6 +25,8 @@ void chooseFonts();
 // image://cover/...: PDFs' first pages (App.cover), kept in `covers`.
 void addImages(QQmlEngine* engine, const fs::path& covers);
 
+void releaseFontTables();  // what shaping a text has copied out of the fonts; made anew when one is shaped
+
 #ifdef Q_OS_IOS
 // As many pictures a second as the screen shows; to be called before the QApplication is made
 void askForScreenRate();

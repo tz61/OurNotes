@@ -4979,6 +4979,70 @@ void openTool(Rig& rig, const char* row, const char* page)
 
 static QStringList crowded(QQuickWindow* window, qreal cut);
 
+TEST_CASE("reader: a PDF read aloud goes on behind other apps, from page to page, as it does in front")
+{
+    FakeSpeaker::InTests fake;
+    Rig rig;
+    const auto pdf = denseWords(rig, 4);
+    auto heard = [&](bool behind) {
+        rig.openPdf(pdf);
+        QMetaObject::invokeMethod(rig.view(), "goToPage", Q_ARG(QVariant, 0));
+        REQUIRE(rig.reader->reading()->start(0, 0));
+        auto* voice = FakeSpeaker::last();
+        REQUIRE(voice);
+        if (behind) {
+            emit qApp->applicationStateChanged(Qt::ApplicationInactive);
+            emit qApp->applicationStateChanged(Qt::ApplicationSuspended);
+            QTest::qWait(80);
+        }
+        QStringList words;
+        std::set<int> pages;
+        for (int i = 0; i < 20000 && rig.reader->voice() != Reader::Silent && voice->next(); ++i) {
+            if (rig.reader->voice() == Reader::Silent)
+                break;
+            words << rig.reader->reading()->text();
+            for (auto& place : rig.reader->reading()->word())
+                pages.insert(place.page);
+            if (behind && words.size() % 97 == 0) {  // (paused and gone on with, on the locked screen)
+                rig.reader->reading()->pause();
+                rig.reader->reading()->resume();
+            }
+        }
+        CHECK(pages == std::set<int>{0, 1, 2, 3});
+        if (behind) {
+            CHECK(rig.reader->imageBytes() < 1 << 20);
+            emit qApp->applicationStateChanged(Qt::ApplicationActive);
+            CHECK(QTest::qWaitFor([&] { return !rig.reader->pageImage(0).isNull(); }));
+        }
+        rig.reader->reading()->stop();
+        QMetaObject::invokeMethod(rig.window, "back");
+        QTest::qWait(450);
+        return words;
+    };
+    const auto before = heard(false);
+    CHECK(before.size() > 100);
+    CHECK(heard(true).size() >= before.size());
+}
+
+TEST_CASE("the first pages in a list are held as large as they are seen, not larger")
+{
+    Rig rig;
+    std::string pdf;
+    rig.addPaper("The paper", 2, &pdf);
+    std::function<QQuickItem*(QQuickItem*)> picture = [&](QQuickItem* in) -> QQuickItem* {
+        if (in->property("source").toUrl().toString().startsWith("image://cover/") && in->implicitWidth() > 0 && in->isVisible())
+            return in;
+        for (auto* child : in->childItems())
+            if (auto* found = picture(child))
+                return found;
+        return nullptr;
+    };
+    QQuickItem* cover = nullptr;
+    REQUIRE(QTest::qWaitFor([&] { return (cover = picture(rig.window->contentItem())) != nullptr; }));
+    CHECK(std::abs(cover->implicitWidth() - cover->width()) <= 1);
+    CHECK(std::abs(cover->implicitHeight() - cover->height()) <= 1);
+}
+
 TEST_CASE("settings: with which voice PDFs are read aloud: this device's, or for each language one of Google's, which says a few words")
 {
     FakeSound::InTests sounds;

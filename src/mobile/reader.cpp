@@ -174,6 +174,8 @@ Reader::Reader(QObject* parent) : QObject(parent), model_(this), main_(kPageCach
             if (state == Qt::ApplicationSuspended)
                 readAloud_->pause();  // (nothing of the app runs behind others; iOS lets what is heard go on)
 #endif
+            behind_ = state == Qt::ApplicationSuspended;
+            heard_ = -1;
             // (the system ends it the sooner the more it holds; the textures go with the window's
             // scene, see Session)
             if (state == Qt::ApplicationSuspended && doc_) {
@@ -1945,6 +1947,13 @@ void Reader::spoken()
         spokenWord_ = word;
         emit spokenChanged();
     }
+    // Behind other apps no more of the document is held than what is read just now takes
+    if (doc_ && behind_)
+        if (const auto places = readAloud_->word(); !places.empty() && places.front().page != heard_) {
+            heard_ = places.front().page;
+            doc_->releaseMemory();
+            gui::releaseFreedMemory();
+        }
 }
 
 qreal Reader::speed() const { return readAloud_->speed(); }
