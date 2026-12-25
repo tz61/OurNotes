@@ -259,10 +259,7 @@ void PageImages::sleep()
     }
     rest_.stop();
     tidy_.stop();
-    if (renderer_) {
-        renderer_->setQueue({});
-        renderer_->releaseMemory(true);
-    }
+    renderer_.reset();  // (and the document it has: opened again with the first page that is asked for)
     gui::releaseFreedMemory();
 }
 

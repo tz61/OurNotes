@@ -516,7 +516,15 @@ void PdfView::releaseMemory()
     if (!worker_)
         return;
     worker_.reset();  // stops its thread and closes its copy of the document
-    dropImages();
+    if (minimised_) {
+        // (what is in sight is there at once when the window is back, if not sharp yet)
+        parts_.clear();
+        const auto [first, last] = visiblePages();
+        for (auto it = cache_.begin(); it != cache_.end();)
+            it = it->first < first || it->first > last ? cache_.erase(it) : std::next(it);
+    } else {
+        dropImages();
+    }
     ++generation_;
     if (doc_)
         doc_->releaseMemory();
@@ -528,6 +536,7 @@ void PdfView::showEvent(QShowEvent* e)
     QAbstractScrollArea::showEvent(e);
     releaseTimer_.stop();
     imagesTimer_.stop();
+    minimised_ = false;
     if (worker_)
         requestRenders();  // (only the pages it has no image of, e.g. all after imagesTimer_)
     if (!worker_ && !path_.empty())
@@ -548,6 +557,9 @@ void PdfView::hideEvent(QHideEvent* e)
     if (!e->spontaneous()) {  // another tab was chosen (not a minimised window)
         bubble_->finish(true);
         imagesTimer_.start();
+        releaseTimer_.start();
+    } else {
+        minimised_ = true;  // (or its application hidden)
         releaseTimer_.start();
     }
 }
