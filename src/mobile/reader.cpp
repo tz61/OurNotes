@@ -426,6 +426,7 @@ gui::PageLook Reader::lookNow() const
     look.dark = dark_;
     look.tone = gui::pageTone(dark_);
     look.adapt = gui::adaptPageColors();
+    look.links = gui::highlightPdfLinks();
     look.dimPictures = true;
     return look;
 }

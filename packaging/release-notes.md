@@ -16,6 +16,7 @@
   without the gray remains and double edges there were, as in arXiv's line up the side of a page.
   Links with colours of their own are left alone
 - The link under the pointer is lit, with its other lines
+- On the phone and the tablet links are seen as well; until now they were only followed there
 
 **Annotations**
 

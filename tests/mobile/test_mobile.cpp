@@ -608,6 +608,36 @@ TEST_CASE("reader: a finger highlights; the highlight is selected, recoloured, c
     CHECK(rig.annotations(pdf).empty());
 }
 
+TEST_CASE("reader: links are seen: blue where the PDF has them black, in the page and in a part of it drawn sharper")
+{
+    Rig rig;
+    std::string pdf;
+    rig.addPaper("Paper", 0, &pdf);
+    auto file = rig.lib.attachmentFile(rig.library, *rig.lib.item(rig.library, pdf));
+    writeLinkedPdf(file);  // "See [1] for the details." at (72, 92) from the top, black; "[1]" a link
+    rig.openPdf(pdf);
+    auto inkOf = [](const QImage& image, QRectF part, qreal scale) {  // (page points)
+        int blue = 0, black = 0;
+        for (int y = int(part.top() * scale); y < int(part.bottom() * scale); ++y)
+            for (int x = int(part.left() * scale); x < int(part.right() * scale); ++x) {
+                QColor c = image.pixelColor(x, y);
+                if (std::min({c.red(), c.green(), c.blue()}) > 170)
+                    continue;
+                (c.blue() > c.red() + 50 ? blue : black) += 1;
+            }
+        return std::pair(blue, black);
+    };
+    auto page = page1(rig.reader);
+    const qreal s = page.width() / 612.0;
+    auto [blue, black] = inkOf(page, QRectF(94, 78, 16, 18), s);  // "[1]"
+    CHECK(blue > 8);
+    CHECK(black < blue / 4);
+    auto [others, words] = inkOf(page, QRectF(72, 78, 20, 18), s);  // "See"
+    CHECK(others == 0);
+    CHECK(words > 8);
+    rig.shot("links");
+}
+
 TEST_CASE("reader: a tapped annotation shows its comment, with formulas drawn, and a long one scrolls")
 {
     Rig rig;

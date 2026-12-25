@@ -78,11 +78,11 @@ void PageRenderer::run()
             auto size = doc->pageSize(r.page);
             const bool readable = r.look.changesPage() && r.look.adapt;
             auto img = r.clip.isNull()
-                           ? doc->render(r.page, (float)r.scale, false, readable)
+                           ? doc->render(r.page, (float)r.scale, r.look.links, readable)
                            : doc->renderClip(r.page, (float)r.scale,
                                              pdf::Rect{(float)r.clip.left(), (float)r.clip.top(), (float)r.clip.right(),
                                                        (float)r.clip.bottom()},
-                                             false, readable);
+                                             r.look.links, readable);
             image = QImage(img.pixels.data(), img.width, img.height, img.stride, QImage::Format_RGB888).copy();
             if (r.look.changesPage()) {
                 // (the photos on it are found from all of the page: this image, if it is that)
