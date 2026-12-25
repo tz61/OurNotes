@@ -84,7 +84,7 @@ ReadAloud::~ReadAloud()
         g_reading = nullptr;
     if (speaker_ && state_ != Off) {
         speaker_->stop();
-        speaker_->setAwake(false);
+        speaker_->setUse(Speaker::Use::None);
     }
 }
 
@@ -381,7 +381,7 @@ void ReadAloud::setState(State state)
         stuck_.stop();
         gettingReady_ = false;
     }
-    speaker_->setAwake(state == Reading);
+    speaker_->setUse(state == Reading ? Speaker::Use::Reading : state == Paused ? Speaker::Use::Paused : Speaker::Use::None);
     emit stateChanged();
 }
 
@@ -534,10 +534,9 @@ void ReadAloud::onFailed(const QString& message)
         const bool reading = state_ == Reading;
         hush();
         use(Speaker::systems());
-        if (reading) {
-            speaker_->setAwake(true);
+        speaker_->setUse(reading ? Speaker::Use::Reading : Speaker::Use::Paused);
+        if (reading)
             say(spot_);
-        }
         return;
     }
     stop();
@@ -658,6 +657,15 @@ std::vector<ReadAloud::Place> ReadAloud::sentence() const
             }
             out.push_back(place);
         }
+    // (a line's letters have room over and under them that is the next line's as well)
+    for (size_t i = 1; i < out.size(); ++i) {
+        auto &a = out[i - 1].box, &b = out[i].box;
+        if (out[i - 1].page == out[i].page && b.top() < a.bottom() && b.center().y() > a.bottom() - b.height() / 2 && b.left() < a.right() && b.right() > a.left()) {
+            const double middle = (a.bottom() + b.top()) / 2;
+            a.setBottom(middle);
+            b.setTop(middle);
+        }
+    }
     return out;
 }
 

@@ -2327,7 +2327,7 @@ void PdfView::paintReadAloud(QPainter& p, int page)
     all.setFillRule(Qt::WindingFill);
     for (auto& place : readAloud_->sentence())
         if (place.page == page)
-            all.addRoundedRect(toView(page, place.box.adjusted(-1.5, -0.8, 1.5, 0.8)), 3, 3);
+            all.addRoundedRect(toView(page, place.box.adjusted(-1.5, 0, 1.5, 0)), 3, 3);
     p.drawPath(all);
     p.setBrush(c.word);
     p.setPen(QPen(c.edge, 1.2));

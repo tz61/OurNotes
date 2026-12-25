@@ -424,6 +424,7 @@ AppPage {
         onSelectionChanged: if (translation.shown && pdf.hasSelection) another.restart()
         onSelectedChanged: if (pdf.selectedKey !== "") translation.close()
         onSpokenChanged: view.goAlong()
+        onVoiceChanged: if (pdf.voice !== Reader.Silent && pdf.tool !== Reader.Select) pdf.tool = Reader.Select  // (the tools are away)
     }
     property bool pastes: false
     property real pictureX: 0
@@ -693,7 +694,7 @@ AppPage {
             Rectangle {
                 required property rect modelData
                 readonly property rect place: { view.zoom; view.leftEdge; flick.contentX; flick.contentY; return view.viewRect(modelData) }
-                x: place.x - 2; y: place.y - 1; width: place.width + 4; height: place.height + 2
+                x: place.x - 2; y: place.y; width: place.width + 4; height: place.height
                 radius: 4
                 color: pdf.dark ? "#2e4696ff" : "#1c1478ff"
             }
