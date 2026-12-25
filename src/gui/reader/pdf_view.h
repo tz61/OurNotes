@@ -337,6 +337,7 @@ private:
     QElapsedTimer zoomClock_, drawnClock_;
     QTimer zoomTimer_;
     bool passing_ = false;
+    bool minimised_ = false;
     QPointF lastOffset_;
     int lastPage_ = -1;
 

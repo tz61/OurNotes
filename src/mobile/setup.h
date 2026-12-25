@@ -2,9 +2,12 @@
 
 #include <QStringList>
 
+#include <functional>
+
 #include "core/util.h"
 
 class QQmlEngine;
+class QWindow;
 
 namespace on::mobile {
 
@@ -26,6 +29,7 @@ void addImages(QQmlEngine* engine, const fs::path& covers);
 // As many pictures a second as the screen shows; to be called before the QApplication is made
 void askForScreenRate();
 void hideHomeLine();  // iOS: the line at the bottom, away while the screen is not touched
+void dropScreenBuffers(QWindow* window, std::function<bool()> stillAway);  // a moment after the app is left
 #endif
 
 } // namespace on::mobile

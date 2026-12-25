@@ -61,21 +61,30 @@ void Session::open()
     if (auto* window = engine.rootObjects().isEmpty() ? nullptr : qobject_cast<QQuickWindow*>(engine.rootObjects().first())) {
         window->setPersistentSceneGraph(false);
         window->setPersistentGraphics(false);
-        QObject::connect(qApp, &QGuiApplication::applicationStateChanged, window, [window](Qt::ApplicationState state) {
+        QObject::connect(qApp, &QGuiApplication::applicationStateChanged, window, [window, engine = &engine](Qt::ApplicationState state) {
             if (state != Qt::ApplicationSuspended)
                 return;
-            if (!window->isExposed()) {
-                // (Android: nothing runs any more once this has been told)
+            auto letGo = [window, engine] {  // (the window is the engine's)
                 window->releaseResources();
+                engine->collectGarbage();
+                engine->trimComponentCache();
                 gui::releaseFreedMemory();
+            };
+            if (!window->isExposed()) {
+                letGo();  // (Android: nothing runs any more once this has been told)
                 return;
             }
-            QTimer::singleShot(50, window, [window] {  // once the window has heard that it is not seen
-                if (QGuiApplication::applicationState() != Qt::ApplicationSuspended)
-                    return;
-                window->releaseResources();
-                gui::releaseFreedMemory();
+            auto stillAway = [] { return QGuiApplication::applicationState() == Qt::ApplicationSuspended; };
+            QTimer::singleShot(50, window, [letGo, stillAway] {  // once the window has heard that it is not seen
+                if (stillAway())
+                    letGo();
             });
+#ifdef Q_OS_IOS
+            dropScreenBuffers(window, [stillAway] {
+                gui::releaseFreedMemory();
+                return stillAway();
+            });
+#endif
         });
     }
     QTimer::singleShot(0, qApp, [quits] { QGuiApplication::setQuitOnLastWindowClosed(quits); });

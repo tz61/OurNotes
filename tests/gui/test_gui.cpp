@@ -2971,6 +2971,39 @@ TEST_CASE("pdf view: zoomed in far, a page is drawn in parts: few bytes, never b
     setPageTone(true, 0);
 }
 
+TEST_CASE("pdf view: a minimised window lets go of all but the page in sight, and is right again when it is back")
+{
+    app();
+    Env env;
+    TempDir tmp;
+    auto file = tmp.path / "pages.pdf";
+    writeManyPagesPdf(file, 12);
+    PdfView view;
+    view.resize(900, 700);
+    view.setReleaseDelays(30, 60);
+    view.open(file);
+    view.show();
+    view.setZoom(8);
+    REQUIRE(QTest::qWaitFor([&] { return view.isSharp(); }, 10000));
+    QTest::qWait(300);
+    const auto before = view.viewport()->grab().toImage();
+    const auto bytes = view.imageBytes();
+    REQUIRE(view.renderedPages() >= 1);
+    QHideEvent hide;
+    QSpontaneKeyEvent::setSpontaneous(&hide);  // (as the system tells it)
+    qApp->notify(&view, &hide);  // (sendEvent would say that it was not)
+    REQUIRE(QTest::qWaitFor([&] { return !view.isRendering(); }, 5000));
+    CHECK(view.imageBytes() < bytes);
+    CHECK(view.imageBytes() < (20 << 20));
+    CHECK(view.renderedPages() >= 1);
+    QShowEvent show;
+    QSpontaneKeyEvent::setSpontaneous(&show);
+    qApp->notify(&view, &show);
+    CHECK(view.renderedPages() >= 1);  // (something is seen at once)
+    REQUIRE(QTest::qWaitFor([&] { return view.isRendering() && view.isSharp(); }, 10000));
+    CHECK(view.viewport()->grab().toImage() == before);
+}
+
 TEST_CASE("pdf view: the page colour changes while a page is zoomed in far: its paper at once, its photo stays")
 {
     app();

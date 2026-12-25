@@ -97,8 +97,8 @@ qt_add_qml_module(ournotes_mobile
         qml/TranslationCard.qml
         qml/TopBar.qml)
 if(IOS)
-    target_sources(ournotes_mobile PRIVATE ios/home_line.mm ios/keyboard.mm ios/photo_picker.mm ios/screen_rate.mm ios/share.mm ios/system_translation.mm ios/top_controller.h photo_picker.h)
-    set_source_files_properties(ios/home_line.mm ios/keyboard.mm ios/photo_picker.mm ios/screen_rate.mm ios/share.mm ios/system_translation.mm PROPERTIES COMPILE_OPTIONS "-fobjc-arc" SKIP_PRECOMPILE_HEADERS ON)
+    target_sources(ournotes_mobile PRIVATE ios/home_line.mm ios/keyboard.mm ios/photo_picker.mm ios/screen_buffers.mm ios/screen_rate.mm ios/share.mm ios/system_translation.mm ios/top_controller.h photo_picker.h)
+    set_source_files_properties(ios/home_line.mm ios/keyboard.mm ios/photo_picker.mm ios/screen_buffers.mm ios/screen_rate.mm ios/share.mm ios/system_translation.mm PROPERTIES COMPILE_OPTIONS "-fobjc-arc" SKIP_PRECOMPILE_HEADERS ON)
     target_link_libraries(ournotes_mobile PUBLIC "-framework PhotosUI" "-framework UniformTypeIdentifiers" "-framework UIKit")
     # The system's translation is for Swift only; a library of its own, that Qt's tools leave alone
     enable_language(Swift)
