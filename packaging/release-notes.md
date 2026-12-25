@@ -23,6 +23,12 @@
 - Icons and the first pages in the lists take as many pixels as are seen, a seventh to a ninth of what they
   took before: less memory in front as well, on phones and tablets of both kinds
 
+**Ctrl+Tab through many PDFs**
+
+- After a restart each PDF was opened as its tab was passed, a tenth of a second of standing still for each:
+  now those passed by are not, only the one where it stops (3 to 8 ms for a tab, before: 82 to 154). A paper
+  with many annotations opens in about half the time
+
 **Links from Claude open OurNotes on the phone**
 
 - Claude's apps open no links but `https:` ones, so `ournotes://…` did nothing there. `ournotes-cli mcp --http`
