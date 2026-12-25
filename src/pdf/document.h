@@ -65,6 +65,9 @@ struct PageText {
 
     // Index of the char nearest to p (within a line if possible); -1 if no text.
     int hitTest(Point p, bool nearest = true) const;
+    // The column of text at p, from its first line on the page to its last: half as wide as the page in
+    // a paper of two columns, the whole text where lines go from side to side. Empty: no text there.
+    Rect column(Point p) const;
     // Text of chars [from, to] (inclusive), lines joined with spaces, hyphenation removed.
     std::string textOf(int from, int to) const;
     // One rect per line covering chars [from, to].

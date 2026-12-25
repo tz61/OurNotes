@@ -14503,6 +14503,58 @@ TEST_CASE("reader: a PDF is read aloud with the mouse and the keys, and the page
         bar->findChild<QToolButton*>("readAloudOn")->click();
         CHECK(QTest::qWaitFor(inSight, 2000));
         QTest::qWait(400);
+        // so far that its column does not fit: the word stays in the middle, and the page glides, never jumps
+        auto off = [&] {  // from the middle, or as near to it as the edges of the document let it be
+            const auto place = reader->word().at(0);
+            const QPointF to = view->pageToViewport(place.page, place.box.center()) - QPointF(view->viewport()->width() / 2.0, bar->y() / 2.0);
+            auto one = [](double way, QScrollBar* b) { return way > 0 ? std::min(way, double(b->maximum() - b->value())) : std::max(way, double(b->minimum() - b->value())); };
+            return std::hypot(one(to.x(), view->horizontalScrollBar()), one(to.y(), view->verticalScrollBar()));
+        };
+        const auto column = reader->column();
+        REQUIRE(column.page == 0);
+        const double wide = view->viewport()->width();
+        CHECK(column.box.width() > 150);
+        CHECK(column.box.width() < 300);  // (half the page: the paper has two)
+        while (view->pageToViewport(0, column.box.topRight()).x() - view->pageToViewport(0, column.box.topLeft()).x() < 1.5 * wide)
+            view->setZoom(view->zoom() * 1.25);
+        bar->findChild<QToolButton*>("readAloudBack")->click();
+        CHECK(QTest::qWaitFor([&] { return off() < 3; }, 3000));
+        double most = 0;
+        QPointF last(view->horizontalScrollBar()->value(), view->verticalScrollBar()->value());
+        const QPointF began = last;
+        for (int i = 0; i < 12; ++i) {
+            voice->say(1);
+            for (int k = 0; k < 6; ++k) {
+                QTest::qWait(16);
+                const QPointF now(view->horizontalScrollBar()->value(), view->verticalScrollBar()->value());
+                most = std::max(most, std::hypot(now.x() - last.x(), now.y() - last.y()));
+                last = now;
+            }
+        }
+        CHECK(QTest::qWaitFor([&] { return off() < 3; }, 3000));
+        CHECK(last != began);
+        CHECK(most < view->viewport()->width() * 0.5);
+        // moved by hand it stays for a while, and is in the middle again after that
+        view->verticalScrollBar()->setValue(view->verticalScrollBar()->value() - 60);
+        const int stays = view->verticalScrollBar()->value();
+        voice->say(1);
+        QTest::qWait(150);
+        CHECK(view->verticalScrollBar()->value() == stays);
+        QTest::qWait(2500);
+        voice->say(1);
+        CHECK(QTest::qWaitFor([&] { return off() < 3; }, 3000));
+        // a column that fits both ways is not moved while its words are said
+        const double all = std::min(wide / column.box.width(), bar->y() / column.box.height()) * 0.8;
+        view->setZoom(view->zoom() * all * column.box.width() / (view->pageToViewport(0, column.box.topRight()).x() - view->pageToViewport(0, column.box.topLeft()).x()));
+        bar->findChild<QToolButton*>("readAloudBack")->click();
+        QTest::qWait(1200);
+        CHECK(inSight());
+        const QPointF rests(view->horizontalScrollBar()->value(), view->verticalScrollBar()->value());
+        for (int i = 0; i < 6 && reader->column().box == column.box; ++i) {
+            voice->say(1);
+            QTest::qWait(60);
+            CHECK(QPointF(view->horizontalScrollBar()->value(), view->verticalScrollBar()->value()) == rests);
+        }
         view->fitWidth();
 
         // selected text: from its first word on

@@ -208,8 +208,12 @@ AppPage {
     // a word, or a button of the bar at the bottom, and it does again.
     readonly property bool aloud: pdf.voice !== Reader.Silent
     property bool along: true
-    function readFromHere() {
+    function followVoice() {
         along = true
+        looksAround.stop()
+    }
+    function readFromHere() {
+        followVoice()
         pdf.readAloud(Qt.rect(docX(0), docY(bars ? bar.height : window.safeTop), flick.width / zoom, (reading.y - (bars ? bar.height : window.safeTop)) / zoom))
     }
     function wordPlace() { return viewRect(pdf.spokenWord[0]) }
@@ -218,32 +222,63 @@ AppPage {
             return
         const word = wordPlace()
         along = word.y + word.height > (bars ? bar.height : window.safeTop) && word.y < reading.y
+        middle.stop()
+        looksAround.restart()
     }
+    // Where the column of text the word is in is higher or wider than there is room for, the word stays in
+    // the middle that way, and the page glides under it; a column that fits is only brought into sight.
+    // (Half a page in a paper of two columns, else the whole page's text.)
     function goAlong() {
         if (!aloud || !along || pdf.spokenWord.length === 0 || Application.state !== Qt.ApplicationActive || !inFront || area.busy || raise.running || zooming.running)
             return
         const word = wordPlace(), top = (bars ? bar.height : window.safeTop) + 14, bottom = reading.y - 14
-        if (word.y < top || word.y + word.height > bottom) {
-            glide.stop()
-            raise.from = flick.contentY
-            raise.to = Math.max(0, Math.min(flick.contentY + word.y - top - (bottom - top) * 0.2, flick.contentHeight - flick.height))
-            raise.restart()
-        }
-        if (word.x < clearLeft + 2 || word.x + word.width > clearLeft + clear - 2) {
-            // (zoomed in: its column, if there is room for it)
-            let column = word
-            for (const line of pdf.spokenSentence) {
-                const place = viewRect(line)
-                if (place.x < word.x + word.width && place.x + place.width > word.x)
-                    column = Qt.rect(Math.min(column.x, place.x), 0, Math.max(column.x + column.width, place.x + place.width) - Math.min(column.x, place.x), 0)
+        const inSight = word.y >= top && word.y + word.height <= bottom && word.x >= clearLeft + 2 && word.x + word.width <= clearLeft + clear - 2
+        if (looksAround.running && inSight)
+            return
+        const column = pdf.spokenColumn.width > 0 ? viewRect(pdf.spokenColumn) : word
+        let x = middle.running ? middle.toX : flick.contentX, y = middle.running ? middle.toY : flick.contentY
+        if (column.width > clear)
+            x = flick.contentX + word.x + word.width / 2 - clearLeft - clear / 2
+        else if (word.x < clearLeft + 2 || word.x + word.width > clearLeft + clear - 2)
+            x = flick.contentX + column.x + column.width / 2 - clearLeft - clear / 2
+        if (column.height > bottom - top)
+            y = flick.contentY + word.y + word.height / 2 - (top + bottom) / 2
+        else if (word.y < top || word.y + word.height > bottom)
+            y = flick.contentY + column.y + column.height / 2 - (top + bottom) / 2
+        glide.stop()
+        middle.go(x, y)
+    }
+    Timer { id: looksAround; interval: 2500; onTriggered: view.goAlong() }  // the page was moved by hand: a while for that
+    // As if a spring drew the page there: the next word may come while it is still on its way
+    FrameAnimation {
+        id: middle
+        property real toX
+        property real toY
+        property real vx: 0  // pixels a second
+        property real vy: 0
+        function go(x, y) {
+            toX = Math.max(0, Math.min(x, flick.contentWidth - flick.width))
+            toY = Math.max(0, Math.min(y, flick.contentHeight - flick.height))
+            if (!running && Math.abs(toX - flick.contentX) + Math.abs(toY - flick.contentY) >= 0.4) {
+                vx = vy = 0
+                start()
             }
-            const by = column.width < clear - 2 * beside ? column.x + column.width / 2 - clearLeft - clear / 2 : word.x - clearLeft - clear * 0.12
-            aside.from = flick.contentX
-            aside.to = Math.max(0, Math.min(flick.contentX + by, flick.contentWidth - flick.width))
-            aside.restart()
+        }
+        onTriggered: {
+            if (area.busy || !view.aloud || !view.along) {
+                stop()
+                return
+            }
+            const t = Math.min(frameTime, 0.05), pull = 6.5, left = Math.exp(-pull * t)
+            const x = flick.contentX - toX, y = flick.contentY - toY, dx = (vx + pull * x) * t, dy = (vy + pull * y) * t
+            vx = (vx - pull * dx) * left
+            vy = (vy - pull * dy) * left
+            flick.contentX = toX + (x + dx) * left
+            flick.contentY = toY + (y + dy) * left
+            if (Math.abs(x) + Math.abs(y) < 0.4 && Math.abs(vx) + Math.abs(vy) < 4)
+                stop()
         }
     }
-    NumberAnimation { id: aside; target: flick; property: "contentX"; duration: 260; easing.type: Easing.OutCubic }
     Timer {  // listened to with the page in front, it is being read
         interval: 20000
         running: view.inFront && pdf.voice === Reader.Speaking
@@ -491,7 +526,7 @@ AppPage {
         else if (event.key === Qt.Key_0 && event.modifiers & Qt.ControlModifier)
             zoomTo(flick.width / 2, flick.height / 2, fitZoom)
         else if (event.key === Qt.Key_Space && aloud && !back) {
-            along = true
+            followVoice()
             pdf.pauseReading()
         } else if (event.key === Qt.Key_Escape && aloud)
             pdf.endReading()
@@ -622,7 +657,7 @@ AppPage {
                 // read aloud: on from the word that is touched, be it marked or a link
                 if (view.aloud && pdf.tool === Reader.Select && !pdf.hasSelection && pdf.selectedKey === "" && !translation.shown
                     && pdf.readAloudAt(view.docX(x), view.docY(y))) {
-                    view.along = true
+                    view.followVoice()
                     view.travel = 0
                     return
                 }
@@ -832,7 +867,7 @@ AppPage {
                 }
                 IconButton { objectName: "underlineSelection"; visible: pdf.editable; name: "underline"; label: qsTr("Underline"); iconSize: 22; onClicked: pdf.markSelection(true, pdf.colorOf(Reader.Underline)) }
                 IconButton { objectName: "translateSelection"; name: "translate"; label: qsTr("Translate"); iconSize: 22; onClicked: translation.show(pdf.selectedText) }
-                IconButton { objectName: "readSelection"; name: "read-aloud"; label: qsTr("Read Aloud from Here"); iconSize: 22; onClicked: { view.along = true; pdf.readSelectionAloud() } }
+                IconButton { objectName: "readSelection"; name: "read-aloud"; label: qsTr("Read Aloud from Here"); iconSize: 22; onClicked: { view.followVoice(); pdf.readSelectionAloud() } }
                 IconButton { name: "copy"; label: qsTr("Copy"); iconSize: 22; onClicked: { pdf.copySelection(); window.say(qsTr("Copied")) } }
             }
         }
@@ -1142,14 +1177,14 @@ AppPage {
             anchors.verticalCenter: parent.verticalCenter
             readonly property real each: Math.min(56, (view.width - 36) / 5)
             component Act: IconButton { implicitWidth: readRow.each; focusPolicy: Qt.NoFocus }
-            Act { objectName: "readAloudBack"; name: "sentence-back"; label: qsTr("This Sentence Again, or the One Before"); onClicked: { view.along = true; pdf.stepReading(-1) } }
+            Act { objectName: "readAloudBack"; name: "sentence-back"; label: qsTr("This Sentence Again, or the One Before"); onClicked: { view.followVoice(); pdf.stepReading(-1) } }
             Act {
                 objectName: "readAloudPlay"
                 name: pdf.voice === Reader.Paused ? "play" : "pause"
                 label: pdf.voice === Reader.Paused ? qsTr("Go On") : qsTr("Pause")
                 iconSize: 28
                 color: Theme.accent
-                onClicked: { view.along = true; pdf.pauseReading() }
+                onClicked: { view.followVoice(); pdf.pauseReading() }
                 SequentialAnimation on opacity {  // the voice is getting ready
                     running: pdf.voice === Reader.GettingReady
                     alwaysRunToEnd: true
@@ -1158,7 +1193,7 @@ AppPage {
                     NumberAnimation { to: 1; duration: 500 }
                 }
             }
-            Act { objectName: "readAloudOn"; name: "sentence-on"; label: qsTr("Next Sentence"); onClicked: { view.along = true; pdf.stepReading(1) } }
+            Act { objectName: "readAloudOn"; name: "sentence-on"; label: qsTr("Next Sentence"); onClicked: { view.followVoice(); pdf.stepReading(1) } }
             T.AbstractButton {
                 id: pace
                 objectName: "readAloudSpeed"

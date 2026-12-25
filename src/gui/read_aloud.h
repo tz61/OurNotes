@@ -58,6 +58,7 @@ public:
 
     std::vector<Place> word() const;  // being said; two boxes when it is broken at a line's end
     std::vector<Place> sentence() const;  // a box for each of its lines
+    Place column() const;  // of text, that the word is in (pdf::PageText::column); page -1: none
     QString text() const;  // the word
 
     // How fast: 1 as the voice speaks by itself. The one of the settings, or this PDF's own
@@ -146,6 +147,7 @@ private:
     std::optional<std::pair<int, int>> ended_;  // where it was: page, character
     std::deque<Said> said_;
     bool held_ = false;  // paused by the speaker's own means: it can go on within the word
+    mutable Place column_{-1, {}};  // looked for last
     std::optional<double> own_;
     QTimer respeak_;  // after the speed was changed
     QTimer stuck_;

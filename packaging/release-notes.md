@@ -5,6 +5,13 @@
 - With another app in front, or the screen off, a PDF is read on, as on an iPhone. A notification, the lock
   screen and the buttons of headphones pause it, go on and end it
 
+**Reading aloud with the page zoomed in**
+
+- The word that is said stays in the middle and the page glides along under it, instead of being fetched back
+  from the edge. That goes for each way by itself, and by the column the word is in, or the whole text where
+  lines go from side to side: a column that is seen as a whole does not move. Moved by hand, the page stays
+  for a while
+
 **Less memory in the background**
 
 - iPhone 17, with a paper open, behind other apps: 49 MB, with the library open 41 MB (0.3.8: 127 MB). Apps

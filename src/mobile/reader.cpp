@@ -831,30 +831,12 @@ QRectF Reader::columnAt(qreal x, qreal y) const
         return {};
     const int page = pageAt(y);
     const QPointF pt = onPage(page, {x, y});
-    std::vector<QRectF> near;
     try {
-        for (auto& l : doc_->text(page).lines) {
-            QRectF r = toQ(l.box);
-            if (!l.vertical && r.width() > 20 && r.left() - 6 <= pt.x() && r.right() + 6 >= pt.x() && std::abs(r.center().y() - pt.y()) < 240)
-                near.push_back(r);
-        }
+        if (const auto c = doc_->text(page).column(toP(pt)); c.width() > 0)
+            return onDocument(page, {c.x0, pt.y(), c.width(), 0});
     } catch (const std::exception&) {
     }
-    if (near.empty())
-        return {};
-    // Where most of them begin (the more of it, the longer it is); a title over two columns is one of few
-    std::map<int, qreal> begins;
-    for (auto& r : near)
-        begins[int(std::lround(r.left() / 4))] += r.width();
-    const auto most = std::max_element(begins.begin(), begins.end(), [](auto& a, auto& b) { return a.second < b.second; });
-    const qreal left = most->first * 4.0 - 2;
-    std::vector<qreal> ends;
-    for (auto& r : near)
-        if (std::abs(r.left() - left) < 24)
-            ends.push_back(r.right());
-    std::sort(ends.begin(), ends.end());
-    const qreal right = ends[(ends.size() - 1) * 9 / 10];
-    return onDocument(page, {left, pt.y(), right - left, 0});
+    return {};
 }
 
 QRectF Reader::textSpan() const
@@ -1948,6 +1930,8 @@ void Reader::spoken()
     }
     if (auto word = onView(readAloud_->word()); word != spokenWord_) {
         spokenWord_ = word;
+        const auto column = readAloud_->column();
+        spokenColumn_ = column.page >= 0 && column.page < pageCount() ? onDocument(column.page, column.box) : QRectF();
         emit spokenChanged();
     }
     // Behind other apps no more of the document is held than what is read just now takes

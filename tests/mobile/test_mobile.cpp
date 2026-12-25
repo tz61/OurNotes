@@ -1092,6 +1092,32 @@ TEST_CASE("reader: a PDF is read aloud: a bar in the place of the tools, a tap o
     voice->say(12);
     CHECK(QTest::qWaitFor(inSight, 2000));
     QTest::qWait(400);
+    // so far that a column does not fit: the word is kept in the middle, as the page's edges let it be
+    {
+        const qreal was = rig.view()->property("zoom").toReal();
+        auto* flick = rig.find("flick");
+        auto off = [&] {
+            const auto word = reader->spokenWord().value(0).toRectF();
+            const qreal top = rig.view()->property("bars").toBool() ? rig.find("readerBar")->height() : 0;
+            const QPointF to = rig.at(word.center().x(), word.center().y()) - QPointF(rig.window->width() / 2.0, (top + rig.place(bar).top()) / 2);
+            auto one = [&](qreal way, const char* at, const char* size, qreal seen) {
+                const qreal now = flick->property(at).toReal(), end = flick->property(size).toReal() - seen;
+                return way > 0 ? std::min(way, end - now) : std::max(way, -now);
+            };
+            return std::hypot(one(to.x(), "contentX", "contentWidth", flick->width()), one(to.y(), "contentY", "contentHeight", flick->height()));
+        };
+        QMetaObject::invokeMethod(rig.view(), "zoomAt", Q_ARG(QVariant, 200), Q_ARG(QVariant, 400), Q_ARG(QVariant, was * 2.2));
+        for (int i = 0; i < 4; ++i) {
+            voice->say(5);
+            CHECK(QTest::qWaitFor([&] { return off() < 12; }, 3000));
+        }
+        rig.shot("read-aloud-close-up");
+        QMetaObject::invokeMethod(rig.view(), "zoomAt", Q_ARG(QVariant, 200), Q_ARG(QVariant, 400), Q_ARG(QVariant, was));
+        QTest::qWait(300);
+        voice->say(2);
+        CHECK(QTest::qWaitFor(inSight, 2000));
+        QTest::qWait(400);
+    }
     // scrolled away by a finger: it stays there, until a button of the bar is touched
     rig.drag({200, 250}, {200, 700}, 8, 60);
     rig.drag({200, 250}, {200, 700}, 8, 60);

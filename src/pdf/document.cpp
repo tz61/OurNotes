@@ -6,6 +6,7 @@
 #include <cmath>
 #include <cstdio>
 #include <list>
+#include <map>
 #include <mutex>
 #include <optional>
 
@@ -173,6 +174,34 @@ int PageText::hitTest(Point p, bool nearest) const
         }
     }
     return bestChar;
+}
+
+Rect PageText::column(Point p) const
+{
+    std::vector<const TextLine*> near;
+    for (auto& l : lines)
+        if (!l.vertical && l.box.width() > 20 && l.box.x0 - 6 <= p.x && l.box.x1 + 6 >= p.x && std::abs((l.box.y0 + l.box.y1) / 2 - p.y) < 240)
+            near.push_back(&l);
+    if (near.empty())
+        return {};
+    // Where most of them begin (the more of it, the longer it is); a title over two columns is one of few
+    std::map<int, float> begins;
+    for (auto* l : near)
+        begins[(int)std::lround(l->box.x0 / 4)] += l->box.width();
+    const auto most = std::max_element(begins.begin(), begins.end(), [](auto& a, auto& b) { return a.second < b.second; });
+    const float left = most->first * 4.0f - 2;
+    std::vector<float> ends;
+    for (auto* l : near)
+        if (std::abs(l->box.x0 - left) < 24)
+            ends.push_back(l->box.x1);
+    std::sort(ends.begin(), ends.end());
+    Rect out{left, p.y, ends[(ends.size() - 1) * 9 / 10], p.y};
+    for (auto& l : lines)  // its other lines, also short ones, set in, or far from there
+        if (!l.vertical && l.box.x0 > out.x0 - 24 && l.box.x1 < out.x1 + 24) {
+            out.y0 = std::min(out.y0, l.box.y0);
+            out.y1 = std::max(out.y1, l.box.y1);
+        }
+    return out;
 }
 
 std::string PageText::textOf(int from, int to) const
