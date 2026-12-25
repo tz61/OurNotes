@@ -177,7 +177,7 @@ signed in to it, so that the key is in one place and no app has it:
    needed. As root, ournotesd switches to the account of the data directory, as for the other
    commands.
 
-At most 480,000 characters a month are translated unless `--limit` says otherwise;
+At most 400,000 characters a month are translated unless `--limit` says otherwise;
 `ournotesd translate-key --status` tells how many have been. The texts go from the app to the
 server and from there to Google. Every device signed in to the server uses it. Without a key,
 or while the server is out of reach, each translates as it can by itself: an iPhone or iPad

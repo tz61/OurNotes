@@ -574,7 +574,7 @@ const std::vector<Command>& commands()
          "Give the server a key of Google's Cloud Translation API, with which it translates for\n"
          "those signed in to it. The key is asked for (or one line is read from stdin when it is\n"
          "not a terminal), kept in the data directory and tried once. --limit: at most N characters\n"
-         "a month (default 480000; Google gives 500000 for nothing). No restart is needed.",
+         "a month (default 400000; Google gives 500000 for nothing). No restart is needed.",
          {"limit"}, {"status", "remove"}, 0, 0, cmdTranslateKey},
         {"version", "version", "Print the version.", {}, {}, 0, 0, cmdVersion},
     };

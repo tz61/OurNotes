@@ -169,7 +169,7 @@ How the server is doing, and what it holds of the caller's libraries (servers be
 `disk` is the disk the server's data is on (`null` if it cannot be told); `database`
 and `files` are the server's, everyone's; the libraries' counts leave out what is
 deleted. `translation` (since 0.3.5) is `null`, or what the server has translated this
-month and may translate, in characters: `{"used": 1200, "limit": 480000}`.
+month and may translate, in characters: `{"used": 1200, "limit": 400000}`.
 
 ### `POST /translate`
 

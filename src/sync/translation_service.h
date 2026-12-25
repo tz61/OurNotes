@@ -26,7 +26,7 @@ public:
 
     static constexpr int64_t kMaxCharacters = 5000;  // of a request: what Google recommends
     // A month's, unless told: what Google gives for nothing (500000), and some room
-    static constexpr int64_t kMonthlyLimit = 480000;
+    static constexpr int64_t kMonthlyLimit = 400000;
 
     explicit TranslationService(fs::path dir, Ask ask = {});
 
