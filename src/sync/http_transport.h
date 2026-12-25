@@ -25,6 +25,17 @@ public:
     // Exchanges credentials for a token (store it; the password is not needed again).
     static std::string login(const std::string& baseUrl, const std::string& username, const std::string& password,
                              const std::string& device, bool verifyTls = true);
+    // Signs in with a code that another device has asked for (core/login_link.h), once.
+    struct SignedIn {
+        std::string token, username;
+    };
+    static SignedIn loginWithCode(const std::string& baseUrl, const std::string& code, const std::string& device, bool verifyTls = true);
+    // Such a code, for another device of this user.
+    struct LoginCode {
+        std::string code, username;
+        int seconds = 0;  // that it is good for
+    };
+    LoginCode loginCode();
     void logout();   // revokes this transport's token
     Json me();       // {"username", "admin"}
 
@@ -47,13 +58,26 @@ public:
         std::string text;
         std::string source;  // the language it was in
     };
-    // By the server with its owner's key; nullopt: it has none, or is from before 0.3.5
+    // The server's key for Google (sync/google_service.h). For those who ask Google themselves:
+    // sync/google_access.h.
+    struct GoogleKey {
+        std::string key, id;
+    };
+    std::optional<GoogleKey> googleKey();  // nullopt: it has none, or is from before 0.3.8
+    // Another in its place, for every device: {since, translate: {works, why}, speech: {works, why}}.
+    // SyncError 422: Google does not know it, and the one before stays.
+    Json setGoogleKey(const std::string& key);
+    void removeGoogleKey();
+    // Counts what Google is asked with it: {key: its id, used, limit}; SyncError 429: used up
+    std::optional<Json> useGoogleKey(const std::string& use, int64_t characters);
+    // By the server with its key; nullopt: it has none, or is from before 0.3.5
     std::optional<Translated> translate(const std::string& text, const std::string& target);
 
 private:
     std::string apiPath(const std::string& path) const;
     std::string libraryPath(const std::string& uid, const std::string& rest = {}) const;
     Json request(const char* method, const std::string& path, const Json* body = nullptr);
+    void someoneWaits();  // not as long as for a sync
 
     std::string baseUrl_;
     std::string prefix_;  // reverse-proxy path prefix without trailing '/', may be empty

@@ -13,7 +13,7 @@
 #include <httplib.h>
 
 #include "ournotes/version.h"
-#include "sync/translation_service.h"
+#include "sync/google_service.h"
 
 namespace on::sync {
 
@@ -245,7 +245,23 @@ struct ApiServer::State {
             res.set_header("Retry-After", std::to_string(wait));
             throw SyncError("too many failed login attempts; try again later", 429);
         }
+        res.set_header("Cache-Control", "no-store");
         auto body = readJson(reader, kMaxSmallBody);
+        auto deviceOf = [&] {
+            auto device = jstr(body, "device");
+            return device.empty() ? req.get_header_value("User-Agent") : device;
+        };
+        if (body.contains("code")) {  // one that a device signed in has asked for (loginCode())
+            auto in = store.useLoginCode(jstr(body, "code"), deviceOf());
+            if (!in) {
+                limiter.failed(addr);
+                throw SyncError("this sign-in code has been used, or is too old: ask for another one", 401);
+            }
+            limiter.succeeded(addr);
+            res.user_data.set(kUserKey, in->username);
+            sendJson(res, Json{{"token", in->token}, {"username", in->username}});
+            return;
+        }
         auto username = jstr(body, "username");
         auto password = jstr(body, "password");
         if (username.empty() || password.empty())
@@ -255,12 +271,17 @@ struct ApiServer::State {
             throw SyncError("invalid username or password", 401);
         }
         limiter.succeeded(addr);
-        auto device = jstr(body, "device");
-        if (device.empty())
-            device = req.get_header_value("User-Agent");
-        auto token = store.createToken(username, device);
+        auto token = store.createToken(username, deviceOf());
         res.user_data.set(kUserKey, username);
         sendJson(res, Json{{"token", token}, {"username", username}});
+    }
+
+    void loginCode(const Request& req, Response& res)
+    {
+        auto user = authenticate(req, res);
+        res.set_header("Cache-Control", "no-store");
+        auto code = store.createLoginCode(user, bearerToken(req));
+        sendJson(res, Json{{"code", code}, {"username", user}, {"seconds", kLoginCodeSeconds}});
     }
 
     void logout(const Request& req, Response& res)
@@ -279,20 +300,77 @@ struct ApiServer::State {
         out["api"] = kApiVersion;
         out["uptime"] =
             std::chrono::duration_cast<std::chrono::seconds>(std::chrono::steady_clock::now() - started).count();
-        out["translation"] = nullptr;
-        if (opts.translation && opts.translation->configured())
-            out["translation"] = Json{{"used", opts.translation->used()}, {"limit", opts.translation->limit()}};
+        const bool google = opts.google && opts.google->configured();
+        auto uses = [&](GoogleUse use) { return google ? Json{{"used", opts.google->used(use)}, {"limit", opts.google->limit(use)}} : Json(); };
+        out["translation"] = uses(GoogleUse::Translate);
+        out["speech"] = uses(GoogleUse::Speech);
+        out["googleKey"] = google ? Json{{"since", opts.google->since()}} : Json();
         sendJson(res, out);
+    }
+
+    // The key itself: for those signed in, who ask Google themselves with it
+    void getGoogleKey(const Request& req, Response& res)
+    {
+        authenticate(req, res);
+        res.set_header("Cache-Control", "no-store");
+        const auto key = opts.google ? opts.google->key() : std::string();
+        if (key.empty())
+            throw SyncError("This server has no key for Google.", 501);
+        sendJson(res, Json{{"key", key}, {"id", GoogleService::idOf(key)}, {"since", opts.google->since()}});
+    }
+
+    // Another in its place, for every device. One that Google does not know at all changes nothing.
+    void putGoogleKey(const Request& req, Response& res, const ContentReader& reader)
+    {
+        authenticate(req, res);
+        auto body = readJson(reader, kMaxSmallBody);
+        if (!opts.google)
+            throw SyncError("This server cannot keep a key for Google.", 501);
+        const auto key = trim(jstr(body, "key"));
+        if (!GoogleService::canBeKey(key))
+            throw SyncError("that is not a key", 400);
+        const auto check = opts.google->check(key);
+        if (check.unknownKey())
+            throw SyncError("Google does not know this key: " + check.translate.why, 422);
+        opts.google->setKey(key);
+        auto said = [](const GoogleService::Tried& t) { return Json{{"works", t.works}, {"why", t.why}}; };
+        sendJson(res, Json{{"since", opts.google->since()}, {"translate", said(check.translate)}, {"speech", said(check.speech)}});
+    }
+
+    void deleteGoogleKey(const Request& req, Response& res)
+    {
+        authenticate(req, res);
+        if (opts.google)
+            opts.google->setKey({});
+        sendJson(res, Json{{"ok", true}});
+    }
+
+    // What a client is about to send to Google with the key (or, less than 0, what came to nothing)
+    void useGoogleKey(const Request& req, Response& res, const ContentReader& reader)
+    {
+        authenticate(req, res);
+        auto body = readJson(reader, kMaxSmallBody);
+        const auto key = opts.google ? opts.google->key() : std::string();
+        if (key.empty())
+            throw SyncError("This server has no key for Google.", 501);
+        const auto use = googleUseNamed(jstr(body, "for"));
+        if (!use)
+            throw SyncError("'for' is translate or speech", 400);
+        const int64_t n = jint(body, "characters");
+        if (n == 0 || n > GoogleService::kMostAtOnce || n < -GoogleService::kMostAtOnce)
+            throw SyncError("'characters' is 1 to " + std::to_string(GoogleService::kMostAtOnce), 400);
+        opts.google->count(*use, n);
+        sendJson(res, Json{{"key", GoogleService::idOf(key)}, {"used", opts.google->used(*use)}, {"limit", opts.google->limit(*use)}});
     }
 
     void translate(const Request& req, Response& res, const ContentReader& reader)
     {
         authenticate(req, res);
         auto body = readJson(reader, kMaxSmallBody);
-        if (!opts.translation)
+        if (!opts.google)
             throw SyncError("This server has no key for translations.", 501);
         auto target = jstr(body, "target");
-        auto answer = opts.translation->translate(jstr(body, "text"), target);
+        auto answer = opts.google->translate(jstr(body, "text"), target);
         sendJson(res, Json{{"text", answer.text}, {"source", answer.source}, {"target", target}});
     }
 
@@ -575,13 +653,21 @@ void ApiServer::mount(httplib::Server& svr)
     const std::string api = "/api/v1";
     const std::string lib = api + "/libraries/:uid";
     svr.Get(api + "/info", [s](const Request&, Response& res) {
-        sendJson(res, Json{{"server", s->opts.serverName}, {"version", OURNOTES_VERSION}, {"api", kApiVersion}});
+        Json features = Json::array({"login-code"});
+        if (s->opts.google)
+            features.push_back("google-key");
+        sendJson(res, Json{{"server", s->opts.serverName}, {"version", OURNOTES_VERSION}, {"api", kApiVersion}, {"features", features}});
     });
     svr.Post(api + "/login", withBody(&State::login));
+    svr.Post(api + "/login-code", ignoreBody(&State::loginCode));
     svr.Post(api + "/logout", ignoreBody(&State::logout));
     svr.Get(api + "/me", get(&State::me));
     svr.Get(api + "/status", get(&State::status));
     svr.Post(api + "/translate", withBody(&State::translate));
+    svr.Get(api + "/google-key", get(&State::getGoogleKey));
+    svr.Put(api + "/google-key", withBody(&State::putGoogleKey));
+    svr.Delete(api + "/google-key", ignoreBody(&State::deleteGoogleKey));
+    svr.Post(api + "/google-key/use", withBody(&State::useGoogleKey));
     svr.Get(api + "/libraries", get(&State::listLibraries));
     svr.Get(lib, get(&State::getLibrary));
     svr.Put(lib, withBody(&State::putLibrary));

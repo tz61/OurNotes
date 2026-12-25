@@ -4,7 +4,9 @@ add_library(ournotes_core STATIC
     hash.cpp
     library.cpp
     links.cpp
+    login_link.cpp
     net.cpp
+    qr_code.cpp
     reading_log.cpp
     schema.cpp
     sqlite.cpp

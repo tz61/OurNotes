@@ -25,7 +25,7 @@
 #include "sync/change_watcher.h"
 #include "sync/http_transport.h"
 #include "sync/server_api.h"
-#include "sync/translation_service.h"
+#include "sync/google_service.h"
 #include "sync_test_util.h"
 
 using namespace on;
@@ -353,21 +353,22 @@ TEST_CASE("translations by the server: with its owner's key, for those signed in
     TempDir dir;
     std::vector<std::string> asked;
     bool refuses = false;
-    auto service = std::make_shared<TranslationService>(dir.path, [&](const std::string& key, const std::string& text, const std::string& target) {
+    auto service = std::make_shared<GoogleService>(dir.path, [&](const std::string& key, const std::string& text, const std::string& target) {
         if (refuses)
             throw SyncError("Google does not translate for this server: no", 502);
         asked.push_back(key + "|" + target + "|" + text);
-        return TranslationService::Answer{"<" + text + ">", "en"};
+        return GoogleService::Answer{"<" + text + ">", "en"};
     });
     ServerOptions opts;
-    opts.translation = service;
+    opts.google = service;
     TestServer srv(opts);
     srv.store.createUser("alice", "pw");
     HttpTransport alice(srv.url, HttpTransport::login(srv.url, "alice", "pw", "phone"));
     // no key yet
     CHECK_FALSE(alice.translate("motion", "zh-CN"));
     CHECK((*alice.status())["translation"].is_null());
-    service->setKey("the-key", 30);
+    service->setKey("the-key");
+    service->setLimit(GoogleUse::Translate, 30);
     CHECK(service->configured());
 #ifndef _WIN32
     CHECK((fs::status(dir / "translate.json").permissions() & (fs::perms::group_all | fs::perms::others_all)) == fs::perms::none);
@@ -383,10 +384,10 @@ TEST_CASE("translations by the server: with its owner's key, for those signed in
     CHECK((*alice.status()).dump().find("the-key") == std::string::npos);
     // characters, not bytes; what came to nothing is not counted
     REQUIRE(alice.translate("\xe5\x85\x89\xe9\x80\x9f", "en"));
-    CHECK(service->used() == 8);
+    CHECK(service->used(GoogleUse::Translate) == 8);
     refuses = true;
     CHECK(statusOf([&] { alice.translate("motion", "en"); }) == 502);
-    CHECK(service->used() == 8);
+    CHECK(service->used(GoogleUse::Translate) == 8);
     refuses = false;
     // what will not do
     CHECK(statusOf([&] { alice.translate("  ", "en"); }) == 400);
@@ -397,14 +398,14 @@ TEST_CASE("translations by the server: with its owner's key, for those signed in
     CHECK(statusOf([&] { alice.translate(std::string(23, 'a'), "en"); }) == 429);
     CHECK(alice.translate(std::string(22, 'a'), "en"));
     CHECK(statusOf([&] { alice.translate("a", "en"); }) == 429);
-    CHECK(service->used() == 30);
+    CHECK(service->used(GoogleUse::Translate) == 30);
     writeBytes(dir / "translate-usage.json", R"({"month":"2001-01","characters":30})");  // another month's
-    CHECK(service->used() == 0);
+    CHECK(service->used(GoogleUse::Translate) == 0);
     CHECK(alice.translate("a", "en"));
     // files that are damaged are as if there were none
     writeBytes(dir / "translate-usage.json", "?");
-    CHECK(service->used() == 0);
-    service->setKey("", 0);
+    CHECK(service->used(GoogleUse::Translate) == 0);
+    service->setKey("");
     CHECK_FALSE(service->configured());
     CHECK_FALSE(alice.translate("motion", "zh-CN"));
     // a server from before
@@ -430,7 +431,7 @@ TEST_CASE("translations by the server: how Google is asked, and what it answers"
     std::thread thread([&] { google.listen_after_bind(); });
     google.wait_until_ready();
     auto base = "http://127.0.0.1:" + std::to_string(port);
-    auto a = TranslationService::askGoogle(base, "secret-key", "c'est \"\xc3\xa9\"", "en");
+    auto a = askGoogle(base, "secret-key", "c'est \"\xc3\xa9\"", "en");
     CHECK(a.text == "it's <b>");
     CHECK(a.source == "fr");
     CHECK(key == "secret-key");
@@ -439,7 +440,7 @@ TEST_CASE("translations by the server: how Google is asked, and what it answers"
     CHECK(sent == Json{{"q", "c'est \"\xc3\xa9\""}, {"target", "en"}, {"format", "text"}});
     auto says = [&] {
         try {
-            TranslationService::askGoogle(base, "secret-key", "a", "en");
+            askGoogle(base, "secret-key", "a", "en");
         } catch (const SyncError& e) {
             CHECK(e.status == 502);
             return std::string(e.what());

@@ -29,6 +29,9 @@ inline constexpr int kDefaultChangesLimit = 1000;
 inline constexpr int kMaxChangesLimit = 5000;
 inline constexpr int kPasswordIterations = 120000;
 
+inline constexpr int kLoginCodeSeconds = 600;
+inline constexpr int kMostLoginCodes = 5;
+
 bool isValidUsername(const std::string& name);
 
 class Store {
@@ -58,6 +61,15 @@ public:
     std::optional<std::string> userForToken(const std::string& token);
     void revokeToken(const std::string& token);
     std::vector<Json> tokens(const std::string& username);  // {id, device, created, lastUsed}
+    // A code with which one more device signs in as the user, without the password: for one use,
+    // for kLoginCodeSeconds. Of a user's at most kMostLoginCodes are good at a time, the oldest goes.
+    // `madeWith`: the token of the device that asks for it; with that token its codes go too.
+    std::string createLoginCode(const std::string& username, const std::string& madeWith = {});
+    struct SignedIn {
+        std::string username, token;
+    };
+    // The code used up and a token made for it; nullopt: no such code, or no longer a good one.
+    std::optional<SignedIn> useLoginCode(const std::string& code, const std::string& device);
     // One of them by its id, as tokens() has it; false when the user has none with it.
     bool revokeTokenById(const std::string& username, const std::string& id);
 

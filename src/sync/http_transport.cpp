@@ -174,6 +174,41 @@ std::string HttpTransport::login(const std::string& baseUrl, const std::string& 
     return token;
 }
 
+void HttpTransport::someoneWaits()
+{
+    client_->set_connection_timeout(5);
+    client_->set_read_timeout(40);
+}
+
+HttpTransport::SignedIn HttpTransport::loginWithCode(const std::string& baseUrl, const std::string& code, const std::string& device,
+                                                     bool verifyTls)
+{
+    HttpTransport t(baseUrl, "", verifyTls);
+    t.someoneWaits();
+    Json body{{"code", code}, {"device", device}};
+    auto j = t.request("POST", t.apiPath("/login"), &body);
+    SignedIn out{jstr(j, "token"), jstr(j, "username")};
+    if (out.token.empty())
+        throw SyncError("login failed: no token in response");
+    return out;
+}
+
+HttpTransport::LoginCode HttpTransport::loginCode()
+{
+    someoneWaits();
+    try {
+        auto j = request("POST", apiPath("/login-code"));
+        LoginCode out{jstr(j, "code"), jstr(j, "username"), (int)jint(j, "seconds")};
+        if (out.code.empty())
+            throw SyncError("invalid response from " + baseUrl_);
+        return out;
+    } catch (const SyncError& e) {
+        if (e.status == 404)
+            throw SyncError("This server cannot do that yet: it takes ournotesd 0.3.8 or later.", 404);
+        throw;
+    }
+}
+
 void HttpTransport::logout() { request("POST", apiPath("/logout")); }
 
 Json HttpTransport::me() { return request("GET", apiPath("/me")); }
@@ -216,10 +251,56 @@ std::optional<Json> HttpTransport::status()
     }
 }
 
+std::optional<HttpTransport::GoogleKey> HttpTransport::googleKey()
+{
+    someoneWaits();
+    try {
+        auto j = request("GET", apiPath("/google-key"));
+        GoogleKey out{jstr(j, "key"), jstr(j, "id")};
+        return out.key.empty() ? std::nullopt : std::optional<GoogleKey>(out);
+    } catch (const SyncError& e) {
+        if (e.status == 404 || e.status == 501)
+            return std::nullopt;
+        throw;
+    }
+}
+
+Json HttpTransport::setGoogleKey(const std::string& key)
+{
+    someoneWaits();
+    client_->set_read_timeout(90);  // (it asks Google twice meanwhile)
+    Json body{{"key", key}};
+    try {
+        return request("PUT", apiPath("/google-key"), &body);
+    } catch (const SyncError& e) {
+        if (e.status == 404)
+            throw SyncError("This server cannot do that yet: it takes ournotesd 0.3.8 or later.", 404);
+        throw;
+    }
+}
+
+void HttpTransport::removeGoogleKey()
+{
+    someoneWaits();
+    request("DELETE", apiPath("/google-key"));
+}
+
+std::optional<Json> HttpTransport::useGoogleKey(const std::string& use, int64_t characters)
+{
+    someoneWaits();
+    Json body{{"for", use}, {"characters", characters}};
+    try {
+        return request("POST", apiPath("/google-key/use"), &body);
+    } catch (const SyncError& e) {
+        if (e.status == 404 || e.status == 501)
+            return std::nullopt;
+        throw;
+    }
+}
+
 std::optional<HttpTransport::Translated> HttpTransport::translate(const std::string& text, const std::string& target)
 {
-    client_->set_connection_timeout(5);  // (someone waits for it)
-    client_->set_read_timeout(40);
+    someoneWaits();
     try {
         Json body{{"text", text}, {"target", target}};
         auto j = request("POST", apiPath("/translate"), &body);

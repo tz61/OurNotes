@@ -13,12 +13,12 @@ struct Response;
 
 namespace on::sync {
 
-class TranslationService;
+class GoogleService;
 
 struct ServerOptions {
     int64_t maxUploadBytes = 1LL << 30;
     std::string serverName = "ournotesd";
-    std::shared_ptr<TranslationService> translation;  // none: POST /translate is refused
+    std::shared_ptr<GoogleService> google;  // none: no translations, and no key can be given to it
 };
 
 // The ournotesd HTTP API under /api/v1 (see docs/sync-protocol.md).
