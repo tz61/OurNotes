@@ -373,7 +373,7 @@ certificate*). A PDF is downloaded when it is first opened and stays on the devi
   paper as bright as you like it, a selected sentence translated (by Google with the key your server has, if you give it one, or by the
   device itself on iOS 18 and later; into which language is in *Settings*). A held word is selected, and more as the finger goes on. Two taps make the column under them as wide as the screen, and
   *Fit to Text* leaves out the margins of every page. *Read Aloud* in the menu reads on from what is seen, or from the word
-  that is touched, with the device's own voice or one of Google's; on an iPhone or iPad also with the screen locked or another app in front. The buttons go away as one reads, and a tap on the page shows them.
+  that is touched, with the device's own voice or one of Google's, also with the screen locked or another app in front. The buttons go away as one reads, and a tap on the page shows them.
   Each opens at the page it was left at, on the computer as well,
   and the time read counts together with the computer's. *Share…* sends a PDF with its
   annotations in it.
