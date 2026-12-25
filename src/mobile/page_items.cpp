@@ -9,6 +9,7 @@
 #include <cmath>
 
 #include "gui/app_context.h"
+#include "gui/page_colors.h"
 #include "gui/theme.h"
 
 namespace on::mobile {
@@ -20,14 +21,17 @@ struct PageNode : QSGNode {
     QSGSimpleTextureNode* image = nullptr;
     QSGSimpleTextureNode* detail = nullptr;
     QRectF detailPlace;
-    QSGSimpleRectNode tone;  // over it all: light paper darker, dark paper lighter
+    // over each: until it is there in the brightness chosen since (gui::toneVeil)
+    QSGSimpleRectNode veil, detailVeil;
 
     PageNode()
     {
         paper.setFlag(OwnedByParent, false);
         appendChildNode(&paper);
-        tone.setFlag(OwnedByParent, false);
-        appendChildNode(&tone);
+        veil.setFlag(OwnedByParent, false);
+        appendChildNode(&veil);
+        detailVeil.setFlag(OwnedByParent, false);
+        appendChildNode(&detailVeil);
     }
     ~PageNode() override { removeAllChildNodes(); delete image; delete detail; }
 
@@ -52,7 +56,7 @@ struct PageNode : QSGNode {
             if (node == image)
                 insertChildNodeAfter(node, &paper);
             else
-                insertChildNodeBefore(node, &tone);
+                insertChildNodeBefore(node, &detailVeil);
         } else {
             node->setTexture(texture);
         }
@@ -115,7 +119,9 @@ QSGNode* PageItem::updatePaintNode(QSGNode* old, UpdatePaintNodeData*)
         changed_ = true;
     }
     node->paper.setRect(boundingRect());
-    node->paper.setColor(reader_ && reader_->dark() ? gui::darkPageColor() : QColor(Qt::white));
+    const bool dark = reader_ && reader_->dark();
+    const int tone = gui::pageTone(dark);
+    node->paper.setColor(gui::pageToneColor(dark, tone));
     if (changed_ && reader_ && page_ >= 0 && page_ < reader_->pageCount()) {
         node->set(node->image, window(), small_ ? reader_->smallImage(page_) : reader_->pageImage(page_));
         if (!small_)
@@ -128,14 +134,13 @@ QSGNode* PageItem::updatePaintNode(QSGNode* old, UpdatePaintNodeData*)
         qreal s = width() / reader_->places()[page_].width();
         node->detail->setRect(QRectF(node->detailPlace.topLeft() * s, node->detailPlace.size() * s));
     }
-    // What the desktop does by multiplying light pages with a gray, and by screening dark ones
-    // with it: black, or white, over them as thick as that
-    const bool dark = reader_ && reader_->dark();
-    const double gray = gui::pageToneColor(dark, gui::pageTone(dark)).redF();
-    QColor over(dark ? Qt::white : Qt::black);
-    over.setAlphaF(float(dark ? gray : 1 - gray));
-    node->tone.setRect(over.alpha() > 0 ? boundingRect() : QRectF());
-    node->tone.setColor(over);
+    auto cover = [&](QSGSimpleRectNode& veil, QSGSimpleTextureNode* over, bool detail) {
+        const auto color = over && reader_ ? gui::toneVeil(dark, reader_->toneOf(page_, small_, detail), tone) : QColor(0, 0, 0, 0);
+        veil.setRect(color.alpha() > 0 ? over->rect() : QRectF());
+        veil.setColor(color);
+    };
+    cover(node->veil, node->image, false);
+    cover(node->detailVeil, node->detail, true);
     return node;
 }
 

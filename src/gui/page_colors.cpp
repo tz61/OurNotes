@@ -567,12 +567,27 @@ Photos findPhotos(const QImage& page, double scale, const std::vector<pdf::Rect>
 
 namespace {
 
-// What glares in a photo beside dark paper is softened: its whites, down to a light gray
-uchar softened(uchar v)
-{
-    constexpr int from = 150, white = 214;
-    return v <= from ? v : uchar(from + (v - from) * (white - from) / (255 - from));
-}
+// A photo's pixels as they are shown: on dark paper what glares in them is softened, the lighter
+// the more (white to a light gray); on gray paper they may be darkened with it.
+class PhotoPixels {
+public:
+    PhotoPixels(const PageLook& look)
+    {
+        constexpr int from = 150, white = 214;
+        const int gray = look.dimPictures && !look.dark ? pageToneColor(false, look.tone).red() : 255;
+        for (int v = 0; v < 256; ++v)
+            part_[v] = !look.dark ? gray * 256 / 255 : v <= from ? 256 : (from + (v - from) * (white - from) / (255 - from)) * 256 / v;
+    }
+    void apply(const uchar* in, uchar* out) const
+    {
+        const int part = part_[size_t(in[0] * 54 + in[1] * 183 + in[2] * 19) >> 8];
+        for (int i = 0; i < 3; ++i)
+            out[i] = uchar(in[i] * part >> 8);
+    }
+
+private:
+    std::array<int, 256> part_{};
+};
 
 } // namespace
 
@@ -629,17 +644,14 @@ void showPage(QImage& image, const PageLook& look, const Photos& photos, const s
         return;
     }
     adaptColors(image, look);
-    const int gray = look.dimPictures && !look.dark ? pageToneColor(false, look.tone).red() : 255;
-    std::array<uchar, 256> kept{};
-    for (int v = 0; v < 256; ++v)
-        kept[v] = look.dark ? softened(uchar(v)) : uchar(v * gray / 255);
+    const PhotoPixels kept(look);
     for (auto& r : photos.boxes) {
         QRect px = pixelsOf(r, scale, origin, image);
         for (int y = px.top(); y <= px.bottom(); ++y) {
             auto* from = original.constScanLine(y) + px.left() * 3;
             auto* to = image.scanLine(y) + px.left() * 3;
-            for (int i = 0; i < px.width() * 3; ++i)
-                to[i] = kept[from[i]];
+            for (int i = 0; i < px.width() * 3; i += 3)
+                kept.apply(from + i, to + i);
         }
     }
     if (photos.cut.empty())
@@ -659,8 +671,10 @@ void showPage(QImage& image, const PageLook& look, const Photos& photos, const s
             if (!to)
                 to = image.scanLine(y);
             const int ground = std::clamp((least(from + x * 3) - 215) * 255 / (kWhite - 215), 0, 255);
-            for (int i = x * 3; i < x * 3 + 3; ++i)
-                to[i] = uchar((to[i] * ground + kept[from[i]] * (255 - ground)) / 255);
+            uchar own[3];
+            kept.apply(from + x * 3, own);
+            for (int i = 0; i < 3; ++i)
+                to[x * 3 + i] = uchar((to[x * 3 + i] * ground + own[i] * (255 - ground)) / 255);
         }
     }
 }

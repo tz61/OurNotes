@@ -31,6 +31,7 @@
 
 #include "core/schema.h"
 #include "gui/app_context.h"
+#include "gui/comment_sign.h"
 #include "gui/common.h"
 #include "gui/icons.h"
 #include "gui/math_text.h"
@@ -66,37 +67,6 @@ constexpr double kNoteSize = 22;  // points
 const double kZoomSteps[] = {0.25, 0.33, 0.5, 0.67, 0.75, 0.8, 0.9, 1.0, 1.1, 1.25, 1.5, 1.75, 2.0, 2.5, 3.0, 4.0, 5.0};
 
 double r3(double v) { return std::round(v * 1000) / 1000; }
-
-// The badge on an annotation that has a comment: a speech bubble in the annotation's
-// colour, just outside its top-right corner, the same size at every zoom.
-constexpr double kBadgeWidth = 16;
-constexpr double kBadgeHeight = 13;
-
-void paintCommentBadge(QPainter& p, const QRectF& r, const QColor& color)
-{
-    // the outline is the same for every badge; uniting paths is slow, so it is made once
-    static const QPainterPath shape = [] {
-        QRectF b(0, 0, kBadgeWidth, kBadgeHeight);
-        QPainterPath bubble;
-        bubble.addRoundedRect(b, 3, 3);
-        QPainterPath tail;  // pointing down-left, at the annotation's corner
-        tail.moveTo(b.left() + 2, b.bottom() - 2);
-        tail.lineTo(b.left() - 3, b.bottom() + 4);
-        tail.lineTo(b.left() + 7, b.bottom());
-        tail.closeSubpath();
-        return bubble.united(tail);
-    }();
-    p.setPen(QPen(color.darker(170), 1));
-    p.setBrush(color);
-    p.drawPath(shape.translated(r.topLeft()));
-    // two lines of "text": dark on bright colours (yellow), light on darker ones (blue)
-    double luminance = 0.299 * color.redF() + 0.587 * color.greenF() + 0.114 * color.blueF();
-    QColor ink = luminance > 0.6 ? QColor(0, 0, 0, 160) : QColor(255, 255, 255, 230);
-    p.setPen(QPen(ink, 1.4, Qt::SolidLine, Qt::RoundCap));
-    double y = r.center().y();
-    p.drawLine(QPointF(r.left() + 4, y - 2), QPointF(r.right() - 4, y - 2));
-    p.drawLine(QPointF(r.left() + 4, y + 2), QPointF(r.right() - 6, y + 2));
-}
 
 QRectF toQ(const pdf::Rect& r) { return QRectF(QPointF(r.x0, r.y0), QPointF(r.x1, r.y1)); }
 pdf::Rect toP(const QRectF& r) { return {(float)r.left(), (float)r.top(), (float)r.right(), (float)r.bottom()}; }
@@ -1101,7 +1071,7 @@ void PdfView::paintAnnotations(QPainter& p, int page)
         if (a.page == page && hasCommentBadge(a)) {
             bool selected = a.key == selectedAnn_;
             QRectF b = selected && resizing ? resizedBounds(a) : a.bounds.translated(selected ? delta : QPointF());
-            paintCommentBadge(p, commentBadge(a, b), a.color);
+            drawCommentSign(p, commentBadge(a, b), a.color);
         }
     p.restore();
 }
@@ -1146,6 +1116,7 @@ void PdfView::paintTextSelection(QPainter& p, int page)
 void PdfView::setAnnotations(const std::vector<Json>& annotations)
 {
     anns_.clear();
+    badges_.clear();
     for (auto& a : annotations) {
         auto v = makeView(a);
         if (v.page >= 0 && v.page < pageCount())
@@ -1267,18 +1238,26 @@ const PdfView::AnnView* PdfView::annotationAt(int page, QPointF pt) const
 // worked out when the annotation is loaded: this is asked on every paint and mouse move
 bool PdfView::hasCommentBadge(const AnnView& a) const { return a.badge; }
 
+// In the viewport. Two about one line are under each other; one dragged takes its own along.
 QRectF PdfView::commentBadge(const AnnView& a, const QRectF& bounds) const
 {
-    QRectF v = toView(a.page, bounds);
-    return QRectF(v.right() + 3, v.top() - kBadgeHeight - 1, kBadgeWidth, kBadgeHeight);
+    auto it = badges_.find(a.key);
+    if (it == badges_.end()) {
+        QRectF b = commentSignPlace(doc_.get(), a.page, a.bounds, a.rects, pageSizes_[a.page]);
+        for (auto& other : anns_)
+            if (auto o = badges_.find(other.key); o != badges_.end() && other.page == a.page && o->second.intersects(b))
+                b.moveTop(o->second.bottom() + 1);
+        it = badges_.emplace(a.key, b).first;
+    }
+    return toView(a.page, it->second.translated(bounds.topRight() - a.bounds.topRight()));
 }
 
 const PdfView::AnnView* PdfView::commentBadgeAt(QPointF viewPos) const
 {
-    auto [first, last] = visiblePages(kBadgeHeight);
+    auto [first, last] = visiblePages();
     for (auto it = anns_.rbegin(); it != anns_.rend(); ++it)
         if (it->page >= first && it->page <= last && hasCommentBadge(*it) &&
-            commentBadge(*it, it->bounds).adjusted(-3, -2, 2, 4).contains(viewPos))
+            commentBadge(*it, it->bounds).adjusted(-3, -3, 3, 3).contains(viewPos))
             return &*it;
     return nullptr;
 }

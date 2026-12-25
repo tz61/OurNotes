@@ -47,6 +47,7 @@ void PageRenderer::releaseMemory()
 void PageRenderer::run()
 {
     std::unique_ptr<pdf::Document> doc;
+    gui::PagePhotos photos;
     try {
         doc = pdf::Document::open(path_);
     } catch (const std::exception&) {
@@ -75,30 +76,24 @@ void PageRenderer::run()
         QImage image;
         try {
             auto size = doc->pageSize(r.page);
+            const bool readable = r.look.changesPage() && r.look.adapt;
             auto img = r.clip.isNull()
-                           ? doc->render(r.page, (float)r.scale)
+                           ? doc->render(r.page, (float)r.scale, false, readable)
                            : doc->renderClip(r.page, (float)r.scale,
                                              pdf::Rect{(float)r.clip.left(), (float)r.clip.top(), (float)r.clip.right(),
-                                                       (float)r.clip.bottom()});
+                                                       (float)r.clip.bottom()},
+                                             false, readable);
             image = QImage(img.pixels.data(), img.width, img.height, img.stride, QImage::Format_RGB888).copy();
-            if (r.dark) {
-                auto keep = doc->imageRects(r.page);
-                if (!r.clip.isNull())
-                    for (auto& k : keep) {
-                        // (a scan, most of the page, is recoloured: as with the whole page)
-                        if (double(k.width()) * k.height() > 0.75 * double(size.width) * size.height)
-                            k = {};
-                        k.x0 -= (float)r.clip.left();
-                        k.x1 -= (float)r.clip.left();
-                        k.y0 -= (float)r.clip.top();
-                        k.y1 -= (float)r.clip.top();
-                    }
-                gui::darkenPage(image, keep, r.scale, size);
+            if (r.look.changesPage()) {
+                // (the photos on it are found from all of the page: this image, if it is that)
+                auto& found = r.clip.isNull() ? photos.of(*doc, r.page, image, r.scale) : photos.of(*doc, r.page);
+                gui::showPage(image, r.look, found, doc->imageRects(r.page), r.scale, size,
+                              {(float)r.clip.left(), (float)r.clip.top()});
             }
             image = std::move(image).convertToFormat(QImage::Format_RGB32);
         } catch (const std::exception&) {  // a damaged page: blank
             image = QImage(1, 1, QImage::Format_RGB32);
-            image.fill(r.dark ? gui::darkPageColor() : QColor(Qt::white));
+            image.fill(gui::pageToneColor(r.look.dark, r.look.tone));
         }
         emit rendered(r, image);
     }

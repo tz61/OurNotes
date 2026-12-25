@@ -43,6 +43,7 @@
 
 #include <array>
 #include <fstream>
+#include <random>
 #include <future>
 #include <sstream>
 #include <httplib.h>
@@ -113,6 +114,7 @@
 #include "gui/sync_controller.h"
 #include "gui/sync_history.h"
 #include "gui/look.h"
+#include "gui/page_colors.h"
 #include "gui/theme.h"
 #include "gui/ui_scale.h"
 #include "gui/wrap_toolbar.h"
@@ -1086,7 +1088,9 @@ TEST_CASE("reader: the page colour tints the paper only, not the text nor the pi
     REQUIRE(view->darkPages());
     tone->setValue(50);
     REQUIRE(QTest::qWaitFor([&] { return at({400, 600}) == QColor(64, 64, 64) && lightnessOfText(true) > 200; }));
-    CHECK(lightnessOfText(true) == QColor(226, 226, 226).lightness());  // (the ink as light as without)
+    // (the ink as light as reads well on that gray: lighter than on black)
+    CHECK(std::abs(lightnessOfText(true) - pageColor(Qt::black, {true, 50}).lightness()) <= 2);
+    CHECK(pageColor(Qt::black, {true, 50}).lightness() > pageColor(Qt::black, {true, 0}).lightness() + 8);
     CHECK(at({122, 242}) == QColor(Qt::red));
     if (auto dir = qEnvironmentVariable("OURNOTES_TEST_SNAPSHOT_DIR"); !dir.isEmpty())
         view->grab().save(dir + "/page-colour-dark.png");
@@ -2480,7 +2484,197 @@ TEST_CASE("pdf view: a citation the PDF does not link is marked, rested on shows
     CHECK(view.currentPage() == 0);
 }
 
-TEST_CASE("pdf view: links' text is blue and bold (in a colour of its own: that colour, bold) unless turned off")
+namespace {
+
+double shine(const QColor& c)
+{
+    auto linear = [](double v) { return v <= 0.04045 ? v / 12.92 : std::pow((v + 0.055) / 1.055, 2.4); };
+    return 0.2126 * linear(c.redF()) + 0.7152 * linear(c.greenF()) + 0.0722 * linear(c.blueF());
+}
+double contrastOf(const QColor& a, const QColor& b)
+{
+    double x = shine(a) + 0.05, y = shine(b) + 0.05;
+    return std::max(x, y) / std::min(x, y);
+}
+
+} // namespace
+
+TEST_CASE("page colours: ink and colours are read on the paper of any gray, and keep their hues")
+{
+    app();
+    for (bool dark : {true, false})
+        for (int tone : {0, 15, 30, 45, 60, 80, 100}) {
+            PageLook look{dark, tone};
+            CAPTURE(dark);
+            CAPTURE(tone);
+            auto paper = pageToneColor(dark, tone);
+            CHECK(pageColor(Qt::white, look) == paper);
+            auto ink = pageColor(Qt::black, look);
+            CHECK(ink.saturation() == 0);
+            CHECK(contrastOf(ink, paper) > (tone <= 45 ? 8 : tone <= 60 ? 7 : 3.9));
+            CHECK((ink.lightness() > paper.lightness()) == dark);
+            for (auto name : {"#0000ff", "#ff0000", "#008000", "#2665ab", "#7a1fa2"}) {
+                if (!look.changesPage())
+                    break;
+                CAPTURE(name);
+                auto c = pageColor(QColor(name), look);
+                CHECK(contrastOf(c, paper) > (tone <= 45 ? 4.5 : tone <= 60 ? 4 : 2.4));
+                int turned = std::abs(c.hslHue() - QColor(name).hslHue()) % 360;
+                CHECK(std::min(turned, 360 - turned) < 22);  // (a blue is a blue, no violet)
+                CHECK(c.hslSaturation() > 60);
+            }
+            // grays stay in their order, faint tints faint
+            int before = -1;
+            for (int v = 255; v >= 0; v -= 5) {
+                int l = std::abs(pageColor(QColor(v, v, v), look).lightness() - paper.lightness());
+                CHECK(l >= before);
+                before = l;
+            }
+            CHECK(contrastOf(pageColor("#fff4c0", look), paper) < 1.35);
+        }
+    CHECK(pageColor("#1234ab", {false, 0}) == QColor("#1234ab"));
+    // while the slider moves: the paper as it will be
+    for (auto [from, to] : {std::pair(0, 60), std::pair(60, 10), std::pair(45, 45), std::pair(100, 0)})
+        for (bool dark : {true, false}) {
+            QImage one(1, 1, QImage::Format_RGB32);
+            one.fill(pageToneColor(dark, from));
+            QPainter(&one).fillRect(one.rect(), toneVeil(dark, from, to));
+            CHECK(std::abs(one.pixelColor(0, 0).red() - pageToneColor(dark, to).red()) <= 1);
+        }
+}
+
+TEST_CASE("page colours: a chart is adapted to dark paper, the photos in it and beside it are not")
+{
+    app();
+    QImage page(1200, 1000, QImage::Format_RGB888);
+    page.fill(Qt::white);
+    QImage photo(300, 220, QImage::Format_RGB888);
+    std::mt19937 random(7);
+    for (int y = 0; y < photo.height(); ++y)
+        for (int x = 0; x < photo.width(); ++x) {
+            int grain = int(random() % 9) - 4;
+            photo.setPixelColor(x, y, QColor(std::clamp(60 + x / 2 + grain, 0, 255), std::clamp(40 + y / 2 + grain, 0, 255), std::clamp(90 + (x + y) / 6 + grain, 0, 255)));
+        }
+    {
+        QPainter p(&page);
+        p.setRenderHint(QPainter::Antialiasing);
+        // a chart with bars and words, a photo in it and a ball cut out of its ground
+        p.setPen(QPen(Qt::black, 2));
+        p.drawRect(60, 60, 1000, 500);
+        p.fillRect(100, 300, 60, 200, QColor("#1f77b4"));
+        p.fillRect(200, 200, 60, 300, QColor("#ffcc99"));
+        QFont f = p.font();
+        f.setPixelSize(26);
+        p.setFont(f);
+        p.drawText(100, 110, "Average reward of four policies");
+        p.drawImage(600, 200, photo);
+        QRadialGradient ball(QPointF(420, 330), 90, QPointF(390, 300));
+        ball.setColorAt(0, QColor(250, 190, 150));
+        ball.setColorAt(1, QColor(70, 30, 20));
+        p.setPen(Qt::NoPen);
+        p.setBrush(ball);
+        p.drawEllipse(QPointF(420, 330), 90, 90);
+        p.drawImage(100, 700, photo);  // a picture of its own
+    }
+    std::vector<pdf::Rect> pictures{{30, 30, 530, 280}, {50, 350, 200, 460}};
+    pdf::Size size{600, 500};
+    auto found = findPhotos(page, 2, pictures, size);
+    REQUIRE(found.boxes.size() == 2);
+    auto& inside = found.boxes[0].y0 < 300 ? found.boxes[0] : found.boxes[1];
+    CHECK(std::abs(inside.x0 - 300) < 1.6);
+    CHECK(std::abs(inside.y0 - 100) < 1.6);
+    CHECK(std::abs(inside.x1 - 450) < 1.6);
+    CHECK(std::abs(inside.y1 - 210) < 1.6);
+    CHECK(found.isCut(210, 165));
+    CHECK_FALSE(found.isCut(60, 180));  // (a bar)
+    CHECK_FALSE(found.isCut(100, 50));  // (words)
+
+    PageLook look{true, 20};
+    auto paper = pageToneColor(true, 20);
+    auto shown = page;
+    showPage(shown, look, found, pictures, 2, size);
+    CHECK(shown.pixelColor(500, 100) == paper);  // the chart's white
+    CHECK(shown.pixelColor(1100, 900) == paper);
+    CHECK(contrastOf(shown.pixelColor(130, 400), paper) > 4);  // its blue bar
+    for (auto at : {QPoint(700, 300), QPoint(620, 215), QPoint(890, 410), QPoint(200, 800)})  // the photos
+        CHECK(std::abs(shown.pixelColor(at).lightness() - page.pixelColor(at).lightness()) < 12);  // (what is bright, a little less)
+    CHECK(shown.pixelColor(700, 300) == page.pixelColor(700, 300));
+    CHECK(shown.pixelColor(400, 310).lightness() > shown.pixelColor(480, 390).lightness() + 40);  // the ball: lit as it was
+    CHECK(shown.pixelColor(420, 225) == paper);  // and white around it is the paper
+    // a part of the page: the same
+    auto part = page.copy(550, 150, 400, 300);
+    showPage(part, look, found, pictures, 2, size, {275, 75});
+    CHECK(part == shown.copy(550, 150, 400, 300));
+    // turned off: pictures as they are, white and all
+    look.adapt = false;
+    shown = page;
+    showPage(shown, look, found, pictures, 2, size);
+    CHECK(shown.pixelColor(500, 100) == QColor(Qt::white));
+}
+
+TEST_CASE("pdf view: a link up the side whose box cuts its letters is blue all over, and lit under the pointer")
+{
+    app();
+    Env env;
+    TempDir tmp;
+    auto file = tmp.path / "side.pdf";
+    {   // arXiv's line up the side of a first page: the link's box covers the upper half of the letters
+        std::string content = "BT /F1 20 Tf 0.5 g 0 1 -1 0 40 200 Tm (arXiv:2603.03279v3  [cs.RO]) Tj ET\n"
+                              "BT /F1 20 Tf 0 g 200 500 Td (plain words) Tj ET\n";
+        std::string pdf = "%PDF-1.4\n1 0 obj << /Type /Catalog /Pages 2 0 R >> endobj\n"
+                          "2 0 obj << /Type /Pages /Kids [3 0 R] /Count 1 >> endobj\n"
+                          "3 0 obj << /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Contents 4 0 R /Annots [6 0 R] "
+                          "/Resources << /Font << /F1 5 0 R >> >> >> endobj\n4 0 obj << /Length " +
+                          std::to_string(content.size()) + " >> stream\n" + content +
+                          "endstream endobj\n5 0 obj << /Type /Font /Subtype /Type1 /BaseFont /Helvetica >> endobj\n"
+                          "6 0 obj << /Type /Annot /Subtype /Link /Rect [22 195 33 460] /Border [0 0 0] "
+                          "/A << /S /URI /URI (https://arxiv.org/abs/2603.03279v3) >> >> endobj\n"
+                          "xref\n0 7\n0000000000 65535 f \ntrailer << /Size 7 /Root 1 0 R >>\nstartxref\n0\n%%EOF\n";
+        std::ofstream(file, std::ios::binary) << pdf;
+    }
+    auto doc = pdf::Document::open(file);
+    auto marked = doc->render(0, 3, true), plain = doc->render(0, 3);
+    int gray = 0, blue = 0, elsewhere = 0;
+    for (int y = 0; y < marked.height; ++y)
+        for (int x = 0; x < marked.width; ++x) {
+            auto* p = &marked.pixels[size_t(y) * marked.stride + size_t(x) * 3];
+            auto* q = &plain.pixels[size_t(y) * plain.stride + size_t(x) * 3];
+            if (x > 3 * 60) {
+                elsewhere += p[0] != q[0] || p[1] != q[1] || p[2] != q[2];
+            } else if (std::min({p[0], p[1], p[2]}) < 150) {
+                (p[2] > p[0] + 40 ? blue : gray) += 1;
+            }
+        }
+    CHECK(blue > 1500);
+    CHECK(gray == 0);       // (none left as it was: half of each letter was)
+    CHECK(elsewhere == 0);  // (the other words as they were)
+    auto letters = doc->linkLetters(0, doc->links(0).at(0).rect);
+    CHECK(letters.x1 > 39);
+    CHECK(letters.x0 < 28);
+
+    PdfView view;
+    view.resize(1000, 1100);
+    view.open(file);
+    view.fitPage();
+    view.show();
+    QApplication::processEvents();
+    auto at = [&](double x, double y) { return view.pageToViewport(0, {x, y}); };
+    auto shownAt = [&](double x, double y) {
+        auto img = view.viewport()->grab().toImage();
+        return img.pixelColor((at(x, y) * img.devicePixelRatio()).toPoint());
+    };
+    REQUIRE(QTest::qWaitFor([&] { return view.renderedPages() > 0; }));
+    QTest::mouseMove(view.viewport(), at(300, 300).toPoint());
+    CHECK(shownAt(41, 580) == QColor(Qt::white));
+    QTest::mouseMove(view.viewport(), at(28, 500).toPoint());
+    auto lit = shownAt(41, 580);  // (beside the letters' feet, where the box does not reach)
+    CHECK(lit != QColor(Qt::white));
+    CHECK(lit.blue() > lit.red());
+    QTest::mouseMove(view.viewport(), at(300, 300).toPoint());
+    CHECK(shownAt(41, 580) == QColor(Qt::white));
+}
+
+TEST_CASE("pdf view: links' text is blue (in a colour of its own: that colour) unless turned off")
 {
     app();
     Env env;
@@ -2528,18 +2722,18 @@ TEST_CASE("pdf view: links' text is blue and bold (in a colour of its own: that 
     setHighlightPdfLinks(false);
     CHECK(QTest::qWaitFor([&] { return inkIn(0, one).blue == 0; }));
     auto plain = inkIn(0, one);
-    CHECK(marked.count > plain.count);  // (bold: thicker)
+    CHECK(std::abs(marked.count - plain.count) < 0.2 * plain.count);  // (no bolder)
     CHECK(env.config.get("/reader/highlightLinks", true) == false);
-    // green of its own: kept, bold
+    // green of its own: kept as it is
     view.goToPage(1);
     REQUIRE(QTest::qWaitFor([&] { return inkIn(1, back).count > 0; }));
     auto green = inkIn(1, back);
     setHighlightPdfLinks(true);
-    CHECK(QTest::qWaitFor([&] { return inkIn(1, back).count > green.count; }));
+    QTest::qWait(300);
     auto greenMarked = inkIn(1, back);
     CHECK(greenMarked.blue == 0);
     CHECK(greenMarked.green > greenMarked.count / 3);
-    CHECK(greenMarked.count > green.count);
+    CHECK(greenMarked.count == green.count);
     if (auto dir = qEnvironmentVariable("OURNOTES_TEST_SNAPSHOT_DIR"); !dir.isEmpty())
         view.grab().save(dir + "/pdf-links-marked.png");
     // turned off in Preferences too
@@ -2550,7 +2744,6 @@ TEST_CASE("pdf view: links' text is blue and bold (in a colour of its own: that 
     CHECK(box->isChecked());
     box->setChecked(false);
     CHECK(!highlightPdfLinks());
-    CHECK(QTest::qWaitFor([&] { return inkIn(1, back).count == green.count; }));
 }
 
 TEST_CASE("reader: text highlighted across two pages is one annotation, on both (Zotero's nextPageRects)")

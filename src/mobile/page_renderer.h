@@ -9,6 +9,7 @@
 #include <mutex>
 #include <thread>
 
+#include "gui/page_colors.h"
 #include "core/util.h"
 
 namespace on::mobile {
@@ -22,11 +23,11 @@ public:
         int page = 0;
         double scale = 1;  // pixels per point
         QRectF clip;       // a part of the page (points); null: all of it
-        bool dark = false;
+        gui::PageLook look;
 
         bool operator==(const Request& o) const
         {
-            return page == o.page && scale == o.scale && clip == o.clip && dark == o.dark;
+            return page == o.page && scale == o.scale && clip == o.clip && look == o.look;
         }
     };
 

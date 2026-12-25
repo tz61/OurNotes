@@ -352,6 +352,7 @@ private:
     void paintHoveredLink(QPainter& p, int page);
     int litPage_ = -1, litIndex_ = -1;  // the link under the pointer
     PagePhotos photos_;
+    mutable std::map<QString, QRectF> badges_;  // the signs of comments, by key (page points)
     std::vector<QRectF> lit_;           // where its letters are (page points)
     void showLinkPreview();
     void hideLinkPreview();
