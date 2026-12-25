@@ -124,7 +124,7 @@ qreal drawMathText(QPainter* p, const QRectF& box, const QString& text, const QF
         x += piece.advance;
         line.push_back(std::move(piece));
     };
-    auto addWord = [&](const QString& word) {
+    auto measured = [&](const QString& word) {
         Piece piece;
         piece.text = word;
         piece.advance = fm.horizontalAdvance(word);
@@ -132,7 +132,27 @@ qreal drawMathText(QPainter* p, const QRectF& box, const QString& text, const QF
         while (end > 0 && word[end - 1].isSpace())
             --end;
         piece.width = fm.horizontalAdvance(word.left(end));
-        add(std::move(piece));
+        return piece;
+    };
+    auto addWord = [&](const QString& word) {
+        auto piece = measured(word);
+        if (piece.width <= box.width() || box.width() <= 1)
+            return add(std::move(piece));
+        QTextBoundaryFinder letters(QTextBoundaryFinder::Grapheme, word);  // longer than a line: broken
+        QString part;
+        for (qsizetype from = 0; from < word.size();) {
+            auto to = letters.toNextBoundary();
+            if (to <= from)
+                to = word.size();
+            auto letter = word.mid(from, to - from);
+            if (!part.isEmpty() && !letter.trimmed().isEmpty() && fm.horizontalAdvance(part + letter) > box.width()) {
+                add(measured(part));
+                part.clear();
+            }
+            part += letter;
+            from = to;
+        }
+        add(measured(part));
     };
     if (p) {
         p->setFont(font);
@@ -186,6 +206,26 @@ qreal drawMathText(QPainter* p, const QRectF& box, const QString& text, const QF
     if (!line.empty())
         finish();
     return y - box.top();
+}
+
+qreal drawBoxText(QPainter* p, const QRectF& box, const QString& text, const QFont& font, const QColor& color, qreal dpr)
+{
+    if (text.contains('$'))
+        return drawMathText(p, box, text, font, color, dpr);
+    constexpr int flags = Qt::TextWordWrap | Qt::TextWrapAnywhere | Qt::AlignLeft | Qt::AlignTop | Qt::TextDontClip;
+    if (p) {
+        p->setFont(font);
+        p->setPen(color);
+        p->drawText(box, flags, text);
+    }
+    return text.isEmpty() ? 0 : QFontMetricsF(font).boundingRect(QRectF(0, 0, box.width(), 1e6), flags, text).height();
+}
+
+qreal boxTextHeight(const QString& text, QFont font, qreal fontSize, qreal width)
+{
+    constexpr int finer = 4;  // (laid out larger, for widths finer than a pixel)
+    font.setPixelSize(std::max(4, int(fontSize * finer)));
+    return drawBoxText(nullptr, QRectF(0, 0, width * finer, 1e6), text, font, Qt::black, 1) / finer;
 }
 
 } // namespace on::gui
