@@ -14429,10 +14429,11 @@ TEST_CASE("reader: a PDF is read aloud with the mouse and the keys, and the page
                                              {"annotationColor", "#ffd400"},
                                              {"annotationSortIndex", "00000|000200|00186"},
                                              {"annotationPosition", {{"pageIndex", 0}, {"rects", Json::array({{72, 595, 280, 608}})}}}});
-        QTest::qWait(80);
-        click(0, {80, 191});
+        CHECK(QTest::qWaitFor([&] {  // (until the reader has it)
+            click(0, {80, 191});
+            return !view->selectedAnnotation().isEmpty();
+        }));
         CHECK(reader->text() == "All");
-        CHECK(!view->selectedAnnotation().isEmpty());
         click(0, {80, 191});
         CHECK(!view->commentBubble()->isEditing());
         // on the margin: nothing
