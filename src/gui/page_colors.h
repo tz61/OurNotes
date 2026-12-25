@@ -4,6 +4,7 @@
 #include <QImage>
 
 #include <map>
+#include <array>
 #include <vector>
 
 #include "pdf/document.h"
@@ -32,10 +33,13 @@ struct PageLook {
 struct Photos {
     std::vector<pdf::Rect> boxes;  // page points
     // Photos that are no boxes (something cut out of its ground): cells of the page, `cell` points
-    // wide, in rows of `columns`; what is white in them is the ground.
+    // wide, in rows of `columns`; 0, or kWhole, or, near its edges, 1 + the place in `grounds` of the
+    // colour of its ground.
+    static constexpr uchar kWhole = 255;
     double cell = 0;
     int columns = 0;
-    std::vector<bool> cut;
+    std::vector<uchar> cut;
+    std::vector<std::array<uchar, 3>> grounds;  // (white: all that is about white)
 
     bool isCut(double x, double y) const
     {
@@ -59,8 +63,11 @@ Photos findPhotos(const QImage& page, double scale, const std::vector<pdf::Rect>
 // (about 4.5:1 and more, where the paper leaves room for it). The photos stay as they are, but for
 // what glares in them on dark paper.
 // Not adapted, all pictures stay as they are but those that cover most of the page (a scan).
-void showPage(QImage& image, const PageLook& look, const Photos& photos, const std::vector<pdf::Rect>& pictures, double scale,
-              pdf::Size size, pdf::Point origin = {});
+// Returns where the photos (its boxes) are in the image, exactly: `photos` was found in a small one.
+std::vector<pdf::Rect> showPage(QImage& image, const PageLook& look, const Photos& photos, const std::vector<pdf::Rect>& pictures,
+                                double scale, pdf::Size size, pdf::Point origin = {});
+// The same of a page as it was rendered (RGB888).
+std::vector<pdf::Rect> photoEdges(const QImage& page, const Photos& photos, double scale, pdf::Point origin = {});
 // The photos of a document's pages, found as they are first needed (from an image of the whole page
 // at hand, if it is of a good size; else the page is rendered for it).
 class PagePhotos {
@@ -76,6 +83,7 @@ QColor pageColor(QColor color, const PageLook& look);  // one colour, so shown
 QColor toneVeil(bool dark, int from, int to);
 
 // Where showPage leaves a page as it is whatever the tone (page points): what the veil is not over.
-std::vector<QRectF> keptParts(const PageLook& look, const Photos& photos, const std::vector<pdf::Rect>& pictures, pdf::Size size);
+// `photos`: as showPage or photoEdges told.
+std::vector<QRectF> keptParts(const PageLook& look, const std::vector<pdf::Rect>& photos, const std::vector<pdf::Rect>& pictures, pdf::Size size);
 
 } // namespace on::gui

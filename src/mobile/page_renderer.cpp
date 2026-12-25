@@ -88,8 +88,8 @@ void PageRenderer::run()
                 // (the photos on it are found from all of the page: this image, if it is that)
                 auto& found = r.clip.isNull() ? photos.of(*doc, r.page, image, r.scale) : photos.of(*doc, r.page);
                 const auto pictures = doc->imageRects(r.page);
-                gui::showPage(image, r.look, found, pictures, r.scale, size, {(float)r.clip.left(), (float)r.clip.top()});
-                r.photos = gui::keptParts(r.look, found, pictures, size);
+                const auto edges = gui::showPage(image, r.look, found, pictures, r.scale, size, {(float)r.clip.left(), (float)r.clip.top()});
+                r.photos = gui::keptParts(r.look, edges, pictures, size);
             }
             image = std::move(image).convertToFormat(QImage::Format_RGB32);
         } catch (const std::exception&) {  // a damaged page: blank

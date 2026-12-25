@@ -99,19 +99,19 @@ void RenderWorker::run()
             const auto pictures = doc->imageRects(req.page);
             const auto size = doc->pageSize(req.page);
             QList<QRectF> kept;
-            auto keep = [&](const Photos& found) {
-                for (auto& part : keptParts(req.look, found, pictures, size))
+            auto keep = [&](const std::vector<pdf::Rect>& edges) {
+                for (auto& part : keptParts(req.look, edges, pictures, size))
                     kept.push_back(part);
             };
             if (req.look.changesPage()) {
                 auto& found = photos.of(*doc, req.page, image, req.scale);
-                showPage(image, req.look, found, pictures, req.scale, size);
-                keep(found);
+                keep(showPage(image, req.look, found, pictures, req.scale, size));
             }
             emit rendered(req.page, req.scale, req.generation, req.thumbnail, req.look, image, kept);
             shown = true;
             if (!req.look.changesPage() && !req.thumbnail && !pictures.empty()) {
-                keep(photos.of(*doc, req.page, image, req.scale));  // (the page is not kept waiting for it)
+                // (the page is not kept waiting for it)
+                keep(photoEdges(image, photos.of(*doc, req.page, image, req.scale), req.scale));
                 emit photosFound(req.page, kept);
             }
         } catch (const std::exception&) {

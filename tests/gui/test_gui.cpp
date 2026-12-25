@@ -70,6 +70,7 @@
 #include <QInputMethodEvent>
 #include <QSpinBox>
 #include <QPainter>
+#include <QPainterPath>
 #include <QWheelEvent>
 #ifdef OURNOTES_TEST_BACKING_STORE
 #include <QBackingStore>
@@ -2624,7 +2625,7 @@ TEST_CASE("page colours: a photo has no light line about it on dark paper, at an
     PagePhotos photos;
     PageLook look{true, 25};
     const auto paper = pageToneColor(true, 25);
-    for (double scale : {1.3, 2.0, 2.7, 4.3}) {
+    for (double scale : {1.3, 2.0, 2.7, 4.3, 6.4}) {  // (looked for in the first, small one)
         CAPTURE(scale);
         auto img = doc->render(0, (float)scale);
         QImage page = QImage(img.pixels.data(), img.width, img.height, img.stride, QImage::Format_RGB888).copy();
@@ -2640,14 +2641,84 @@ TEST_CASE("page colours: a photo has no light line about it on dark paper, at an
         CHECK(page.pixelColor(int(60 * scale), int(450 * scale)) == paper);
     }
     // what stays as it is while the slider moves
-    const auto& found = photos.of(*doc, 0);
-    CHECK(keptParts(look, found, pictures, doc->pageSize(0)).size() == 2);
+    auto plain = doc->render(0, 3);
+    const auto edges = photoEdges(QImage(plain.pixels.data(), plain.width, plain.height, plain.stride, QImage::Format_RGB888).copy(),
+                                  photos.of(*doc, 0), 3);
+    REQUIRE(edges.size() == 2);
+    CHECK(keptParts(look, edges, pictures, doc->pageSize(0)).size() == 2);
     look.adapt = false;
-    CHECK(keptParts(look, found, pictures, doc->pageSize(0)).at(0).width() > 299);  // (whole pictures)
+    CHECK(keptParts(look, edges, pictures, doc->pageSize(0)).at(0).width() > 299);  // (whole pictures)
     look = {false, 40};
-    CHECK(keptParts(look, found, pictures, doc->pageSize(0)).size() == 2);
+    CHECK(keptParts(look, edges, pictures, doc->pageSize(0)).size() == 2);
     look.dimPictures = true;  // (the phone's light pages: they are dimmed with the paper)
-    CHECK(keptParts(look, found, pictures, doc->pageSize(0)).empty());
+    CHECK(keptParts(look, edges, pictures, doc->pageSize(0)).empty());
+}
+
+TEST_CASE("page colours: photos side by side, framed, with a shadow, round corners, and words under them")
+{
+    app();
+    // two photos with white between them in one picture; one with a frame and round corners, one that throws a shadow
+    QImage page(1200, 900, QImage::Format_RGB888);
+    page.fill(Qt::white);
+    std::mt19937 random(5);
+    auto photo = [&](int w, int h) {
+        QImage p(w, h, QImage::Format_ARGB32_Premultiplied);
+        for (int y = 0; y < h; ++y)
+            for (int x = 0; x < w; ++x) {
+                int grain = int(random() % 9);
+                p.setPixelColor(x, y, QColor(50 + x / 6 + grain, 40 + y / 6 + grain, 80 + (x + y) / 9 + grain));
+            }
+        return p;
+    };
+    {
+        QPainter p(&page);
+        p.setRenderHint(QPainter::Antialiasing);
+        for (int k = 14; k > 0; --k) {  // the shadow, to the right and below
+            p.setPen(Qt::NoPen);
+            p.setBrush(QColor(0, 0, 0, 9));
+            p.drawRoundedRect(QRectF(660 + 4, 100 + 4, 400 + k, 300 + k), k, k);
+        }
+        p.drawImage(660, 100, photo(400, 300));
+        QPainterPath round;
+        round.addRoundedRect(QRectF(100, 100, 500, 300), 36, 36);
+        p.setClipPath(round);
+        p.drawImage(100, 100, photo(500, 300));
+        p.setClipping(false);
+        p.setBrush(Qt::NoBrush);
+        p.setPen(QPen(Qt::black, 3));
+        p.drawPath(round);
+        QFont f = p.font();
+        f.setPixelSize(24);
+        p.setFont(f);
+        p.drawText(QRect(100, 420, 500, 40), Qt::AlignCenter, "Words under a photo");
+        p.drawImage(100, 500, photo(500, 300));
+        p.fillRect(100, 500, 120, 34, Qt::white);  // a label in its corner
+        p.drawText(QRect(100, 500, 120, 34), Qt::AlignCenter, "Label");
+    }
+    std::vector<pdf::Rect> pictures{{40, 40, 560, 410}};
+    auto found = findPhotos(page, 2, pictures, {600, 450});
+    auto shown = page;
+    PageLook look{true, 0};
+    auto boxes = showPage(shown, look, found, pictures, 2, {600, 450});
+    const auto paper = pageToneColor(true, 0);
+    auto lightest = [&](QRect r) {
+        int most = 0;
+        for (int y = r.top(); y <= r.bottom(); ++y)
+            for (int x = r.left(); x <= r.right(); ++x)
+                most = std::max(most, qGray(shown.pixel(x, y)));
+        return most;
+    };
+    CHECK(shown.pixelColor(330, 250) == page.pixelColor(330, 250));  // the photos, as they are
+    CHECK(shown.pixelColor(860, 250) == page.pixelColor(860, 250));
+    CHECK(shown.pixelColor(350, 650) == page.pixelColor(350, 650));
+    CHECK(shown.pixelColor(630, 250) == paper);       // the white between them
+    CHECK(shown.pixelColor(104, 104) == paper);       // and in a round corner
+    CHECK(lightest({90, 90, 30, 30}) < 100);          // no light line there, nor about the photos
+    CHECK(lightest({200, 92, 300, 20}) < 100);
+    CHECK(lightest({1050, 200, 60, 100}) < 170);      // (the photo's own lightest is about 150)
+    CHECK(lightest({100, 420, 500, 40}) > 180);       // the words: light on dark
+    CHECK(shown.pixelColor(106, 506).lightness() > 200);  // the label is the photo's
+    CHECK(boxes.size() >= 2);
 }
 
 TEST_CASE("pdf view: while the slider moves, a picture's white is the paper, and its photo stays")
