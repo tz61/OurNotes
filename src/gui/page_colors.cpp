@@ -276,6 +276,23 @@ struct Marks {
     }
 };
 
+// Marked where at least `part` of the pixels within r are `what`
+Marks dense(const Marks& from, uchar what, int r, double part)
+{
+    std::vector<int> sums(size_t(from.w + 1) * (from.h + 1), 0);
+    auto sum = [&](int x, int y) -> int& { return sums[size_t(y) * (from.w + 1) + x]; };
+    for (int y = 0; y < from.h; ++y)
+        for (int x = 0; x < from.w; ++x)
+            sum(x + 1, y + 1) = sum(x, y + 1) + sum(x + 1, y) - sum(x, y) + (from.at(x, y) == what);
+    Marks out(from.w, from.h);
+    for (int y = 0; y < from.h; ++y)
+        for (int x = 0; x < from.w; ++x) {
+            const int x0 = std::max(0, x - r), x1 = std::min(from.w, x + r + 1), y0 = std::max(0, y - r), y1 = std::min(from.h, y + r + 1);
+            out.at(x, y) = sum(x1, y1) - sum(x0, y1) - sum(x1, y0) + sum(x0, y0) >= part * (x1 - x0) * (y1 - y0);
+        }
+    return out;
+}
+
 int apart(const uchar* a, const uchar* b) { return std::max({std::abs(a[0] - b[0]), std::abs(a[1] - b[1]), std::abs(a[2] - b[2])}); }
 
 } // namespace
@@ -325,7 +342,7 @@ Photos findPhotos(const QImage& page, double scale, const std::vector<pdf::Rect>
                 look(area.left() + 2, y);
                 look(area.right() - 2, y);
             }
-            if (same * 100 > rim * 82)
+            if (same * 100 > rim * 82 || area.width() * area.height() < 40000)  // (a formula: its own gray)
                 g.light = most - 4;
         }
         int white = 0, all = 0, edgeWhite = 0, edge = 0, soft = 0, rest = 0;
@@ -387,7 +404,7 @@ Photos findPhotos(const QImage& page, double scale, const std::vector<pdf::Rect>
         // What is neither the ground nor of one flat colour; of that, what passes gently from one shade
         // into another, as photos, renderings and heat maps do (letters, lines and bars do not).
         enum : uchar { None = 0, Other = 1, Shade = 2, Hard = 3 };
-        Marks kind(w, h), busy(w, h);
+        Marks kind(w, h);
         constexpr int far = 8;
         for (int y = 0; y < h; ++y)
             for (int x = 0; x < w; ++x) {
@@ -399,10 +416,9 @@ Photos findPhotos(const QImage& page, double scale, const std::vector<pdf::Rect>
                 if (white ? near < 3 || near > 14 || wide < 4 || wide > 40 : near <= 2 && wide <= 3)
                     continue;  // flat (what is all but white, and not, is a photo's too, a pale one's)
                 kind.at(x, y) = near > 48 ? Hard : near <= 24 && wide >= 4 ? Shade : Other;
-                busy.at(x, y) = 1;
             }
-        // small gaps closed; what is thin goes (letters, lines)
-        Marks parts = busy.spread(4, true).spread(4, false).spread(4, false).spread(4, true);
+        // where there is much of that (among letters there is not), its small gaps closed
+        Marks parts = dense(kind, Shade, 6, 0.42).spread(7, true).spread(7, false).spread(3, false).spread(3, true);
         std::vector<int> todo, all;
         for (int start = 0; start < w * h; ++start) {
             if (parts.v[start] != 1)
@@ -465,11 +481,16 @@ Photos findPhotos(const QImage& page, double scale, const std::vector<pdf::Rect>
                     full += least(row ? px(m, k) : px(k, m)) < light;
                 return n > 0 ? double(full) / n : 0;
             };
-            auto side = [&](bool row, int at, int step, int last) {  // the first full line inwards of a side
-                for (int k = std::clamp(at - 6 * step, 0, last), i = 0; i < 14 && k >= 0 && k <= last; ++i, k += step)
-                    if (filled(row, k) > 0.62)
-                        return k;
-                return -1;
+            // the last full line outwards from a side, or the first one inwards
+            auto side = [&](bool row, int at, int step, int last) {
+                int k = at, i = 0;
+                while (i < 14 && k >= 0 && k <= last && filled(row, k) <= 0.62)
+                    ++i, k += step;
+                if (i == 14 || k < 0 || k > last)
+                    return -1;
+                while (k - step >= 0 && k - step <= last && filled(row, k - step) > 0.62)
+                    k -= step;
+                return k;
             };
             const int t = side(true, y0, 1, h - 1), b = side(true, y1, -1, h - 1), l = side(false, x0, 1, w - 1), rt = side(false, x1, -1, w - 1);
             const int straight = (t >= 0) + (b >= 0) + (l >= 0) + (rt >= 0);
@@ -480,15 +501,16 @@ Photos findPhotos(const QImage& page, double scale, const std::vector<pdf::Rect>
             const double ground = whites * 4.0 / (double(wide) * high);
             if (std::min(wide, high) < 56 && ground > 0.28)
                 continue;  // (large letters)
-            // (many photos next to each other, as a wall of them, are one)
-            const bool wall = double(wide) * high > 60000 && ground < 0.32;
-            if (wall || (all.size() > 0.6 * wide * high && ((straight == 4 && ground < 0.3) || (straight == 3 && ground < 0.12)))) {
+            // (many photos next to each other, as a wall of them, are one; and what has no white in it
+            // is a photo to its edges, whatever is flat in it: a dark one turned around is the worst)
+            const bool wall = double(wide) * high > 60000 && (ground < 0.15 || (ground < 0.32 && all.size() > 0.5 * wide * high));
+            if (wall || (ground < 0.07 && straight >= 3) || (all.size() > 0.6 * wide * high && ((straight == 4 && ground < 0.26) || (straight == 3 && ground < 0.12)))) {
                 QRect whole(QPoint(l >= 0 ? l : x0, t >= 0 ? t : y0), QPoint(rt >= 0 ? rt : x1, b >= 0 ? b : y1));
                 box(whole.translated(area.topLeft()));
                 photos.push_back(whole.translated(area.topLeft()));
                 continue;
             }
-            if (part(0.5) < 50 && part(0.9) < 155)
+            if (part(0.3) < 60 && part(0.9) < 200)
                 continue;  // (dark, and dark paper around it: it would not be seen)
             // else what it is cut out of is around it: its own pixels, and those just beside them
             if (found.cut.empty()) {
