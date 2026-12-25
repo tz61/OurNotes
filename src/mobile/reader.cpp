@@ -20,6 +20,7 @@
 #include "core/schema.h"
 #include "gui/app_context.h"
 #include "gui/common.h"
+#include "gui/comment_sign.h"
 #include "gui/math_text.h"
 #include "gui/sync_controller.h"
 #include "gui/theme.h"
@@ -145,6 +146,23 @@ Reader::Reader(QObject* parent) : QObject(parent), model_(this)
             }
         });
     dark_ = gui::darkPdfPages();
+    look_ = lookNow();
+    // The brightness moves: the pages follow at once, as if seen through a veil (PageItem), and are
+    // drawn for it when it rests
+    toneTimer_.setSingleShot(true);
+    toneTimer_.setInterval(160);
+    connect(&toneTimer_, &QTimer::timeout, this, [this] {
+        if (auto now = lookNow(); now != look_) {
+            look_ = now;
+            requestPages();
+            if (smallShown_.width > 0)
+                showSmall(smallShown_.first, smallShown_.last, smallShown_.width);
+        }
+    });
+    if (auto* ctx = gui::AppContext::tryGet()) {
+        connect(ctx, &gui::AppContext::pageToneChanged, &toneTimer_, qOverload<>(&QTimer::start));
+        connect(ctx, &gui::AppContext::appearanceChanged, &toneTimer_, qOverload<>(&QTimer::start));
+    }
     // a sync brought changes, or another part of the app made them
     reloadTimer_.setSingleShot(true);
     reloadTimer_.setInterval(50);
@@ -295,15 +313,18 @@ void Reader::receive(std::unique_ptr<pdf::Document> doc, const std::vector<QSize
         connect(renderer_.get(), &PageRenderer::rendered, this,
                 [this](const PageRenderer::Request& r, const QImage& image) {
                     auto it = images_.find(r.page);
-                    if (it == images_.end() || r.dark != dark_)
+                    if (it == images_.end() || r.look.dark != dark_)
                         return;  // scrolled past meanwhile
                     auto& page = it->second;
                     if (r.clip.isNull()) {
                         page.image = image;
+                        page.look = r.look;
+                        page.photos = r.photos;
                         page.scale = r.scale;
                         page.drawn = {};
                     } else {
                         page.detail = image;
+                        page.detailLook = r.look;
                         page.detailPlace = r.clip;
                         page.detailScale = r.scale;
                         page.detailDrawn = {};
@@ -400,12 +421,40 @@ void Reader::savePlace(qreal y, int page)
     }
 }
 
+gui::PageLook Reader::lookNow() const
+{
+    gui::PageLook look;
+    look.dark = dark_;
+    look.tone = gui::pageTone(dark_);
+    look.adapt = gui::adaptPageColors();
+    look.links = gui::highlightPdfLinks();
+    look.dimPictures = true;
+    return look;
+}
+
+std::vector<QRectF> Reader::photosOf(int page) const
+{
+    auto it = images_.find(page);
+    return it == images_.end() ? std::vector<QRectF>() : it->second.photos;
+}
+
+int Reader::toneOf(int page, bool small, bool detail) const
+{
+    if (small) {
+        auto it = small_.find(page);
+        return it == small_.end() ? gui::pageTone(dark_) : it->second.look.tone;
+    }
+    auto it = images_.find(page);
+    return it == images_.end() ? gui::pageTone(dark_) : detail ? it->second.detailLook.tone : it->second.look.tone;
+}
+
 void Reader::setDark(bool dark)
 {
     if (dark == dark_)
         return;
     dark_ = dark;
     gui::setDarkPdfPages(dark);
+    look_ = lookNow();
     images_.clear();
     small_.clear();
     requestPages();
@@ -526,8 +575,8 @@ void Reader::requestPages()
         qreal scale = std::min(scale_, most);
         auto& page = images_[i];
         QRectF seen = view_.intersected(size).translated(-size.topLeft());
-        if (page.image.isNull() || (settled_ && std::abs(page.scale - scale) > 0.01 * scale))
-            (seen.isEmpty() ? near : pages).push_back({i, scale, {}, dark_});
+        if (page.image.isNull() || (settled_ && std::abs(page.scale - scale) > 0.01 * scale) || page.look != look_)
+            (seen.isEmpty() ? near : pages).push_back({i, scale, {}, look_});
         bool sharper = scale_ > most * 1.02;
         if (!sharper && !page.detail.isNull()) {
             page.detail = page.detailDrawn = {};
@@ -538,8 +587,8 @@ void Reader::requestPages()
             clip = QRectF(QPointF(std::floor(clip.left()), std::floor(clip.top())),
                           QPointF(std::ceil(clip.right()), std::ceil(clip.bottom())));
             qreal s = std::min(scale_, kMaxSide / std::max(clip.width(), clip.height()));
-            if (page.detail.isNull() || page.detailPlace != clip || page.detailScale != s)
-                details.push_back({i, s, clip, dark_});
+            if (page.detail.isNull() || page.detailPlace != clip || page.detailScale != s || page.detailLook != look_)
+                details.push_back({i, s, clip, look_});
         }
     }
     pages.insert(pages.end(), details.begin(), details.end());
@@ -577,12 +626,13 @@ void Reader::showSmall(int first, int last, int width)
         return;
     first = std::clamp(first, 0, pageCount() - 1);
     last = std::clamp(last, first, pageCount() - 1);
+    smallShown_ = {first, last, width};
     if (!smallRenderer_) {  // (its own thread: it does not hold up the pages read)
         smallRenderer_ = std::make_unique<PageRenderer>(doc_->path());
         connect(smallRenderer_.get(), &PageRenderer::rendered, this, [this](const PageRenderer::Request& r, const QImage& image) {
-            if (r.dark != dark_)
+            if (r.look.dark != dark_)
                 return;
-            small_[r.page] = image;
+            small_[r.page] = {image, r.look};
             emit smallChanged(r.page);
         });
     }
@@ -594,8 +644,8 @@ void Reader::showSmall(int first, int last, int width)
         if (page < 0 || page >= pageCount())
             return;
         auto it = small_.find(page);  // (one of another width: before the device was turned)
-        if (it == small_.end() || std::abs(it->second.width() - width) > 2)
-            wanted.push_back({page, width / places_[page].width(), {}, dark_});
+        if (it == small_.end() || std::abs(it->second.image.width() - width) > 2 || it->second.look != look_)
+            wanted.push_back({page, width / places_[page].width(), {}, look_});
     };
     for (int i = first; i <= last; ++i)
         want(i);
@@ -610,8 +660,8 @@ QImage Reader::smallImage(int page)
 {
     auto it = small_.find(page);
     if (it == small_.end() || !marked(page))
-        return it == small_.end() ? QImage() : it->second;
-    auto drawn = it->second;
+        return it == small_.end() ? QImage() : it->second.image;
+    auto drawn = it->second.image;
     QPainter painter(&drawn);
     paint(painter, page, drawn.width() / places_[page].width());
     return drawn;
@@ -722,51 +772,18 @@ void Reader::paint(QPainter& p, int page, qreal scale)
                 p.drawPolyline(line);
             }
         }
-        if (QRectF b = onNext ? QRectF() : badge(a); !b.isNull()) {
-            b = at(b);
-            const qreal u = b.width() / 9;
-            QPainterPath bubble;
-            bubble.addRoundedRect(b.adjusted(0, 0, 0, -1.6 * u), 2 * u, 2 * u);
-            QPainterPath tail;
-            tail.addPolygon(QPolygonF{{b.left() + 1.8 * u, b.bottom() - 2.4 * u}, {b.left() + 1.8 * u, b.bottom()},
-                                      {b.left() + 4.4 * u, b.bottom() - 2.4 * u}});
-            const bool bright = qGray(c.rgb()) > 150;
-            p.fillPath(bubble.united(tail), bright ? c.darker(112) : c);
-            p.setPen(QPen(bright ? QColor(0, 0, 0, 170) : QColor(255, 255, 255, 230), 0.8 * u, Qt::SolidLine, Qt::RoundCap));
-            for (qreal y : {2.2, 4.2})
-                p.drawLine(QPointF(b.left() + 2 * u, b.top() + y * u), QPointF(b.left() + (y < 3 ? 7 : 5.4) * u, b.top() + y * u));
-        }
+        if (QRectF b = onNext ? QRectF() : badge(a); !b.isNull())
+            gui::drawCommentSign(p, at(b), c);
     }
 }
 
-// Beside the text the comment is about, past the end of its line: over no words. Of a drawing or
-// a picture at its upper right. (A note is its own sign, a text on the page its own comment.)
 QRectF Reader::badge(const Ann& a) const
 {
     if (a.comment.isEmpty() || a.type == "note" || a.type == "text" || a.page < 0 || a.page >= pageCount())
         return {};
     if (auto it = badges_.find(a.key); it != badges_.end())
         return it->second;
-    const QSizeF size(9, 8);
-    QPointF at = a.bounds.topRight() + QPointF(-3, -6);
-    if (!a.rects.empty() && doc_) {
-        auto& line = a.rects.front();
-        qreal end = line.right();
-        try {
-            for (auto& l : doc_->text(a.page).lines) {
-                QRectF r = toQ(l.box);
-                qreal shared = std::min(r.bottom(), line.bottom()) - std::max(r.top(), line.top());
-                // (the rest of its line, also when that is cut in pieces; not the next column's)
-                if (!l.vertical && shared > line.height() / 2 && r.left() < end + 9 && r.right() > end)
-                    end = r.right();
-            }
-        } catch (const std::exception&) {
-        }
-        at = {end + 2.5, line.center().y() - size.height() / 2};
-    }
-    at.setX(std::min(at.x(), places_[a.page].width() - size.width() - 1));
-    at.setY(std::max(at.y(), 1.0));
-    QRectF b(at, size);
+    QRectF b = gui::commentSignPlace(doc_.get(), a.page, a.bounds, a.rects, places_[a.page].size());
     for (auto& other : anns_)  // (two about one line: under each other)
         if (auto it = badges_.find(other.key); it != badges_.end() && other.page == a.page && it->second.intersects(b))
             b.moveTop(it->second.bottom() + 1);

@@ -13,6 +13,7 @@
 #include <vector>
 
 #include "core/json.h"
+#include "gui/page_colors.h"
 #include "gui/reader/picture_source.h"
 #include "pdf/document.h"
 
@@ -204,16 +205,8 @@ private:
     struct Cached {
         QImage image;
         double scale = 0;
-        // its links' text as marked (paintLinks), made once: each one's part of the image, where it
-        // is on it, its letters (page points) and their height
-        struct MarkedLink {
-            QRect pixels;
-            QImage part;
-            std::vector<QRectF> glyphs;
-            double height = 0;
-        };
-        std::vector<MarkedLink> links;
-        bool linksMarked = false;
+        PageLook look;
+        QList<QRectF> photos;  // on it (page points)
     };
 
     // geometry
@@ -233,7 +226,9 @@ private:
     // MuPDF caches; they come back when it is shown again.
     void releaseMemory();
     void startWorker();
-    void onRendered(int page, double scale, quint64 generation, bool thumbnail, bool dark, const QImage& image);
+    void onRendered(int page, double scale, quint64 generation, bool thumbnail, const PageLook& shown, const QImage& image,
+                    const QList<QRectF>& photos);
+    PageLook look() const;  // as the pages are to be shown
 
     // annotations
     AnnView makeView(const Json& data) const;
@@ -283,10 +278,6 @@ private:
     void paintTextSelection(QPainter& p, int page);
     void paintHighlight(QPainter& p, const QRectF& onView, QColor color) const;
     void paintUnderline(QPainter& p, const QRectF& onView, const QColor& color) const;
-    void paintLinks(QPainter& p, int page, Cached& cached, const QRectF& onView);
-    // each link's letters on a page (the characters with their middle in its box); no text: its box
-    const std::vector<std::vector<QRectF>>& linkGlyphs(int page);
-    std::map<int, std::vector<std::vector<QRectF>>> linkGlyphs_;
     void showPopup();
     void hidePopup();
     void selectionMade();  // with the select tool: the buttons, and the translation if at once
@@ -309,6 +300,7 @@ private:
     quint64 generation_ = 0;
     double renderDpr_ = 0;  // the devicePixelRatioF() pages were last asked for at
     bool darkPages_ = false;
+    bool linksMarked_ = false, adaptColors_ = true;
     int tone_ = 0;  // the page colour (pageTone) for darkPages_
     std::map<int, Cached> cache_;
     int lastPage_ = -1;
@@ -358,6 +350,12 @@ private:
     // the link to a page under a point of the viewport: its page and index there (-1s: none)
     std::pair<int, int> pageLinkAt(QPointF pos);
     void hoverLink(int page, int index);
+    void lightLink(int page, int index);
+    void paintHoveredLink(QPainter& p, int page);
+    int litPage_ = -1, litIndex_ = -1;  // the link under the pointer
+    PagePhotos photos_;
+    mutable std::map<QString, QRectF> badges_;  // the signs of comments, by key (page points)
+    std::vector<QRectF> lit_;           // where its letters are (page points)
     void showLinkPreview();
     void hideLinkPreview();
     QImage drawnPart(int page, const QRectF& area, double scale);  // as the page is drawn (dark, its colour)
@@ -365,11 +363,6 @@ private:
     QTimer linkPreviewTimer_;
     QTimer previewLeaveTimer_;  // the mouse left the link: hidden, unless it went into the preview
     int previewPage_ = -1, previewIndex_ = -1;  // the link the mouse rests on
-
-    // where pictures are drawn on a page (page points), which the page colour leaves as they
-    // are; one over most of the page (a scan) is its paper
-    const std::vector<QRectF>& pictureRects(int page);
-    std::map<int, std::vector<QRectF>> pictureRects_;
 
     int placePage_ = -1;  // a place shown (showPlace), fading
     QRectF place_;

@@ -161,6 +161,21 @@ void setDarkPdfPages(bool dark)
     emit ctx.appearanceChanged();
 }
 
+bool adaptPageColors()
+{
+    auto* ctx = AppContext::tryGet();
+    auto v = ctx ? ctx->config().get("/reader/adaptColors", true) : Json(true);
+    return !v.is_boolean() || v.get<bool>();
+}
+
+void setAdaptPageColors(bool on)
+{
+    auto& ctx = AppContext::get();
+    ctx.config().set("/reader/adaptColors", on);
+    ctx.config().save();
+    emit ctx.appearanceChanged();
+}
+
 bool highlightPdfLinks()
 {
     auto* ctx = AppContext::tryGet();

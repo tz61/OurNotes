@@ -302,6 +302,22 @@ struct ReferenceList {
 
 } // namespace
 
+// The letters of a page's links. A letter is a link's when its middle is in the link's box, or
+// when it stands in line with such ones, within the box's length: some boxes are not as high as
+// the text (arXiv's, of the line up the side of a paper's first page, covers half of it).
+struct LinkText {
+    struct Line {  // letters on one base line: its direction, its distance from the origin, their size
+        float dx = 1, dy = 0, off = 0, size = 0;
+    };
+    struct One {
+        Rect box;
+        std::vector<Line> lines;
+        Rect letters;           // where they are; empty: it has none (a picture's)
+        bool coloured = false;  // letters of it have a colour of their own
+    };
+    std::vector<One> links;
+};
+
 struct Document::Impl {
     fz_context* ctx = nullptr;
     fz_document* doc = nullptr;
@@ -311,6 +327,7 @@ struct Document::Impl {
     std::map<int, PageText> texts;
     std::map<int, fz_matrix> pdfToPage;
     std::optional<std::vector<ReferenceList>> references;  // (found once, see citationLinks)
+    std::map<int, LinkText> linkTexts;                     // of pages rendered with their links marked
 
     ~Impl()
     {
@@ -422,6 +439,7 @@ void Document::releaseMemory()
     im.pages.clear();
     im.lru.clear();
     im.texts.clear();
+    im.linkTexts.clear();
     fz_empty_store(im.ctx);
 }
 
@@ -464,8 +482,249 @@ static Image toImage(fz_context* ctx, fz_pixmap* pix)
     return img;
 }
 
-Image Document::renderClip(int n, float scale, const Rect& clip)
+// --- the text of links -----------------------------------------------------------------------
+
+namespace {
+
+// (seen beside black, and quiet: 5.9 to 1 on white)
+constexpr float kLinkBlue[3] = {38 / 255.f, 101 / 255.f, 171 / 255.f};
+
+// What marks the links while a page is drawn: the draw device's own functions, called with the
+// text of links apart from the rest. MuPDF's callbacks have no pointer to pass: one a thread.
+struct LinkPainter {
+    LinkText* text = nullptr;
+    fz_pixmap* darkenOn = nullptr;  // text in light colours darkened, where this is white
+    float scale = 1;
+    bool looking = false;    // only which letters are links', and whether they are coloured
+    bool measuring = false;  // then: where all of each link's letters are
+    void (*fill)(fz_context*, fz_device*, const fz_text*, fz_matrix, fz_colorspace*, const float*, float, fz_color_params) = nullptr;
+    void (*stroke)(fz_context*, fz_device*, const fz_text*, const fz_stroke_state*, fz_matrix, fz_colorspace*, const float*, float,
+                   fz_color_params) = nullptr;
+};
+thread_local LinkPainter* t_links = nullptr;
+
+LinkText::One* linkOf(fz_context* ctx, const fz_text_span* span, const fz_text_item& item, fz_matrix ctm)
 {
+    if (item.gid < 0)
+        return nullptr;
+    auto& p = *t_links;
+    fz_matrix trm = span->trm;
+    trm.e = item.x;
+    trm.f = item.y;
+    trm = fz_concat(trm, ctm);
+    fz_rect r = fz_bound_glyph(ctx, span->font, item.gid, trm);
+    if (fz_is_empty_rect(r))
+        r = fz_make_rect(trm.e, trm.f, trm.e, trm.f);  // (a space)
+    Point middle{(r.x0 + r.x1) / 2 / p.scale, (r.y0 + r.y1) / 2 / p.scale};
+    LinkText::Line line;
+    float length = std::hypot(trm.a, trm.b);
+    if (length > 0) {
+        line.dx = trm.a / length;
+        line.dy = trm.b / length;
+    }
+    line.off = (trm.f * line.dx - trm.e * line.dy) / p.scale;
+    line.size = fz_matrix_expansion(trm) / p.scale;
+    auto alike = [&](const LinkText::Line& l) {
+        return std::abs(l.dx - line.dx) + std::abs(l.dy - line.dy) < 0.02f && std::abs(l.off - line.off) < 0.1f * l.size &&
+               std::abs(l.size - line.size) < 0.35f * l.size;
+    };
+    for (auto& link : p.text->links)
+        if (link.box.contains(middle)) {
+            if (p.looking && std::none_of(link.lines.begin(), link.lines.end(), alike))
+                link.lines.push_back(line);
+            return &link;
+        }
+    if (p.looking && !p.measuring)
+        return nullptr;
+    for (auto& link : p.text->links)
+        if (std::any_of(link.lines.begin(), link.lines.end(), alike)) {
+            auto& b = link.box;
+            auto along = [&](float x, float y) { return x * line.dx + y * line.dy; };
+            float ends[] = {along(b.x0, b.y0), along(b.x1, b.y0), along(b.x0, b.y1), along(b.x1, b.y1)};
+            float at = along(middle.x, middle.y);
+            if (at >= *std::min_element(ends, ends + 4) && at <= *std::max_element(ends, ends + 4))
+                return &link;
+        }
+    return nullptr;
+}
+
+bool isColoured(const float* rgb) { return std::max({rgb[0], rgb[1], rgb[2]}) - std::min({rgb[0], rgb[1], rgb[2]}) > 0.24f; }
+
+// (white or light text, as on a dark box, stays as it is: blue it would not be read there)
+bool isLight(const float* rgb) { return 0.299f * rgb[0] + 0.587f * rgb[1] + 0.114f * rgb[2] > 0.62f; }
+
+// `rgb` as dark as it takes to be read on white (3.6 to 1), its hue kept
+void darkened(float* rgb)
+{
+    auto linear = [](float v) { return v <= 0.04045f ? v / 12.92f : std::pow((v + 0.055f) / 1.055f, 2.4f); };
+    auto shine = [&](float by) { return 0.2126f * linear(rgb[0] * by) + 0.7152f * linear(rgb[1] * by) + 0.0722f * linear(rgb[2] * by); };
+    constexpr float most = 1.05f / 3.6f - 0.05f;
+    if (shine(1) <= most)
+        return;
+    float low = 0, high = 1;
+    for (int i = 0; i < 10; ++i) {
+        float mid = (low + high) / 2;
+        (shine(mid) > most ? high : low) = mid;
+    }
+    for (int i = 0; i < 3; ++i)
+        rgb[i] *= low;
+}
+
+// Whether the first letter of a text is on white (as far as the page is drawn yet)
+bool onWhite(fz_context* ctx, const fz_text* text, fz_matrix ctm, fz_pixmap* pix)
+{
+    fz_rect r = fz_bound_text(ctx, text, nullptr, ctm);
+    int x = (int)std::floor(r.x0) - 1 - pix->x, y = (int)((r.y0 + r.y1) / 2) - pix->y;
+    if (x < 0 || y < 0 || x >= pix->w || y >= pix->h || pix->n < 3)
+        return true;
+    auto* px = pix->samples + (ptrdiff_t)y * pix->stride + (ptrdiff_t)x * pix->n;
+    return std::min({px[0], px[1], px[2]}) > 200;
+}
+
+void drawLinkedText(fz_context* ctx, fz_device* dev, const fz_text* text, const fz_stroke_state* pen, fz_matrix ctm, fz_colorspace* cs,
+                    const float* color, float alpha, fz_color_params params)
+{
+    auto& p = *t_links;
+    auto draw = [&](const fz_text* t, fz_colorspace* space, const float* c) {
+        if (pen)
+            p.stroke(ctx, dev, t, pen, ctm, space, c, alpha, params);
+        else
+            p.fill(ctx, dev, t, ctm, space, c, alpha, params);
+    };
+    float rgb[3] = {0, 0, 0};
+    if (cs)
+        fz_convert_color(ctx, cs, color, fz_device_rgb(ctx), rgb, nullptr, params);
+    const bool coloured = isColoured(rgb), light = !coloured && isLight(rgb);
+    if (p.looking) {
+        for (auto* span = text->head; span; span = span->next)
+            for (int i = 0; i < span->len; ++i) {
+                auto* link = linkOf(ctx, span, span->items[i], ctm);
+                if (link && coloured)
+                    link->coloured = true;
+                if (!link || !p.measuring || span->items[i].gid < 0)
+                    continue;
+                fz_matrix trm = span->trm;
+                trm.e = span->items[i].x;
+                trm.f = span->items[i].y;
+                fz_rect r = fz_bound_glyph(ctx, span->font, span->items[i].gid, fz_concat(trm, ctm));
+                if (!fz_is_empty_rect(r))
+                    link->letters = link->letters.isEmpty() ? toRect(r) : toRect(fz_union_rect(toFz(link->letters), r));
+            }
+        return;
+    }
+    if (coloured && p.darkenOn && onWhite(ctx, text, ctm, p.darkenOn)) {
+        darkened(rgb);
+        draw(text, fz_device_rgb(ctx), rgb);
+        return;
+    }
+    if (coloured || light || !p.text) {
+        draw(text, cs, color);
+        return;
+    }
+    // the letters of links in blue, and the others (a link with coloured letters keeps its colours)
+    fz_text* parts[2] = {nullptr, nullptr};
+    enum { Other, Blue };
+    fz_try(ctx)
+    {
+        for (auto& part : parts)
+            part = fz_new_text(ctx);
+        for (auto* span = text->head; span; span = span->next)
+            for (int i = 0; i < span->len; ++i) {
+                auto& item = span->items[i];
+                auto* link = linkOf(ctx, span, item, ctm);
+                fz_matrix trm = span->trm;
+                trm.e = item.x;
+                trm.f = item.y;
+                fz_show_glyph_aux(ctx, parts[link && !link->coloured ? Blue : Other], span->font, trm, item.adv, item.gid, item.ucs,
+                                  item.cid, span->wmode, span->bidi_level, (fz_bidi_direction)span->markup_dir,
+                                  (fz_text_language)span->language);
+            }
+        if (!parts[Blue]->head) {
+            draw(text, cs, color);
+        } else {
+            if (parts[Other]->head)
+                draw(parts[Other], cs, color);
+            draw(parts[Blue], fz_device_rgb(ctx), kLinkBlue);
+        }
+    }
+    fz_always(ctx)
+    {
+        for (auto* part : parts)
+            fz_drop_text(ctx, part);
+    }
+    fz_catch(ctx) { fz_rethrow(ctx); }
+}
+
+void linkedFillText(fz_context* ctx, fz_device* dev, const fz_text* text, fz_matrix ctm, fz_colorspace* cs, const float* color,
+                    float alpha, fz_color_params params)
+{
+    drawLinkedText(ctx, dev, text, nullptr, ctm, cs, color, alpha, params);
+}
+
+void linkedStrokeText(fz_context* ctx, fz_device* dev, const fz_text* text, const fz_stroke_state* pen, fz_matrix ctm,
+                      fz_colorspace* cs, const float* color, float alpha, fz_color_params params)
+{
+    drawLinkedText(ctx, dev, text, pen, ctm, cs, color, alpha, params);
+}
+
+} // namespace
+
+// Which letters of a page are its links', found once.
+LinkText* Document::linkText(int n)
+{
+    if (auto it = d_->linkTexts.find(n); it != d_->linkTexts.end())
+        return &it->second;
+    LinkText found;
+    for (auto& link : links(n))
+        if (!link.rect.isEmpty())
+            found.links.push_back({link.rect, {}, {}, false});
+    if (!found.links.empty()) {
+        auto* page = (fz_page*)loadPage(n);
+        auto ctx = d_->ctx;
+        LinkPainter painter;
+        painter.text = &found;
+        painter.looking = true;
+        fz_device* dev = nullptr;
+        fz_var(dev);
+        t_links = &painter;
+        fz_try(ctx)
+        {
+            for (bool measuring : {false, true}) {
+                painter.measuring = measuring;
+                dev = fz_new_derived_device(ctx, fz_device);  // (of all there is on the page, the text)
+                dev->fill_text = linkedFillText;
+                dev->stroke_text = linkedStrokeText;
+                fz_run_page_contents(ctx, page, dev, fz_identity, nullptr);
+                fz_close_device(ctx, dev);
+                fz_drop_device(ctx, dev);
+                dev = nullptr;
+            }
+        }
+        fz_always(ctx)
+        {
+            t_links = nullptr;
+            fz_drop_device(ctx, dev);
+        }
+        fz_catch(ctx) { found.links.clear(); }  // (a damaged page: its links as they are)
+    }
+    return &(d_->linkTexts[n] = std::move(found));
+}
+
+Rect Document::linkLetters(int n, const Rect& box)
+{
+    for (auto& link : linkText(n)->links)
+        if (link.box.x0 == box.x0 && link.box.y0 == box.y0 && link.box.x1 == box.x1 && link.box.y1 == box.y1)
+            return link.letters.isEmpty() ? box : link.letters;
+    return box;
+}
+
+Image Document::renderClip(int n, float scale, const Rect& clip, bool markLinks, bool darkenText)
+{
+    LinkPainter painter;
+    if (markLinks)
+        if (auto* found = linkText(n); !found->links.empty())
+            painter.text = found;
+    painter.scale = scale;
     auto* page = (fz_page*)loadPage(n);
     auto ctx = d_->ctx;
     fz_pixmap* pix = nullptr;
@@ -481,11 +740,24 @@ Image Document::renderClip(int n, float scale, const Rect& clip)
         pix = fz_new_pixmap_with_bbox(ctx, fz_device_rgb(ctx), bbox, nullptr, 0);
         fz_clear_pixmap_with_value(ctx, pix, 0xff);
         dev = fz_new_draw_device(ctx, fz_identity, pix);
+        if (darkenText)
+            painter.darkenOn = pix;
+        if (painter.text || painter.darkenOn) {
+            painter.fill = dev->fill_text;
+            painter.stroke = dev->stroke_text;
+            dev->fill_text = linkedFillText;
+            dev->stroke_text = linkedStrokeText;
+            t_links = &painter;
+        }
         fz_run_page_contents(ctx, page, dev, ctm, nullptr);
         fz_run_page_widgets(ctx, page, dev, ctm, nullptr);
         fz_close_device(ctx, dev);
     }
-    fz_always(ctx) { fz_drop_device(ctx, dev); }
+    fz_always(ctx)
+    {
+        t_links = nullptr;
+        fz_drop_device(ctx, dev);
+    }
     fz_catch(ctx) { failed = true; }
     if (failed) {
         fz_drop_pixmap(ctx, pix);
@@ -496,7 +768,10 @@ Image Document::renderClip(int n, float scale, const Rect& clip)
     return img;
 }
 
-Image Document::render(int n, float scale) { return renderClip(n, scale, Rect{}); }
+Image Document::render(int n, float scale, bool markLinks, bool darkenText)
+{
+    return renderClip(n, scale, Rect{}, markLinks, darkenText);
+}
 
 namespace {
 

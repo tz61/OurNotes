@@ -3,6 +3,7 @@
 #include <cstdint>
 #include <optional>
 #include <string>
+#include <utility>
 #include <vector>
 
 #include "core/json.h"
@@ -48,6 +49,10 @@ void recordReadingSession(Library& lib, int64_t libraryId, const std::string& da
 // in the order they started.
 std::vector<ReadingSession> readingSessions(Library& lib, int64_t libraryId, const std::string& firstDay,
                                             const std::string& lastDay);
+
+// The same, by day (YYYYMMDD, the date where they were read), the days with any alone.
+std::vector<std::pair<std::string, std::vector<ReadingSession>>> readingByDay(Library& lib, int64_t libraryId,
+                                                                              const std::string& firstDay, const std::string& lastDay);
 
 // `session` in place of the one it continues in `sessions`, or added.
 void mergeReadingSession(std::vector<ReadingSession>& sessions, const ReadingSession& session);

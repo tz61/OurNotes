@@ -608,6 +608,76 @@ TEST_CASE("reader: a finger highlights; the highlight is selected, recoloured, c
     CHECK(rig.annotations(pdf).empty());
 }
 
+TEST_CASE("reader: links are seen: blue where the PDF has them black, in the page and in a part of it drawn sharper")
+{
+    Rig rig;
+    std::string pdf;
+    rig.addPaper("Paper", 0, &pdf);
+    auto file = rig.lib.attachmentFile(rig.library, *rig.lib.item(rig.library, pdf));
+    writeLinkedPdf(file);  // "See [1] for the details." at (72, 92) from the top, black; "[1]" a link
+    rig.openPdf(pdf);
+    auto inkOf = [](const QImage& image, QRectF part, qreal scale) {  // (page points)
+        int blue = 0, black = 0;
+        for (int y = int(part.top() * scale); y < int(part.bottom() * scale); ++y)
+            for (int x = int(part.left() * scale); x < int(part.right() * scale); ++x) {
+                QColor c = image.pixelColor(x, y);
+                if (std::min({c.red(), c.green(), c.blue()}) > 170)
+                    continue;
+                (c.blue() > c.red() + 50 ? blue : black) += 1;
+            }
+        return std::pair(blue, black);
+    };
+    auto page = page1(rig.reader);
+    const qreal s = page.width() / 612.0;
+    auto [blue, black] = inkOf(page, QRectF(94, 78, 16, 18), s);  // "[1]"
+    CHECK(blue > 8);
+    CHECK(black < blue / 4);
+    auto [others, words] = inkOf(page, QRectF(72, 78, 20, 18), s);  // "See"
+    CHECK(others == 0);
+    CHECK(words > 8);
+    rig.shot("links");
+}
+
+TEST_CASE("reader: a tapped annotation shows its comment, with formulas drawn, and a long one scrolls")
+{
+    Rig rig;
+    std::string pdf;
+    rig.addPaper("Paper", 0, &pdf);
+    rig.openPdf(pdf);
+    rig.touch("tool-highlight");
+    rig.drag(rig.at(75, 85), rig.at(250, 85));
+    REQUIRE(rig.annotations(pdf).size() == 1);
+    auto key = gui::jqs(rig.annotations(pdf)[0], "key");
+    rig.touch("tool-select");
+    rig.reader->setComment(key, "only words, no formula");
+    rig.touch(rig.at(100, 85));
+    REQUIRE(rig.reader->selectedKey() == key);
+    auto* comment = rig.find("chosenComment");
+    auto* formulas = rig.find("chosenFormulas");
+    REQUIRE(comment);
+    REQUIRE(formulas);
+    CHECK_FALSE(formulas->isVisible());
+    CHECK(comment->height() > 10);
+    CHECK(comment->height() < 40);
+    // formulas are drawn, not shown as they are written
+    rig.reader->setComment(key, "white noise: $W(t)$ has no derivative, $\\frac{dW}{dt}$ is only a way to write it");
+    CHECK(QTest::qWaitFor([&] { return formulas->isVisible() && formulas->height() > 20; }));
+    CHECK(comment->height() == doctest::Approx(formulas->height()));
+    rig.shot("formulas");
+    // a long one is all there, scrolled, and the card stays on the screen
+    QString lines;
+    for (int i = 0; i < 60; ++i)
+        lines += QString("line %1 with $x_{%1}$\n").arg(i);
+    rig.reader->setComment(key, lines);
+    CHECK(QTest::qWaitFor([&] { return formulas->height() > 900; }));
+    CHECK(comment->height() < rig.view()->height() * 0.4);
+    CHECK(comment->property("contentHeight").toReal() == doctest::Approx(formulas->height()));
+    CHECK(comment->property("interactive").toBool());
+    auto* card = rig.find("chosen");
+    CHECK(QTest::qWaitFor([&] { return card->y() > 0 && card->y() + card->height() <= rig.view()->height(); }));
+    rig.shot("long");
+}
+
 TEST_CASE("reader: on a turned phone the page is between what is cut out of the screen")
 {
     Rig rig;
@@ -4710,6 +4780,38 @@ TEST_CASE("reader: how bright the paper is, of dark pages and of light ones, for
     rig.drag(at(0), at(1), 12);
     CHECK(rig.app->property("lightBrightness").toInt() >= 97);
     CHECK(rig.find("settingsPage"));
+}
+
+TEST_CASE("reader: while the brightness changes, a picture's white is the paper, and its photo stays")
+{
+    Rig rig;
+    std::string pdf;
+    rig.addPaper("Pictures", 0, &pdf);
+    writePicturesPdf(rig.lib.attachmentFile(rig.library, *rig.lib.item(rig.library, pdf)));
+    rig.openPdf(pdf);
+    rig.reader->setDark(true);
+    auto shownAt = [&](double x, double y) {
+        auto shot = rig.window->grabWindow();
+        return shot.pixelColor(rig.at(x, y) * shot.devicePixelRatio());
+    };
+    auto paperNow = [&] { return gui::pageToneColor(true, gui::pageTone(true)).red(); };
+    REQUIRE(QTest::qWaitFor([&] { return std::abs(shownAt(180, 200).red() - paperNow()) <= 1; }, 5000));
+    QTest::qWait(400);
+    const auto photo = shownAt(300, 200), own = shownAt(200, 480);
+    rig.shot("pictures");
+    for (int brightness : {95, 10}) {
+        CAPTURE(brightness);
+        rig.app->setProperty("darkBrightness", brightness);
+        for (bool drawnAnew : {false, true}) {
+            CAPTURE(drawnAnew);
+            if (drawnAnew)
+                QTest::qWait(900);
+            CHECK(std::abs(shownAt(30, 200).red() - paperNow()) <= 2);
+            CHECK(std::abs(shownAt(180, 200).red() - paperNow()) <= 2);  // (the drawing's white: no block)
+            CHECK(ss(shownAt(300, 200).name()) == ss(photo.name()));
+            CHECK(ss(shownAt(200, 480).name()) == ss(own.name()));
+        }
+    }
 }
 
 TEST_CASE("the collections are closed until one is opened, by a button apart from its name; and when an item was added")

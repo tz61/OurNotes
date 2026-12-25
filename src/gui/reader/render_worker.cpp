@@ -38,7 +38,7 @@ void RenderWorker::setQueue(std::deque<Request> requests)
             requests.erase(std::remove_if(requests.begin(), requests.end(),
                                           [this](const Request& r) {
                                               return r.page == busy_.page && r.thumbnail == busy_.thumbnail &&
-                                                     r.dark == busy_.dark && std::abs(r.scale - busy_.scale) < 1e-9;
+                                                     r.look == busy_.look && std::abs(r.scale - busy_.scale) < 1e-9;
                                           }),
                            requests.end());
         queue_ = std::move(requests);
@@ -66,6 +66,7 @@ void RenderWorker::addRequests(const std::deque<Request>& requests)
 void RenderWorker::run()
 {
     std::unique_ptr<pdf::Document> doc;
+    PagePhotos photos;
     try {
         doc = pdf::Document::open(path_);
     } catch (const std::exception&) {
@@ -91,16 +92,34 @@ void RenderWorker::run()
         }
         if (req.page < 0 || req.page >= doc->pageCount())
             continue;
+        bool shown = false;
         try {
-            auto img = doc->render(req.page, (float)req.scale);
+            auto img = doc->render(req.page, (float)req.scale, req.look.links, req.look.changesPage() && req.look.adapt);
             QImage image = QImage(img.pixels.data(), img.width, img.height, img.stride, QImage::Format_RGB888).copy();
-            if (req.dark)
-                darkenPage(image, doc->imageRects(req.page), req.scale, doc->pageSize(req.page));
-            emit rendered(req.page, req.scale, req.generation, req.thumbnail, req.dark, image);
+            const auto pictures = doc->imageRects(req.page);
+            const auto size = doc->pageSize(req.page);
+            QList<QRectF> kept;
+            auto keep = [&](const std::vector<pdf::Rect>& edges) {
+                for (auto& part : keptParts(req.look, edges, pictures, size))
+                    kept.push_back(part);
+            };
+            if (req.look.changesPage()) {
+                auto& found = photos.of(*doc, req.page, image, req.scale);
+                keep(showPage(image, req.look, found, pictures, req.scale, size));
+            }
+            emit rendered(req.page, req.scale, req.generation, req.thumbnail, req.look, image, kept);
+            shown = true;
+            if (!req.look.changesPage() && !req.thumbnail && !pictures.empty()) {
+                // (the page is not kept waiting for it)
+                keep(photoEdges(image, photos.of(*doc, req.page, image, req.scale), req.scale));
+                emit photosFound(req.page, kept);
+            }
         } catch (const std::exception&) {
+            if (shown)
+                continue;
             QImage blank(1, 1, QImage::Format_RGB888);
-            blank.fill(req.dark ? darkPageColor() : QColor(Qt::white));
-            emit rendered(req.page, req.scale, req.generation, req.thumbnail, req.dark, blank);
+            blank.fill(pageToneColor(req.look.dark, req.look.tone));
+            emit rendered(req.page, req.scale, req.generation, req.thumbnail, req.look, blank, {});
         }
     }
 }

@@ -10,6 +10,7 @@
 #include "../pdf/sample_pdf.h"
 #include "cli/mcp_http.h"
 #include "core/library.h"
+#include "core/reading_log.h"
 #include "core/sync/engine.h"
 #include "sync/http_transport.h"
 #include "sync/server_api.h"
@@ -179,7 +180,7 @@ TEST_CASE("mcp over http: only with a token of the server, only from Claude, and
         tools[jstr(t, "name")] = t;
     }
     for (auto name : {"search_items", "get_item", "read_text", "get_annotations", "add_items", "add_note", "annotate_pdf",
-                      "file_items", "create_collection", "tag_items", "list_changes", "view_page"}) {
+                      "file_items", "create_collection", "tag_items", "list_changes", "view_page", "reading_time"}) {
         REQUIRE(tools.count(name));
         CHECK_FALSE(tools[name]["annotations"]["destructiveHint"].get<bool>());
     }
@@ -486,6 +487,42 @@ TEST_CASE("mcp over http: a page is seen, a place on it marked, and put into a n
     // another user's PDF is none
     s.token = s.store.createToken("bob", "Claude");
     s.refused("view_page", {{"key", pdf}});
+}
+
+TEST_CASE("mcp over http: how long was read, by day and by paper, on all devices")
+{
+    Setup s;
+    auto lib = s.library();
+    auto uid = s.computer.library(lib)->uid;
+    std::string pdf1, pdf2;
+    auto one = paperWithPdf(s.computer, lib, s.dir.path, "First Paper", &pdf1), two = paperWithPdf(s.computer, lib, s.dir.path, "Second", &pdf2);
+    auto at = [](const char* iso) { return isoToEpoch(iso); };
+    // two on the computer; one on the phone at the same time as the second; one a day later
+    recordReadingSession(s.computer, lib, "20261220", "pc", "desk", {at("2026-12-20T10:00:00Z"), at("2026-12-20T10:30:00Z"), uid, pdf1, one, "First Paper", {}});
+    recordReadingSession(s.computer, lib, "20261220", "pc", "desk", {at("2026-12-20T11:00:00Z"), at("2026-12-20T11:20:00Z"), uid, pdf2, two, "Second", {}});
+    recordReadingSession(s.computer, lib, "20261220", "ph", "phone", {at("2026-12-20T11:10:00Z"), at("2026-12-20T11:40:00Z"), uid, pdf1, one, "First Paper", {}});
+    recordReadingSession(s.computer, lib, "20261221", "pc", "desk", {at("2026-12-21T09:00:00Z"), at("2026-12-21T09:05:00Z"), uid, pdf2, two, "Second", {}});
+    s.computer.updateItem(lib, two, [](Json& d) { d["title"] = "Second Paper"; });
+    s.sync();
+    auto read = [&](const Json& arguments) { return Json::parse(s.ok("reading_time", arguments)); };
+    auto all = read({{"from", "2026-12-20"}, {"to", "2026-12-21"}});
+    CHECK(all["seconds"] == 4500);  // (what was read on two at once counts once)
+    REQUIRE(all["papers"].size() == 2);
+    CHECK(all["papers"][0]["key"] == one);
+    CHECK(all["papers"][0]["seconds"] == 3600);
+    CHECK(all["papers"][1]["seconds"] == 1500);
+    CHECK(all["papers"][1]["title"] == "Second Paper");  // (as it is called now)
+    REQUIRE(all["days"].size() == 2);
+    CHECK(all["days"][0]["date"] == "2026-12-20");
+    CHECK(all["days"][0]["seconds"] == 4200);
+    CHECK(all["days"][0]["sessions"][2]["device"] == "phone");
+    CHECK(read({{"from", "2026-12-21"}, {"to", "2026-12-21"}})["seconds"] == 300);
+    CHECK(read({{"key", two}})["seconds"] == 1500);  // (one paper: whenever it was)
+    CHECK(read({{"key", pdf1}})["seconds"] == 3600);
+    CHECK(read({{"from", "2020-01-01"}, {"to", "2020-02-01"}})["days"].empty());
+    CHECK(has(s.refused("reading_time", {{"from", "yesterday"}}), "YYYY-MM-DD"));
+    s.token = s.store.createToken("bob", "Claude");  // another user's is none
+    CHECK(read({{"from", "2026-12-20"}, {"to", "2026-12-21"}})["seconds"] == 0);
 }
 
 TEST_CASE("mcp over http: an annotation with a picture is not deleted, and one whose PDF is gone not put back")

@@ -18,6 +18,7 @@
 #include <set>
 #include <vector>
 
+#include "gui/page_colors.h"
 #include "core/json.h"
 #include "gui/reader/picture_source.h"
 #include "mobile/page_renderer.h"
@@ -131,6 +132,8 @@ public:
     // Pages small, for an overview: those shown there, `width` device pixels wide.
     Q_INVOKABLE void showSmall(int first, int last, int width);
     QImage smallImage(int page);  // with its annotations; null: not rendered yet
+    std::vector<QRectF> photosOf(int page) const;  // where its photos are, as far as is known (page points)
+    int toneOf(int page, bool small, bool detail) const;  // the page colour its image was rendered for
 
     // --- a finger or pen on the document -----------------------------------------------------
     // Down with a drawing tool, or on the selected annotation (to move it, or by its lower
@@ -233,6 +236,12 @@ private:
         QImage detail, detailDrawn;
         QRectF detailPlace;
         qreal detailScale = 0;
+        gui::PageLook look, detailLook;  // as they were rendered
+        std::vector<QRectF> photos;
+    };
+    struct Small {
+        QImage image;
+        gui::PageLook look;
     };
     struct Selection {
         int page = -1, from = -1, to = -1;
@@ -253,6 +262,7 @@ private:
     void paint(QPainter& p, int page, qreal scale);
     bool marked(int page) const;
     void requestPages();
+    gui::PageLook lookNow() const;
     void eraseAt(QPointF at);
     void sharePlace();
     Json newAnnotation(const char* type, int page, int offset, qreal top) const;
@@ -269,7 +279,12 @@ private:
     bool editable_ = false, dark_ = false;
     std::unique_ptr<pdf::Document> doc_;
     std::unique_ptr<PageRenderer> renderer_, smallRenderer_;
-    std::map<int, QImage> small_;
+    std::map<int, Small> small_;
+    struct {
+        int first = 0, last = 0, width = 0;
+    } smallShown_;  // as last asked for
+    gui::PageLook look_;  // as the pages are asked for
+    QTimer toneTimer_;
     std::vector<QRectF> places_;
     QSizeF size_;
     PageModel model_;

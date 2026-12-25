@@ -403,6 +403,25 @@ const std::vector<Tool>& tools()
                          l.option("--library", text(a, "library"));
                          return l.words("tags");
                      }, {}});
+        t.push_back({"reading_time", "Reading time",
+                     "How long the user read PDFs in OurNotes, on all their devices, as the app counts it: in all, by "
+                     "paper (the most read first) and by day, with when and on which device. Dates are the user's own; "
+                     "times are UTC, durations in seconds. Without a time: the last 7 days; of one paper, all of it.",
+                     schema({{"key", prop("string", "Only this item (or PDF)")},
+                             {"days", prop("integer", "The last days (default 7)")},
+                             {"from", prop("string", "Or from this date on, YYYY-MM-DD")},
+                             {"to", prop("string", "to this one, YYYY-MM-DD, counted")}}),
+                     false, false, false,
+                     [](const Json& a) {
+                         Line l;
+                         l.flag("--json");
+                         l.option("--days", number(a, "days"));
+                         l.option("--from", text(a, "from"));
+                         l.option("--to", text(a, "to"));
+                         if (auto key = text(a, "key"); !key.empty())
+                             l.positionals = {key};
+                         return l.words("reading");
+                     }, {}});
         t.push_back({"get_related", "Get related items", "The items the user marked as related to an item.",
                      schema({{"key", prop("string", kKey)}}, {"key"}), false, false, false,
                      [](const Json& a) {

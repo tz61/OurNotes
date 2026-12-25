@@ -225,7 +225,14 @@ QWidget* PreferencesDialog::readingPage()
         ctx.config().save();
         emit ctx.appearanceChanged();
     });
-    auto* links = new QCheckBox(tr("Mark links in PDFs: bold, and blue when they have no colour of their own"), page);
+    auto* adapt = new QCheckBox(tr("Adjust the colours of dark and gray pages to their paper"), page);
+    adapt->setObjectName("adaptPageColors");
+    adapt->setToolTip(tr("Headings, links and figures keep their hues and get as light, or as dark, as reads well on the paper "
+                         "that the slider in the toolbar gives. Off: dark pages have their colours turned around as they are."));
+    adapt->setChecked(adaptPageColors());
+    form->addRow(QString(), adapt);
+    connect(adapt, &QCheckBox::toggled, this, [](bool on) { setAdaptPageColors(on); });
+    auto* links = new QCheckBox(tr("Mark links in PDFs: blue when they have no colour of their own"), page);
     links->setObjectName("highlightLinks");
     links->setToolTip(tr("Some PDFs do not mark their links (a reference's number, a figure's) apart from the text."));
     links->setChecked(highlightPdfLinks());
