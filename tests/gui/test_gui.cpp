@@ -13754,7 +13754,7 @@ TEST_CASE("read aloud: from a word on, sentence by sentence, over the ends of th
 {
     app();
     Env env;
-    FakeSpeaker::Use fake;
+    FakeSpeaker::InTests fake;
     TempDir tmp;
     auto file = tmp.path / "paper.pdf";
     writePaperPdf(file);
@@ -13839,7 +13839,7 @@ TEST_CASE("read aloud: pause, on by sentences, and how fast")
 {
     app();
     Env env;
-    FakeSpeaker::Use fake;
+    FakeSpeaker::InTests fake;
     TempDir tmp;
     auto file = tmp.path / "paper.pdf";
     writePaperPdf(file);
@@ -13950,7 +13950,7 @@ TEST_CASE("read aloud: a voice that does not tell its words, one that is late, o
     auto file = tmp.path / "paper.pdf";
     writePaperPdf(file);
     auto doc = pdf::Document::open(file);
-    FakeSpeaker::Use fake;
+    FakeSpeaker::InTests fake;
     QString failure;
     {
         ReadAloud reader;
@@ -14050,7 +14050,7 @@ TEST_CASE("reader: a PDF is read aloud with the mouse and the keys, and the page
 {
     app();
     Env env;
-    FakeSpeaker::Use fake;
+    FakeSpeaker::InTests fake;
     TempDir tmp;
     auto file = tmp.path / "paper.pdf";
     writePaperPdf(file);

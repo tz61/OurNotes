@@ -28,9 +28,9 @@ public:
         return speaker;
     }
     // While this is there, what reads aloud gets fake voices
-    struct Use {
-        Use() { on::gui::Speaker::maker = on::gui::Speaker::systemsMaker = [] { return std::make_unique<FakeSpeaker>(); }; }
-        ~Use() { on::gui::Speaker::maker = on::gui::Speaker::systemsMaker = nullptr; }
+    struct InTests {
+        InTests() { on::gui::Speaker::maker = on::gui::Speaker::systemsMaker = [] { return std::make_unique<FakeSpeaker>(); }; }
+        ~InTests() { on::gui::Speaker::maker = on::gui::Speaker::systemsMaker = nullptr; }
     };
 
     FakeSpeaker() { last() = this; }

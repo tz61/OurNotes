@@ -975,7 +975,7 @@ TEST_CASE("reader: a held word is selected, its ends moved, and marked")
 
 TEST_CASE("reader: a PDF is read aloud: a bar in the place of the tools, a tap on a word, the page goes along")
 {
-    FakeSpeaker::Use fake;
+    FakeSpeaker::InTests fake;
     Rig rig;
     auto file = rig.dir / "paper.pdf";
     writePaperPdf(file);
