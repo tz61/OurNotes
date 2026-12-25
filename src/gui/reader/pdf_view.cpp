@@ -2357,7 +2357,7 @@ void PdfView::moveForReadAloud(QPointF to)
 
 void PdfView::glideForReadAloud()
 {
-    const double t = std::min(0.05, double(readAloudStep_.nsecsElapsed()) / 1e9), pull = 6.5, left = std::exp(-pull * t);
+    const double t = std::min(0.05, double(readAloudStep_.nsecsElapsed()) / 1e9), pull = 10, left = std::exp(-pull * t);
     readAloudStep_.restart();
     const QPointF off = readAloudAt_ - readAloudTo_, d = (readAloudSpeed_ + pull * off) * t;
     readAloudSpeed_ = (readAloudSpeed_ - pull * d) * left;

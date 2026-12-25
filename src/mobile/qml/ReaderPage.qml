@@ -269,7 +269,7 @@ AppPage {
                 stop()
                 return
             }
-            const t = Math.min(frameTime, 0.05), pull = 6.5, left = Math.exp(-pull * t)
+            const t = Math.min(frameTime, 0.05), pull = 10, left = Math.exp(-pull * t)
             const x = flick.contentX - toX, y = flick.contentY - toY, dx = (vx + pull * x) * t, dy = (vy + pull * y) * t
             vx = (vx - pull * dx) * left
             vy = (vy - pull * dy) * left
