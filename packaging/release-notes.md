@@ -16,6 +16,8 @@
 
 - iPhone 17, with a paper open, behind other apps: 49 MB, with the library open 41 MB (0.3.8: 127 MB). Apps
   that hold much are the first the system ends. Reading aloud there holds no more than the page being read
+- macOS: what a PDF took goes back to the system when it is closed or the window minimised. After two
+  papers were read and closed: 181 MB (before: 306 MB)
 - Icons and the first pages in the lists take as many pixels as are seen, a seventh to a ninth of what they
   took before: less memory in front as well, on phones and tablets of both kinds
 

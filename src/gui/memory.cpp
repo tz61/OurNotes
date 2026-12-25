@@ -24,24 +24,6 @@ void configureAllocator()
 #endif
 }
 
-void releaseFreedMemory()
-{
-#ifdef __GLIBC__
-    static QTimer* timer = [] {
-        auto* t = new QTimer;
-        t->setSingleShot(true);
-        t->setInterval(1000);
-        QObject::connect(t, &QTimer::timeout, [] { malloc_trim(0); });
-        return t;
-    }();
-    timer->start();
-#elif defined(__ANDROID__) && defined(M_PURGE)
-    mallopt(M_PURGE, 0);  // (at once: an app that is left does not run on)
-#elif defined(__APPLE__)
-    malloc_zone_pressure_relief(nullptr, 0);
-#endif
-}
-
 #ifdef __APPLE__
 namespace {
 
@@ -58,8 +40,9 @@ void giveBack(size_t size)
 {
     std::vector<void*> blocks;
     double least = footprint();
-    for (int inVain = 0; inVain < 3 && blocks.size() * size < (96u << 20);) {
-        for (size_t taken = 0; taken < (4u << 20); taken += size) {
+    const size_t atOnce = std::max<size_t>(4 << 20, 4 * size);
+    for (int inVain = 0; inVain < 3 && blocks.size() < 4096;) {
+        for (size_t taken = 0; taken < atOnce; taken += size) {
             void* block = nullptr;
             if (posix_memalign(&block, vm_page_size, size) != 0)
                 break;
@@ -74,18 +57,53 @@ void giveBack(size_t size)
         free(block);
 }
 
+// Apple's allocator keeps the pages of large blocks that were freed, and its own way to have them back
+// gives none (macOS 26, iOS 26): 9 MB of an iPhone's app when it is left, hundreds on a Mac when a PDF is
+// closed. (Of small blocks, up to 32 KB, none is to be had like this: freeing them writes into their pages.)
+void giveBackAll()
+{
+    malloc_zone_pressure_relief(nullptr, 0);
+    // (pages' images are of many megabytes; those it takes a freed block for are not much smaller than that)
+    for (size_t megabytes : {32, 24, 16, 12, 9, 7, 6, 5, 4, 3, 2, 1})
+        giveBack(megabytes << 20);
+    for (size_t size : {256 << 10, 64 << 10})
+        giveBack(size);
+}
+
 } // namespace
 #endif
 
+void releaseFreedMemory()
+{
+#ifdef __GLIBC__
+    static QTimer* timer = [] {
+        auto* t = new QTimer;
+        t->setSingleShot(true);
+        t->setInterval(1000);
+        QObject::connect(t, &QTimer::timeout, [] { malloc_trim(0); });
+        return t;
+    }();
+    timer->start();
+#elif defined(__ANDROID__) && defined(M_PURGE)
+    mallopt(M_PURGE, 0);  // (at once: an app that is left does not run on)
+#elif defined(__APPLE__)
+    static QTimer* timer = [] {
+        auto* t = new QTimer;
+        t->setSingleShot(true);
+        t->setInterval(1000);
+        QObject::connect(t, &QTimer::timeout, giveBackAll);
+        return t;
+    }();
+    timer->start();
+#endif
+}
+
 void giveBackMemory()
 {
-    releaseFreedMemory();
 #ifdef __APPLE__
-    // Apple's allocator keeps the pages of large blocks that were freed, and the call above gives none
-    // of them back (macOS 26, iOS 26): 9 MB of an iPhone's app when it is left. (Of small blocks, up to
-    // 32 KB, none is to be had like this there: freeing them writes into their pages.)
-    for (size_t size : {1024 << 10, 256 << 10, 64 << 10})
-        giveBack(size);
+    giveBackAll();
+#else
+    releaseFreedMemory();
 #endif
 }
 
