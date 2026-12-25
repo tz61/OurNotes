@@ -801,6 +801,14 @@ TEST_CASE("links are given out by way of a page that opens them in OurNotes, and
         REQUIRE(none);
         CHECK(none->status == 404);
     }
+    // as it is given on the command line
+    std::vector<std::string> words = {"ournotes-cli", "mcp", "--http", "8643", "--insecure", "--links", "https://example.org/o/", "--data-dir", "d"};
+    std::vector<char*> argv;
+    for (auto& w : words)
+        argv.push_back(w.data());
+    const Args args((int)argv.size(), argv.data());
+    CHECK(args.option("--links") == "https://example.org/o/");
+    CHECK(args.option("--data-dir") == "d");
     // without the option all is as before, and one that is no address is told
     Setup plain;
     httplib::Client d(plain.web.url());
