@@ -5,9 +5,11 @@
 
 #include <atomic>
 #include <functional>
+#include <future>
 #include <map>
 #include <memory>
 #include <mutex>
+#include <optional>
 #include <string>
 #include <thread>
 #include <vector>
@@ -18,6 +20,7 @@ namespace on::sync {
 class ChangeWatcher;
 class SyncHistory;
 class Transport;
+struct SyncReport;
 }
 
 namespace on::gui {
@@ -68,18 +71,22 @@ signals:
     void historyChanged();
 
 private:
-    void join();
-    void retireWatcher();
+    std::future<void> retireWatcher();
 
     // What a sync's thread, or the watcher's, looks at, though this controller may be gone
     struct Shared {
         std::atomic<uint64_t> syncCount{0};  // syncs started and finished: odd while one runs
-        std::atomic<bool> cancel{false};
-        std::mutex mutex;
-        sync::Transport* transport = nullptr;  // of the sync that runs
     };
     std::shared_ptr<Shared> shared_ = std::make_shared<Shared>();
-    std::thread thread_;
+    struct Run {
+        std::atomic<bool> cancel{false};
+        std::mutex mutex;
+        sync::Transport* transport = nullptr;
+        std::promise<void> over;  // its thread needs nothing any more
+    };
+    void ended(bool ok, const QString& summary, const std::optional<sync::SyncReport>& report, const std::string& target);
+    std::shared_ptr<Run> run_;  // the last one
+    std::future<void> runOver_;
     std::atomic<bool> running_{false};
     QTimer autoTimer_;
     QTimer intervalTimer_;

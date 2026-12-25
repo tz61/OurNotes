@@ -118,7 +118,7 @@ Sheet {
         onFirstShownChanged: ask()
         onLastShownChanged: ask()
         onCellChanged: ask()
-        onVisibleChanged: { toPage(); ask() }
+        onVisibleChanged: { if (!visible && lists.pdf) lists.pdf.hideSmall(); toPage(); ask() }
         Connections {
             target: lists.pdf
             function onDarkChanged() { small.ask() }

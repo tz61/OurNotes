@@ -22,6 +22,7 @@
 #include "gui/common.h"
 #include "gui/comment_sign.h"
 #include "gui/math_text.h"
+#include "gui/memory.h"
 #include "gui/sync_controller.h"
 #include "gui/theme.h"
 #include "mobile/share.h"
@@ -40,8 +41,9 @@ namespace {
 
 constexpr qreal kGap = 10;           // between pages, points
 constexpr qreal kNoteSize = 18;      // a note's icon
-constexpr qreal kMaxPixels = 8e6;    // of a whole page's image: above it, the part shown is
-constexpr qreal kMaxSide = 4096;     // rendered by itself (memory; a texture's size)
+// What each reading of the file keeps of its fonts and pictures, to draw faster (bytes): for words and
+// links; for the pages; for them small, and for a glance at where a link leads
+constexpr size_t kTextCache = 16 << 20, kPageCache = 40 << 20, kSmallCache = 24 << 20;
 constexpr const char* kToolNames[] = {"select", "highlight", "underline", "ink", "eraser", "text", "note", "picture"};
 constexpr size_t kMaxEdits = 200;
 
@@ -128,8 +130,32 @@ void PageModel::setRange(int first, int last)
 
 // --- opening ------------------------------------------------------------------------------------
 
-Reader::Reader(QObject* parent) : QObject(parent), model_(this)
+Reader::Reader(QObject* parent) : QObject(parent), model_(this), main_(kPageCache), glance_(kSmallCache), glanceModel_(this)
 {
+    connect(&main_, &PageImages::changed, this, &Reader::pageChanged);
+    connect(&glance_, &PageImages::changed, this, &Reader::glanceChanged);
+    // What is not looked at for a while is let go
+    auto later = [this](QTimer& timer, int ms, auto&& then) {
+        timer.setSingleShot(true);
+        timer.setInterval(ms);
+        connect(&timer, &QTimer::timeout, this, then);
+    };
+    later(awayTimer_, 1500, [this] {
+        main_.sleep();
+        away_ = true;
+        emit pageChanged(-1);
+    });
+    later(smallTimer_, 6000, [this] {
+        smallRenderer_.reset();
+        small_.clear();
+        smallShown_ = {};
+        emit smallChanged(-1);
+        gui::releaseFreedMemory();
+    });
+    later(glanceTimer_, 6000, [this] {
+        glance_.close();
+        gui::releaseFreedMemory();
+    });
     placeTimer_.setSingleShot(true);
     placeTimer_.setInterval(1500);
     connect(&placeTimer_, &QTimer::timeout, this, &Reader::sharePlace);
@@ -137,12 +163,20 @@ Reader::Reader(QObject* parent) : QObject(parent), model_(this)
         connect(app, &QGuiApplication::applicationStateChanged, this, [this](Qt::ApplicationState state) {
             if (state != Qt::ApplicationActive && placeTimer_.isActive())
                 sharePlace();  // (the system may end it while it is away)
-            // (the sooner the more it holds)
+            // (the system ends it the sooner the more it holds; the textures go with the window's
+            // scene, see Session)
             if (state == Qt::ApplicationSuspended && doc_) {
                 doc_->releaseMemory();
-                for (auto* r : {renderer_.get(), smallRenderer_.get(), glanceRenderer_.get()})
-                    if (r)
-                        r->releaseMemory();
+                main_.sleep();
+                glance_.sleep();
+                smallRenderer_.reset();
+                small_.clear();
+            } else if (state != Qt::ApplicationSuspended && doc_) {
+                if (inSight_)
+                    main_.wake();
+                glance_.wake();
+                if (smallShown_.width > 0 && !smallRenderer_)
+                    showSmall(smallShown_.first, smallShown_.last, smallShown_.width);
             }
         });
     dark_ = gui::darkPdfPages();
@@ -154,7 +188,8 @@ Reader::Reader(QObject* parent) : QObject(parent), model_(this)
     connect(&toneTimer_, &QTimer::timeout, this, [this] {
         if (auto now = lookNow(); now != look_) {
             look_ = now;
-            requestPages();
+            main_.setLook(look_);
+            glance_.setLook(look_);
             if (smallShown_.width > 0)
                 showSmall(smallShown_.first, smallShown_.last, smallShown_.width);
         }
@@ -238,13 +273,17 @@ void Reader::close()
     if (placeTimer_.isActive())
         sharePlace();
     findTimer_.stop();
-    renderer_.reset();
+    awayTimer_.stop();
+    smallTimer_.stop();
+    glanceTimer_.stop();
+    main_.close();
+    glance_.close();
+    away_ = false;
     smallRenderer_.reset();
-    glanceRenderer_.reset();
-    images_.clear();
     small_.clear();
-    glance_.clear();
+    smallShown_ = {};
     model_.reset({});
+    glanceModel_.reset({});
     places_.clear();
     anns_.clear();
     pictures_.clear();
@@ -285,7 +324,7 @@ void Reader::open(qint64 libraryId, const QString& key)
     auto o = std::make_shared<Opening>();
     QThreadPool::globalInstance()->start([self = QPointer<Reader>(this), o, file, turn = ++opening_] {
         try {
-            o->doc = pdf::Document::open(file);
+            o->doc = pdf::Document::open(file, kTextCache);
             if (o->doc->needsPassword())
                 throw Error("This PDF needs a password; open it on a computer.");
             if (o->doc->pageCount() < 1)
@@ -311,28 +350,6 @@ void Reader::receive(std::unique_ptr<pdf::Document> doc, const std::vector<QSize
         if (!doc)
             throw Error(ss(error));
         doc_ = std::move(doc);
-        renderer_ = std::make_unique<PageRenderer>(doc_->path());
-        connect(renderer_.get(), &PageRenderer::rendered, this,
-                [this](const PageRenderer::Request& r, const QImage& image) {
-                    auto it = images_.find(r.page);
-                    if (it == images_.end() || r.look.dark != dark_)
-                        return;  // scrolled past meanwhile
-                    auto& page = it->second;
-                    if (r.clip.isNull()) {
-                        page.image = image;
-                        page.look = r.look;
-                        page.photos = r.photos;
-                        page.scale = r.scale;
-                        page.drawn = {};
-                    } else {
-                        page.detail = image;
-                        page.detailLook = r.look;
-                        page.detailPlace = r.clip;
-                        page.detailScale = r.scale;
-                        page.detailDrawn = {};
-                    }
-                    emit pageChanged(r.page);
-                });
         editable_ = AppContext::get().editable(libraryId_);
         qreal width = 0, y = 0;
         for (auto& s : sizes)
@@ -343,6 +360,11 @@ void Reader::receive(std::unique_ptr<pdf::Document> doc, const std::vector<QSize
         }
         size_ = {width, std::max<qreal>(0, y - kGap)};
         model_.reset(places_);
+        glanceModel_.reset(places_);
+        main_.open(doc_->path(), &places_);
+        glance_.open(doc_->path(), &places_);
+        main_.setLook(look_);
+        glance_.setLook(look_);
         importEmbedded();
         reload();
     } catch (const std::exception& e) {
@@ -434,20 +456,14 @@ gui::PageLook Reader::lookNow() const
     return look;
 }
 
-std::vector<QRectF> Reader::photosOf(int page) const
-{
-    auto it = images_.find(page);
-    return it == images_.end() ? std::vector<QRectF>() : it->second.photos;
-}
+std::vector<QRectF> Reader::photosOf(int page) const { return main_.photos(page); }
 
 int Reader::toneOf(int page, bool small, bool detail) const
 {
-    if (small) {
-        auto it = small_.find(page);
-        return it == small_.end() ? gui::pageTone(dark_) : it->second.look.tone;
-    }
-    auto it = images_.find(page);
-    return it == images_.end() ? gui::pageTone(dark_) : detail ? it->second.detailLook.tone : it->second.look.tone;
+    if (!small)
+        return main_.tone(page, detail);
+    auto it = small_.find(page);
+    return it == small_.end() ? gui::pageTone(dark_) : it->second.look.tone;
 }
 
 void Reader::setDark(bool dark)
@@ -457,9 +473,11 @@ void Reader::setDark(bool dark)
     dark_ = dark;
     gui::setDarkPdfPages(dark);
     look_ = lookNow();
-    images_.clear();
     small_.clear();
-    requestPages();
+    for (auto* images : {&main_, &glance_}) {
+        images->setLook(look_);
+        images->forget();
+    }
     emit darkChanged();
     emit pageChanged(-1);
     emit smallChanged(-1);
@@ -555,47 +573,24 @@ void Reader::show(const QRectF& view, qreal scale, bool settled)
 {
     if (!doc_ || view.isEmpty() || scale <= 0)
         return;
-    view_ = view;
-    scale_ = scale;
-    settled_ = settled;
-    int first = std::max(0, pageAt(view.top()) - 1), last = std::min(pageCount() - 1, pageAt(view.bottom()) + 1);
-    for (auto it = images_.begin(); it != images_.end();)
-        it = it->first < first || it->first > last ? images_.erase(it) : std::next(it);
-    model_.setRange(first, last);
-    requestPages();
+    main_.show(view, scale, settled);
+    model_.setRange(main_.first(), main_.last());
 }
 
-void Reader::requestPages()
+void Reader::setInSight(bool on)
 {
-    if (!doc_ || !renderer_ || model_.last() < model_.first() || view_.isEmpty())
+    if (on == inSight_)
         return;
-    std::deque<PageRenderer::Request> pages, details, near;
-    for (int i = model_.first(); i <= model_.last(); ++i) {
-        auto& size = places_[i];
-        qreal most = std::min(kMaxSide / std::max(size.width(), size.height()),
-                              std::sqrt(kMaxPixels / (size.width() * size.height())));
-        qreal scale = std::min(scale_, most);
-        auto& page = images_[i];
-        QRectF seen = view_.intersected(size).translated(-size.topLeft());
-        if (page.image.isNull() || (settled_ && std::abs(page.scale - scale) > 0.01 * scale) || page.look != look_)
-            (seen.isEmpty() ? near : pages).push_back({i, scale, {}, look_});
-        bool sharper = scale_ > most * 1.02;
-        if (!sharper && !page.detail.isNull()) {
-            page.detail = page.detailDrawn = {};
-            emit pageChanged(i);
-        }
-        if (settled_ && sharper && !seen.isEmpty()) {
-            QRectF clip = seen.adjusted(-8, -8, 8, 8).intersected(QRectF(QPointF(), size.size()));
-            clip = QRectF(QPointF(std::floor(clip.left()), std::floor(clip.top())),
-                          QPointF(std::ceil(clip.right()), std::ceil(clip.bottom())));
-            qreal s = std::min(scale_, kMaxSide / std::max(clip.width(), clip.height()));
-            if (page.detail.isNull() || page.detailPlace != clip || page.detailScale != s || page.detailLook != look_)
-                details.push_back({i, s, clip, look_});
-        }
+    inSight_ = on;
+    awayTimer_.stop();
+    if (!on) {
+        awayTimer_.start();
+    } else if (away_ || main_.asleep()) {
+        away_ = false;
+        main_.wake();
+        emit pageChanged(-1);  // (their textures, from what was put away: at once)
     }
-    pages.insert(pages.end(), details.begin(), details.end());
-    pages.insert(pages.end(), near.begin(), near.end());
-    renderer_->setQueue(std::move(pages));
+    emit inSightChanged();
 }
 
 // Whether something is drawn on a page (none: its image is shown as it is, not copied)
@@ -606,21 +601,19 @@ bool Reader::marked(int page) const
     });
 }
 
-QImage Reader::pageImage(int page)
+// With the annotations drawn on it
+QImage Reader::annotated(QImage image, int page, const QRectF& part)
 {
-    auto it = images_.find(page);
-    if (it == images_.end() || it->second.image.isNull())
-        return {};
-    auto& p = it->second;
-    if (p.drawn.isNull()) {
-        p.drawn = p.image;
-        if (marked(page)) {
-            QPainter painter(&p.drawn);
-            paint(painter, page, p.image.width() / places_[page].width());
-        }
-    }
-    return p.drawn;
+    if (image.isNull() || !marked(page))
+        return image;
+    QPainter painter(&image);
+    const qreal scale = image.width() / (part.isNull() ? places_[page].width() : part.width());
+    painter.translate(-part.topLeft() * scale);
+    paint(painter, page, scale);
+    return image;
 }
+
+QImage Reader::pageImage(int page) { return annotated(main_.whole(page), page); }
 
 void Reader::showSmall(int first, int last, int width)
 {
@@ -628,25 +621,26 @@ void Reader::showSmall(int first, int last, int width)
         return;
     first = std::clamp(first, 0, pageCount() - 1);
     last = std::clamp(last, first, pageCount() - 1);
+    smallTimer_.stop();
     smallShown_ = {first, last, width};
     if (!smallRenderer_) {  // (its own thread: it does not hold up the pages read)
-        smallRenderer_ = std::make_unique<PageRenderer>(doc_->path());
+        smallRenderer_ = std::make_unique<PageRenderer>(doc_->path(), kSmallCache);
         connect(smallRenderer_.get(), &PageRenderer::rendered, this, [this](const PageRenderer::Request& r, const QImage& image) {
             if (r.look.dark != dark_)
                 return;
-            small_[r.page] = {image, r.look};
+            small_[r.page] = {HeldImage(image, r.packed), image.width(), r.look};
             emit smallChanged(r.page);
         });
     }
-    // Those a few screens away are kept, no more (a book has a thousand)
+    // Those a screen or two away are kept, no more (a book has a thousand)
     for (auto it = small_.begin(); it != small_.end();)
-        it = it->first < first - 60 || it->first > last + 60 ? small_.erase(it) : std::next(it);
+        it = it->first < first - 30 || it->first > last + 30 ? small_.erase(it) : std::next(it);
     std::deque<PageRenderer::Request> wanted;
     auto want = [&](int page) {
         if (page < 0 || page >= pageCount())
             return;
         auto it = small_.find(page);  // (one of another width: before the device was turned)
-        if (it == small_.end() || std::abs(it->second.image.width() - width) > 2 || it->second.look != look_)
+        if (it == small_.end() || std::abs(it->second.width - width) > 2 || it->second.look != look_)
             wanted.push_back({page, width / places_[page].width(), {}, look_});
     };
     for (int i = first; i <= last; ++i)
@@ -658,75 +652,59 @@ void Reader::showSmall(int first, int last, int width)
     smallRenderer_->setQueue(std::move(wanted));
 }
 
+void Reader::hideSmall()
+{
+    if (smallShown_.width > 0)
+        smallTimer_.start();
+}
+
 QImage Reader::smallImage(int page)
 {
     auto it = small_.find(page);
-    if (it == small_.end() || !marked(page))
-        return it == small_.end() ? QImage() : it->second.image;
-    auto drawn = it->second.image;
-    QPainter painter(&drawn);
-    paint(painter, page, drawn.width() / places_[page].width());
-    return drawn;
+    return it == small_.end() ? QImage() : annotated(it->second.image.take(), page);
 }
 
-void Reader::showGlance(int page, qreal scale)
+void Reader::showGlance(const QRectF& view, qreal scale, bool settled)
 {
-    glance_.clear();
-    if (!doc_ || page < 0 || page >= pageCount() || scale <= 0) {
-        if (glanceRenderer_)
-            glanceRenderer_->setQueue({});
+    if (!doc_ || view.isEmpty() || scale <= 0)
         return;
+    if (glanceTimer_.isActive() || glanceModel_.last() < glanceModel_.first()) {
+        glanceTimer_.stop();
+        if (!glance_.isOpen())
+            glance_.open(doc_->path(), &places_);
+        glance_.setLook(look_);
     }
-    if (!glanceRenderer_) {
-        glanceRenderer_ = std::make_unique<PageRenderer>(doc_->path());
-        connect(glanceRenderer_.get(), &PageRenderer::rendered, this, [this](const PageRenderer::Request& r, const QImage& image) {
-            glance_[r.page] = {image, r.look};
-            emit glanceChanged(r.page);
-        });
-    }
-    std::deque<PageRenderer::Request> wanted;
-    for (int i = page; i <= page + 1 && i < pageCount(); ++i) {
-        auto size = places_[i].size();
-        wanted.push_back({i, std::min(scale, std::sqrt(kMaxPixels / (size.width() * size.height()))), {}, look_});
-    }
-    glanceRenderer_->setQueue(std::move(wanted));
+    glance_.show(view, scale, settled);
+    glanceModel_.setRange(glance_.first(), glance_.last());
 }
 
-QImage Reader::glanceImage(int page)
+void Reader::hideGlance()
 {
-    auto it = glance_.find(page);
-    if (it == glance_.end() || !marked(page))
-        return it == glance_.end() ? QImage() : it->second.image;
-    auto drawn = it->second.image;
-    QPainter painter(&drawn);
-    paint(painter, page, drawn.width() / places_[page].width());
-    return drawn;
+    if (!glance_.isOpen())
+        return;
+    glanceModel_.setRange(0, -1);
+    glance_.hide();
+    glanceTimer_.start();
 }
 
-QImage Reader::detailImage(int page, QRectF* place)
+QImage Reader::glanceImage(int page) { return annotated(glance_.whole(page), page); }
+
+QImage Reader::detailImage(int page, QRectF* place, bool glance)
 {
-    auto it = images_.find(page);
-    if (it == images_.end() || it->second.detail.isNull())
-        return {};
-    auto& p = it->second;
-    if (p.detailDrawn.isNull()) {
-        p.detailDrawn = p.detail;
-        if (marked(page)) {
-            QPainter painter(&p.detailDrawn);
-            qreal scale = p.detail.width() / p.detailPlace.width();
-            painter.translate(-p.detailPlace.topLeft() * scale);
-            paint(painter, page, scale);
-        }
-    }
-    *place = p.detailPlace;
-    return p.detailDrawn;
+    auto image = (glance ? glance_ : main_).part(page, place);
+    return image.isNull() ? image : annotated(std::move(image), page, *place);
+}
+
+qint64 Reader::imageBytes() const
+{
+    qint64 sum = main_.bytes() + glance_.bytes();
+    for (auto& [n, small] : small_)
+        sum += small.image.bytes();
+    return sum;
 }
 
 void Reader::redraw(int page)
 {
-    for (auto& [n, p] : images_)
-        if (page < 0 || n == page)
-            p.drawn = p.detailDrawn = {};
     emit pageChanged(page);
     emit smallChanged(page);
 }
@@ -1873,11 +1851,11 @@ void Reader::find(const QString& text, bool backwards, int from)
         findText_ = text;
         findCounts_.assign(pageCount(), -1);
         findCounted_ = 0;
-        findPage_ = pageAt(view_.center().y());
+        findPage_ = pageAt(main_.view().center().y());
         findHit_ = -1;
     }
     if (from >= 0) {
-        findPage_ = from < pageCount() ? from : pageAt(view_.center().y());
+        findPage_ = from < pageCount() ? from : pageAt(main_.view().center().y());
         findHit_ = -1;
     }
     findBackwards_ = backwards;

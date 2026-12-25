@@ -6,7 +6,7 @@ qt_standard_project_setup(REQUIRES 6.9)
 include(MicroTeX)
 
 # From the desktop's interface: what draws or syncs without its windows
-set(_shared app_context colors comment_sign fulltext_indexer icons look math_render math_text new_items note_html note_text page_colors reading_timer rich_text_images sync_controller sync_texts theme
+set(_shared app_context colors comment_sign fulltext_indexer icons look math_render math_text memory new_items note_html note_text page_colors reading_timer rich_text_images sync_controller sync_texts theme
     translation reader/picture_source)
 list(TRANSFORM _shared PREPEND "${PROJECT_SOURCE_DIR}/src/gui/")
 list(TRANSFORM _shared APPEND ".cpp")
@@ -34,6 +34,8 @@ qt_add_qml_module(ournotes_mobile
         keyboard.cpp keyboard.h
         link_inbox.cpp link_inbox.h
         note_editing.cpp note_editing.h
+        packed_image.cpp packed_image.h
+        page_images.cpp page_images.h
         page_items.cpp page_items.h
         page_renderer.cpp page_renderer.h
         reader.cpp reader.h

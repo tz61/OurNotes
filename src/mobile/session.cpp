@@ -2,6 +2,7 @@
 
 #include <QCoreApplication>
 #include <QGuiApplication>
+#include <QQuickWindow>
 #include <QTimer>
 
 #include "mobile/accounts.h"
@@ -53,6 +54,20 @@ void Session::open()
     QObject::connect(&engine, &QQmlApplicationEngine::objectCreationFailed, qApp, [] { QCoreApplication::exit(1); },
                      Qt::QueuedConnection);
     engine.loadFromModule("OurNotesMobile", "Main");
+    // Behind another app its window's textures and buffers are let go (hundreds of megabytes, on a
+    // screen of a phone): the system ends the sooner what holds more. They are made anew, from what
+    // is in memory, before the window is seen again.
+    if (auto* window = engine.rootObjects().isEmpty() ? nullptr : qobject_cast<QQuickWindow*>(engine.rootObjects().first())) {
+        window->setPersistentSceneGraph(false);
+        window->setPersistentGraphics(false);
+        QObject::connect(qApp, &QGuiApplication::applicationStateChanged, window, [window](Qt::ApplicationState state) {
+            if (state == Qt::ApplicationSuspended)  // (once the window has heard that it is not seen)
+                QTimer::singleShot(50, window, [window] {
+                    if (QGuiApplication::applicationState() == Qt::ApplicationSuspended)
+                        window->releaseResources();
+                });
+        });
+    }
     QTimer::singleShot(0, qApp, [quits] { QGuiApplication::setQuitOnLastWindowClosed(quits); });
     if (opened)
         opened();

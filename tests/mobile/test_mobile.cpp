@@ -31,7 +31,17 @@
 #include <QTextLayout>
 #include <QtPlugin>
 
+#ifdef __GLIBC__
+#include <malloc.h>
+#endif
+#ifdef __linux__
+#include <netinet/in.h>
+#include <sys/socket.h>
+#include <unistd.h>
+#endif
 #include <atomic>
+#include <cstdio>
+#include <fstream>
 #include <map>
 #include <mutex>
 #include <random>
@@ -53,6 +63,7 @@
 #include "mobile/keyboard.h"
 #include "mobile/link_inbox.h"
 #include "mobile/note_editing.h"
+#include "mobile/packed_image.h"
 #include "mobile/page_items.h"
 #include "mobile/accounts.h"
 #include "mobile/session.h"
@@ -1505,7 +1516,8 @@ TEST_CASE("reader: a link shows first where it leads; followed, there is a way b
     CHECK(topY() == start);
     const qreal each = card->property("each").toReal();
     CHECK(glance->property("contentX").toReal() / each == doctest::Approx(322).epsilon(0.03));
-    CHECK(glance->property("contentY").toReal() / each == doctest::Approx(372).epsilon(0.03));
+    const qreal third = rig.reader->pageTop(2);
+    CHECK(glance->property("contentY").toReal() / each == doctest::Approx(third + 372).epsilon(0.01));
     CHECK(QTest::qWaitFor([&] { return !rig.reader->glanceImage(2).isNull(); }));
     auto place = rig.place(card);
     CHECK(place.top() > link.y());
@@ -1518,7 +1530,7 @@ TEST_CASE("reader: a link shows first where it leads; followed, there is a way b
     rig.drag(middle, middle + QPoint(0, 60));
     CHECK(open());
     CHECK(topY() == start);
-    CHECK(glance->property("contentY").toReal() / each < 365);
+    CHECK(glance->property("contentY").toReal() / each < third + 365);
     // a touch elsewhere closes it, and does nothing else
     const bool bars = rig.view()->property("bars").toBool();
     rig.touch(bare);
@@ -4044,6 +4056,404 @@ TEST_CASE("reader: the bars leave while one reads, and only a tap brings them ba
     rig.accept();
     QTest::qWait(300);
     CHECK(rig.view()->property("page").toInt() == 22);
+}
+
+namespace {
+
+// Pages full of words, in two columns
+std::string denseWords(Rig& rig, int count)
+{
+    std::vector<std::vector<PdfTextLine>> pages(count);
+    for (int p = 0; p < count; ++p)
+        for (int i = 0; i < 44; ++i)
+            for (int c = 0; c < 2; ++c) {
+                PdfTextLine line;
+                line.x = 54 + c * 260;
+                line.y = 40 + i * 16;
+                line.text = "Page " + std::to_string(p) + " line " + std::to_string(i) + " with some more words";
+                pages[p].push_back(line);
+            }
+    std::string pdf;
+    rig.addPaper("Words", 0, &pdf);
+    writeTextPdf(rig.lib.attachmentFile(rig.library, *rig.lib.item(rig.library, pdf)), pages);
+    return pdf;
+}
+
+} // namespace
+
+TEST_CASE("a page's image put away is the same when it is taken out, and small where the page is words")
+{
+    QImage image(300, 200, QImage::Format_RGB32);
+    image.fill(Qt::white);
+    CHECK(PackedImage(image).bytes() < 100);
+    {
+        QPainter p(&image);
+        p.fillRect(20, 20, 200, 3, Qt::black);
+        for (int i = 0; i < 40; ++i)
+            p.fillRect(i * 7, 60 + i, 2, 9, QColor(i * 5, 90, 200 - i));
+        p.fillRect(299, 199, 1, 1, Qt::red);
+    }
+    const PackedImage packed(image);
+    REQUIRE_FALSE(packed.isNull());
+    CHECK(packed.bytes() < image.sizeInBytes() / 4);
+    CHECK(packed.image() == image);
+    // a photo is left as it is, and only for long nearly so
+    std::mt19937 random(3);
+    QImage photo(300, 200, QImage::Format_RGB32);
+    for (int y = 0; y < 200; ++y)
+        for (int x = 0; x < 300; ++x)
+            photo.setPixelColor(x, y, QColor(x / 2 + int(random() % 4), y / 2 + int(random() % 4), 90 + int(random() % 4)));
+    CHECK(PackedImage(photo).isNull());
+    HeldImage held(photo, PackedImage(photo));
+    CHECK(held.take() == photo);
+    CHECK(held.take() == photo);
+    held.putAway();
+    CHECK(held.isRough());
+    CHECK(held.bytes() < photo.sizeInBytes() / 3);
+    const QImage again = held.take();
+    REQUIRE(again.size() == photo.size());
+    CHECK(std::abs(qGray(again.pixel(150, 100)) - qGray(photo.pixel(150, 100))) < 12);
+}
+
+TEST_CASE("reader: what it holds is bounded at any zoom, and what is seen stays sharp as it is scrolled")
+{
+    Rig rig;
+    const auto pdf = denseWords(rig, 12);
+    rig.openPdf(pdf);
+    auto held = [&] { return rig.reader->imageBytes() + PageItem::textureBytes(); };
+    // the part of a page in sight is in an image as sharp as the screen
+    auto sharp = [&] {
+        const auto view = rig.view();
+        const qreal zoom = view->property("zoom").toReal();
+        auto* flick = rig.find("flick");
+        const QRectF seen((flick->property("contentX").toReal() - view->property("leftEdge").toReal()) / zoom,
+                          (flick->property("contentY").toReal() - view->property("topEdge").toReal()) / zoom, flick->width() / zoom, flick->height() / zoom);
+        for (int page = 0; page < rig.reader->pageCount(); ++page) {
+            const auto place = rig.reader->pagePlace(page);
+            const auto part = seen.intersected(place).translated(-place.topLeft());
+            if (part.isEmpty())
+                continue;
+            if (const auto whole = rig.reader->pageImage(page); !whole.isNull() && whole.width() >= place.width() * zoom * 0.97)
+                continue;
+            QRectF has;
+            const auto detail = rig.reader->detailImage(page, &has);
+            if (detail.isNull() || !has.adjusted(-1, -1, 1, 1).contains(part) || detail.width() < has.width() * zoom * 0.97)
+                return false;
+        }
+        return true;
+    };
+    CHECK(QTest::qWaitFor(sharp, 5000));
+    CHECK(held() < 12 << 20);
+    for (qreal zoom : {2.6, 6.0}) {
+        CAPTURE(zoom);
+        QMetaObject::invokeMethod(rig.view(), "zoomAt", Q_ARG(QVariant, 100), Q_ARG(QVariant, 300), Q_ARG(QVariant, zoom));
+        CHECK(QTest::qWaitFor(sharp, 5000));
+        qint64 most = 0;
+        int looks = 0, soft = 0;
+        for (int i = 0; i < 160; ++i) {  // some 700 pixels a second, on over the page's end
+            QMetaObject::invokeMethod(rig.view(), "scrollTo", Q_ARG(QVariant, rig.find("flick")->property("contentX")),
+                                      Q_ARG(QVariant, rig.find("flick")->property("contentY").toReal() + 7));
+            QTest::qWait(8);
+            most = std::max(most, held());
+            ++looks;
+            soft += !sharp();
+        }
+        CHECK(soft <= looks / 10);  // (a slow machine: a moment)
+        CHECK(most < 24 << 20);     // (whole pages in this size were 100 MB and more)
+        CHECK(QTest::qWaitFor(sharp, 5000));
+    }
+}
+
+TEST_CASE("reader: under another page of the app its images are let go, and there at once when it is back; so in the background")
+{
+    Rig rig;
+    const auto pdf = denseWords(rig, 6);
+    rig.openPdf(pdf);
+    QMetaObject::invokeMethod(rig.view(), "goToPage", Q_ARG(QVariant, 2));
+    QTest::qWait(700);
+    const QRect middle(20, 200, rig.window->width() - 40, 300);
+    const QImage before = rig.window->grabWindow().copy(middle);
+    const qint64 held = rig.reader->imageBytes(), textures = PageItem::textureBytes();
+    CHECK(textures > 1 << 20);
+
+    rig.call("openTools");
+    QTest::qWaitFor([&] { return PageItem::textureBytes() == 0; }, 6000);
+    CHECK(PageItem::textureBytes() == 0);
+    CHECK(rig.reader->away());
+    CHECK(rig.reader->imageBytes() <= held);
+    rig.call("back");
+    CHECK(QTest::qWaitFor([&] { return !rig.reader->away(); }));
+    QCoreApplication::processEvents();
+    CHECK_FALSE(rig.reader->pageImage(2).isNull());  // (from what was put away)
+    QTest::qWait(700);
+    CHECK(rig.window->grabWindow().copy(middle) == before);
+
+    emit qApp->applicationStateChanged(Qt::ApplicationInactive);
+    emit qApp->applicationStateChanged(Qt::ApplicationSuspended);
+    CHECK(rig.reader->imageBytes() < 1 << 20);
+    CHECK_FALSE(rig.reader->pageImage(2).isNull());
+    CHECK(rig.window->grabWindow().copy(middle) == before);  // (no page goes white meanwhile)
+    QTest::qWait(300);
+    emit qApp->applicationStateChanged(Qt::ApplicationActive);
+    QTest::qWait(500);
+    CHECK(rig.window->grabWindow().copy(middle) == before);
+    QMetaObject::invokeMethod(rig.view(), "goToPage", Q_ARG(QVariant, 4));
+    CHECK(QTest::qWaitFor([&] { return !rig.reader->pageImage(4).isNull(); }));
+}
+
+TEST_CASE("reader: the window's textures go when it is not seen, and it is the same after (on a graphics card)" *
+          doctest::skip(qEnvironmentVariable("QT_QUICK_BACKEND") == "software"))
+{
+    Rig rig(false);
+    const auto pdf = denseWords(rig, 3);
+    rig.beginSession();
+    rig.openPdf(pdf);
+    QTest::qWait(500);
+    const QImage before = rig.window->grabWindow();
+    CHECK(PageItem::textureBytes() > 1 << 20);
+    const bool quits = QGuiApplication::quitOnLastWindowClosed();
+    QGuiApplication::setQuitOnLastWindowClosed(false);
+    rig.window->hide();
+    rig.window->releaseResources();
+    CHECK(QTest::qWaitFor([&] { return PageItem::textureBytes() == 0; }, 3000));
+    rig.window->show();
+    REQUIRE(QTest::qWaitForWindowExposed(rig.window));
+    QTest::qWait(500);
+    CHECK(PageItem::textureBytes() > 1 << 20);
+    CHECK(rig.window->grabWindow().copy(20, 200, 300, 300) == before.copy(20, 200, 300, 300));
+    QGuiApplication::setQuitOnLastWindowClosed(quits);
+}
+
+TEST_CASE("reader: in the card of a link two fingers make it larger, and it goes on into the pages before and after")
+{
+    Rig rig;
+    auto file = rig.dir / "linked.pdf";
+    writeLinkedPdf(file);
+    rig.openPdf(jstr(rig.lib.importAttachment(rig.library, file, ""), "key"));
+    auto* card = rig.find("linkCard");
+    auto* glance = rig.find("glance");
+    const qreal zoom = rig.view()->property("zoom").toReal(), top = rig.view()->property("topY").toReal();
+    rig.touch(rig.at(102, 87));
+    REQUIRE(QTest::qWaitFor([&] { return card->opacity() == 1; }));
+    const qreal each = card->property("each").toReal();
+    auto y = [&] { return glance->property("contentY").toReal() / card->property("each").toReal(); };
+    auto x = [&] { return glance->property("contentX").toReal() / card->property("each").toReal(); };
+    // the entry's first letter stays between the fingers
+    const auto place = rig.place(glance);
+    const QPoint at = (place.topLeft() + QPointF(60, 60)).toPoint();
+    const QPointF under(x() + 60 / each, y() + 60 / each);
+    rig.pinch(at, 40, 110);
+    const qreal larger = card->property("each").toReal();
+    CHECK(larger > each * 1.8);
+    CHECK(card->property("shown").toBool());
+    CHECK(x() + 60 / larger == doctest::Approx(under.x()).epsilon(0.02));
+    CHECK(y() + 60 / larger == doctest::Approx(under.y()).epsilon(0.02));
+    CHECK(rig.view()->property("zoom").toReal() == zoom);  // (the page behind it stays)
+    CHECK(rig.view()->property("topY").toReal() == top);
+    // sharp again: an image of what is seen, as large
+    CHECK(QTest::qWaitFor([&] {
+        QRectF part;
+        const auto image = rig.reader->detailImage(2, &part, true);
+        const auto whole = rig.reader->glanceImage(2);
+        return (!image.isNull() && image.width() > part.width() * larger * 0.97) || whole.width() > 612 * larger * 0.97;
+    }, 5000));
+    rig.shot("link-card-larger");
+    // up: the page before, which is there; and as far as the document's beginning
+    for (int i = 0; i < 40 && y() > 1; ++i)
+        rig.drag(place.center().toPoint() - QPoint(0, 80), place.center().toPoint() + QPoint(0, 90), 5);
+    CHECK(QTest::qWaitFor([&] { return y() < 5; }, 4000));
+    CHECK(QTest::qWaitFor([&] { return !rig.reader->glanceImage(0).isNull(); }));
+    CHECK(rig.reader->glanceImage(2).isNull());  // (only what is near)
+    CHECK(card->property("shown").toBool());
+    CHECK(rig.view()->property("topY").toReal() == top);
+    // smaller: not less than the page's width
+    rig.pinch(place.center().toPoint(), 160, 20);
+    rig.pinch(place.center().toPoint(), 160, 20);
+    CHECK(card->property("each").toReal() * 612 >= glance->width() * 0.99);
+    // it is still followed by a touch, to where the link leads
+    QTest::qWait(500);
+    rig.touch(place.center().toPoint());
+    CHECK(QTest::qWaitFor([&] { return rig.view()->property("topY").toReal() > rig.reader->pageTop(1); }));
+    CHECK(QTest::qWaitFor([&] { return rig.reader->imageBytes() < 8 << 20; }));
+}
+
+#ifdef __linux__
+TEST_CASE("the end does not wait for a server that does not answer, nor does another account")
+{
+    // One that takes no more connections: to make one lasts until it is given up, ten seconds
+    const int listening = ::socket(AF_INET, SOCK_STREAM, 0);
+    sockaddr_in address{};
+    address.sin_family = AF_INET;
+    address.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
+    REQUIRE(::bind(listening, reinterpret_cast<sockaddr*>(&address), sizeof address) == 0);
+    REQUIRE(::listen(listening, 0) == 0);
+    socklen_t length = sizeof address;
+    ::getsockname(listening, reinterpret_cast<sockaddr*>(&address), &length);
+    std::vector<int> waiting;
+    for (int i = 0; i < 4; ++i) {
+        waiting.push_back(::socket(AF_INET, SOCK_STREAM | SOCK_NONBLOCK, 0));
+        ::connect(waiting.back(), reinterpret_cast<sockaddr*>(&address), sizeof address);
+    }
+    SyncTarget target;
+    target.id = "deaf";
+    target.name = "deaf";
+    target.kind = "server";
+    target.url = "http://127.0.0.1:" + std::to_string(ntohs(address.sin_port));
+    target.username = "ada";
+    target.token = "none";
+    QElapsedTimer clock;
+    {
+        Rig rig(false);
+        rig.config.upsertTarget(target);
+        rig.config.setActiveTarget("deaf");
+        rig.begin();
+        rig.app->sync();
+        REQUIRE(QTest::qWaitFor([&] { return rig.app->syncing(); }));
+        QTest::qWait(200);
+        CHECK(rig.app->syncing());
+        // broken off: soon over, as far as one sees
+        QSignalSpy done(&rig.app->controller(), &gui::SyncController::finished);
+        clock.start();
+        rig.app->controller().cancel();
+        CHECK(clock.elapsed() < 300);
+        CHECK(done.wait(4000));
+        CHECK_FALSE(rig.app->syncing());
+        rig.app->sync();
+        QTest::qWait(200);
+        clock.start();
+    }
+    CHECK(clock.elapsed() < 2500);
+    for (int s : waiting)
+        ::close(s);
+    ::close(listening);
+}
+#endif
+
+// What reading takes, in MB: images held, textures, the process. OURNOTES_MEMORY=<a PDF> (only read)
+// QT_SCALE_FACTOR=3 test_mobile -tc=memory -ns
+TEST_CASE("memory" * doctest::skip())
+{
+    fs::path given = qEnvironmentVariable("OURNOTES_MEMORY").toStdString();
+    REQUIRE(!given.empty());
+    Rig rig(false);
+    std::string pdf;
+    rig.addPaper("Paper", 1, &pdf);
+    fs::copy_file(given, rig.lib.attachmentFile(rig.library, *rig.lib.item(rig.library, pdf)), fs::copy_options::overwrite_existing);
+    for (int page = 0; page < 60; ++page)  // (something marked on each, as in what one reads)
+        rig.lib.createItem(rig.library, Json{{"itemType", "annotation"}, {"parentItem", pdf}, {"annotationType", "highlight"},
+            {"annotationText", "words"}, {"annotationColor", "#ffd400"}, {"annotationSortIndex", "00000|000000|00000"},
+            {"annotationPosition", Json{{"pageIndex", page}, {"rects", Json::array({Json::array({72, 700, 200, 712})})}}.dump()}});
+    rig.begin({402, 874});
+    auto resident = [] {
+        long pages = 0, of = 0;
+        std::ifstream("/proc/self/statm") >> of >> pages;
+        return pages * 4096 / 1048576;
+    };
+    auto allocated = [] {
+#ifdef __GLIBC__
+        const auto m = mallinfo2();
+        return qint64(m.uordblks) + qint64(m.hblkhd);
+#else
+        return qint64(0);
+#endif
+    };
+    long most = 0;
+    qint64 mostHeld = 0;
+    int looks = 0, blank = 0;  // how often a page in sight had no image yet
+    QTimer watch;
+    QObject::connect(&watch, &QTimer::timeout, [&] {
+        most = std::max(most, resident());
+        if (rig.reader && rig.view() && rig.reader->ready()) {
+            const qreal zoom = rig.view()->property("zoom").toReal(), top = rig.view()->property("topY").toReal();
+            ++looks;
+            for (int page = rig.reader->pageAt(top); page < rig.reader->pageCount() && rig.reader->pageTop(page) < top + 800 / zoom; ++page)
+                if (!rig.reader->isRendered(page)) {
+                    ++blank;
+                    break;
+                }
+        }
+        if (rig.reader)
+            mostHeld = std::max(mostHeld, rig.reader->imageBytes() + PageItem::textureBytes());
+    });
+    watch.start(15);
+    auto say = [&](const char* what) {
+        const qint64 images = rig.reader ? rig.reader->imageBytes() : 0, textures = PageItem::textureBytes();
+        std::printf("%-22s images %4lld  textures %4lld  most of both %4lld | allocated %4lld  resident %4ld, at most %4ld MB, a page blank %2d %% of the time\n", what,
+                    (long long)(images >> 20), (long long)(textures >> 20), (long long)(mostHeld >> 20), (long long)(allocated() >> 20), resident(), most, looks ? 100 * blank / looks : 0);
+        std::fflush(stdout);
+        most = 0;
+        mostHeld = 0;
+        looks = blank = 0;
+    };
+    QTest::qWait(1500);
+    say("library");
+    rig.openPdf(pdf);
+    QTest::qWait(1500);
+    say("opened");
+    auto fling = [&](int n) {
+        for (int i = 0; i < n; ++i) {
+            rig.drag({200, 640}, {200, 160}, 6);
+            QTest::qWait(350);
+        }
+    };
+    fling(12);
+    say("flung");
+    QTest::qWait(7000);
+    say("at rest");
+    QMetaObject::invokeMethod(rig.view(), "zoomInto", Q_ARG(QVariant, 120), Q_ARG(QVariant, 400));
+    QTest::qWait(1500);
+    say("a column");
+    rig.shot("memory-column");
+    for (int i = 0; i < 6; ++i) {
+        rig.drag({200, 640}, {200, 300}, 20);
+        QTest::qWait(150);
+    }
+    say("scrolled in it");
+    QTest::qWait(7000);
+    say("at rest");
+    QMetaObject::invokeMethod(rig.view(), "zoomAt", Q_ARG(QVariant, 200), Q_ARG(QVariant, 400), Q_ARG(QVariant, 2.8));
+    QTest::qWait(1500);
+    for (int i = 0; i < 4; ++i)
+        rig.drag({300, 600}, {120, 300}, 20);
+    QTest::qWait(1500);
+    say("four times as large");
+    rig.shot("memory-four");
+    QTest::qWait(7000);
+    say("at rest");
+    // where a link leads, and the pages small
+    QVariantMap link;
+    for (int page = 0; page < std::min(10, rig.reader->pageCount()) && link.isEmpty(); ++page)
+        for (auto& l : rig.reader->document()->links(page))
+            if (link.isEmpty() && l.page > 1)
+                link = rig.reader->linkAt(rig.reader->places()[page].left() + (l.rect.x0 + l.rect.x1) / 2,
+                                          rig.reader->pageTop(page) + (l.rect.y0 + l.rect.y1) / 2, 3);
+    if (!link.isEmpty()) {
+        QMetaObject::invokeMethod(rig.find("linkCard"), "show", Q_ARG(QVariant, link), Q_ARG(QVariant, QRectF(100, 300, 20, 10)));
+        QTest::qWait(2000);
+        say("a link's card");
+        QMetaObject::invokeMethod(rig.find("linkCard"), "close");
+        QTest::qWait(1000);
+    }
+    auto* lists = rig.window->findChild<QObject*>("lists");
+    QMetaObject::invokeMethod(lists, "open");
+    rig.waitOpened();
+    rig.window->findChild<QObject*>("tabs")->setProperty("current", 1);
+    QTest::qWait(5000);
+    say("the pages small");
+    QMetaObject::invokeMethod(lists, "close");
+    QTest::qWait(12000);
+    say("at rest");
+    emit qApp->applicationStateChanged(Qt::ApplicationInactive);
+    emit qApp->applicationStateChanged(Qt::ApplicationSuspended);
+    QTest::qWait(1500);
+    say("suspended");
+    emit qApp->applicationStateChanged(Qt::ApplicationActive);
+    QTest::qWait(1500);
+    say("back in front");
+    rig.reader = nullptr;
+    rig.call("back");
+    QTest::qWait(3000);
+    say("library");
 }
 
 // Touches, writing and changes at random, to find what breaks: nothing may crash or complain.

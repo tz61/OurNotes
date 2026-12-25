@@ -95,8 +95,8 @@ struct LinkText;  // the letters of a page's links (document.cpp)
 
 class Document {
 public:
-    // Throws on::Error on failure.
-    static std::unique_ptr<Document> open(const fs::path& path);
+    // Throws on::Error on failure. cache: how much it keeps (fonts, pictures) to draw faster, bytes
+    static std::unique_ptr<Document> open(const fs::path& path, size_t cache = 128 << 20);
     ~Document();
     Document(const Document&) = delete;
     Document& operator=(const Document&) = delete;
