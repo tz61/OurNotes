@@ -36,8 +36,10 @@
 #include "gui/icons.h"
 #include "gui/math_text.h"
 #include "gui/memory.h"
+#include "gui/read_aloud.h"
 #include "gui/reader/comment_bubble.h"
 #include "gui/reader/picture_source.h"
+#include "gui/reader/read_aloud_bar.h"
 #include "gui/reader/render_worker.h"
 #include "gui/reader/translation_popup.h"
 #include "gui/theme.h"
@@ -399,6 +401,42 @@ PdfView::PdfView(QWidget* parent) : QAbstractScrollArea(parent)
         placeShown_ = v.toDouble();
         viewport()->update();
     });
+    readAloud_ = new ReadAloud(this);
+    readAloudBar_ = new ReadAloudBar(readAloud_, viewport());
+    readAloudWay_ = new QVariantAnimation(this);
+    readAloudWay_->setDuration(320);
+    readAloudWay_->setStartValue(0.0);
+    readAloudWay_->setEndValue(1.0);
+    readAloudWay_->setEasingCurve(QEasingCurve::OutCubic);
+    connect(readAloudWay_, &QVariantAnimation::valueChanged, this, [this](const QVariant& v) {
+        const auto at = readAloudFrom_ + (readAloudTo_ - readAloudFrom_) * v.toDouble();
+        movedForReadAloud_ = true;
+        horizontalScrollBar()->setValue(int(std::lround(at.x())));
+        verticalScrollBar()->setValue(int(std::lround(at.y())));
+        movedForReadAloud_ = false;
+    });
+    connect(readAloudBar_, &ReadAloudBar::used, this, [this] { followsReadAloud_ = true; });
+    connect(readAloud_, &ReadAloud::stateChanged, this, [this] {
+        const bool on = readAloud_->isOn();
+        if (on && !readAloudBar_->isVisible())
+            placeReadAloudBar();
+        readAloudBar_->setVisible(on);
+        if (!on)
+            readAloudWay_->stop();
+        viewport()->update();
+    });
+    connect(readAloud_, &ReadAloud::speedChanged, this, &PdfView::placeReadAloudBar);
+    connect(readAloud_, &ReadAloud::moved, this, [this] {
+        viewport()->update();
+        if (!readAloud_->isOn())
+            return;
+        followReadAloud();
+        // (listened to with the page in front, it is being read)
+        if (readAloud_->state() == ReadAloud::Reading && isVisible() && (!readAlong_.isValid() || readAlong_.elapsed() > 5000)) {
+            readAlong_.start();
+            emit readAlong();
+        }
+    });
     lastInkTime_.invalidate();
     releaseTimer_.setSingleShot(true);
     releaseTimer_.setInterval(20000);
@@ -424,6 +462,8 @@ PdfView::PdfView(QWidget* parent) : QAbstractScrollArea(parent)
 
 PdfView::~PdfView()
 {
+    readAloud_->disconnect(this);
+    readAloud_->setDocument(nullptr);
     worker_.reset();
     doc_.reset();
     releaseFreedMemory();
@@ -434,6 +474,7 @@ void PdfView::open(const fs::path& path)
     auto doc = pdf::Document::open(path);
     if (doc->needsPassword())
         throw Error("This PDF is password-protected.");
+    readAloud_->setDocument(doc.get());
     doc_ = std::move(doc);
     pageSizes_.clear();
     for (int i = 0; i < doc_->pageCount(); ++i) {
@@ -455,11 +496,13 @@ void PdfView::reopen(const fs::path& path)
     bubble_->finish(true);  // (what is being written, saved while its page is there)
     closeTextEditor(true);
     auto state = viewState();
+    readAloud_->setDocument(nullptr);
     auto before = std::move(doc_);
     try {
         open(path);
     } catch (...) {
         doc_ = std::move(before);
+        readAloud_->setDocument(doc_.get());
         throw;
     }
     // nothing of the old pages' text or places
@@ -820,12 +863,18 @@ void PdfView::resizeEvent(QResizeEvent* e)
         emit zoomChanged(zoom());
     }
     placeComment();
+    placeReadAloudBar();
 }
 
 void PdfView::scrollContentsBy(int, int)
 {
     if (settling_ != 0)
         return;
+    if (!movedForReadAloud_ && readAloud_->isOn()) {
+        // scrolled away from what is read aloud: the view stays there; back at it, it goes with it again
+        readAloudWay_->stop();
+        followsReadAloud_ = readAloudInSight(false);
+    }
     moving_ = scrollOffset() - lastOffset_;
     const double since = scrollClock_.isValid() ? double(scrollClock_.nsecsElapsed()) / 1e9 : 1;
     scrollClock_.restart();
@@ -1276,6 +1325,7 @@ void PdfView::paintEvent(QPaintEvent*)
         paintHoveredLink(p, i);
         paintAnnotations(p, i);
         paintTextSelection(p, i);
+        paintReadAloud(p, i);
         if (placePage_ == i && placeShown_ > 0) {  // a place a link named (showPlace)
             QColor c = palette().color(QPalette::Highlight);
             c.setAlphaF(0.4 * placeShown_);
@@ -2243,6 +2293,104 @@ void PdfView::showPlace(int page, const QRectF& place)
     placeFade_->start();
 }
 
+// --- reading aloud ------------------------------------------------------------------------------
+
+void PdfView::readAloudFromHere()
+{
+    if (pageRects_.empty())
+        return;
+    followsReadAloud_ = true;
+    if (hasTextSelection()) {
+        const auto first = selectionSpans().front();
+        clearTextSelection();
+        hidePopup();
+        viewport()->update();
+        readAloud_->start(first.page, first.from);
+        return;
+    }
+    const int page = currentPage();
+    const QRectF seen = QRectF(viewport()->rect()).translated(scrollOffset());
+    readAloud_->startIn(page, QRectF(toPage(page, seen.topLeft()), toPage(page, seen.bottomRight())));
+}
+
+void PdfView::paintReadAloud(QPainter& p, int page)
+{
+    if (!readAloud_->isOn())
+        return;
+    const auto c = ReadAloud::colors(darkPages_);
+    p.save();
+    p.setRenderHint(QPainter::Antialiasing);
+    p.setPen(Qt::NoPen);
+    p.setBrush(c.sentence);
+    QPainterPath all;  // (boxes that touch are not twice as dark there)
+    all.setFillRule(Qt::WindingFill);
+    for (auto& place : readAloud_->sentence())
+        if (place.page == page)
+            all.addRoundedRect(toView(page, place.box.adjusted(-1.5, -0.8, 1.5, 0.8)), 3, 3);
+    p.drawPath(all);
+    p.setBrush(c.word);
+    p.setPen(QPen(c.edge, 1.2));
+    for (auto& place : readAloud_->word())
+        if (place.page == page)
+            p.drawRoundedRect(toView(page, place.box.adjusted(-1.2, -0.8, 1.2, 0.8)), 3, 3);
+    p.restore();
+}
+
+bool PdfView::readAloudInSight(bool well) const
+{
+    const auto word = readAloud_->word();
+    if (word.empty())
+        return true;
+    const QRectF at = toView(word[0].page, word[0].box);
+    QRectF room(viewport()->rect());
+    if (well) {
+        const double edge = std::min(24.0, room.height() * 0.05);
+        room.adjust(4, edge, -4, -std::max(edge, room.bottom() - readAloudBar_->y() + 4.0));
+        return at.top() >= room.top() && at.bottom() <= room.bottom() && (at.width() > room.width() || (at.left() >= room.left() && at.right() <= room.right()));
+    }
+    return at.intersects(room);
+}
+
+void PdfView::followReadAloud()
+{
+    const auto word = readAloud_->word();
+    if (!followsReadAloud_ || word.empty() || readAloudWay_->state() == QAbstractAnimation::Running || readAloudInSight(true))
+        return;
+    const QRectF at = toView(word[0].page, word[0].box);
+    const QSizeF room(viewport()->size());
+    const QPointF from = scrollOffset();
+    QPointF to(from.x(), from.y() + at.center().y() - room.height() * 0.25);
+    if (at.left() < 4 || at.right() > room.width() - 4) {
+        // zoomed in: the sentence's column, if there is room for it, else the word near the left
+        QRectF column = at;
+        for (auto& place : readAloud_->sentence())
+            if (auto line = toView(place.page, place.box); place.page == word[0].page && line.left() < at.right() && line.right() > at.left())
+                column |= line;
+        to.setX(from.x() + (column.width() < room.width() - 40 ? column.center().x() - room.width() / 2 : at.left() - room.width() * 0.12));
+    }
+    to.setX(std::clamp(to.x(), 0.0, double(horizontalScrollBar()->maximum())));
+    to.setY(std::clamp(to.y(), 0.0, double(verticalScrollBar()->maximum())));
+    if (to.toPoint() == from.toPoint())
+        return;
+    readAloudFrom_ = from;
+    readAloudTo_ = to;
+    if (isVisible() && std::abs(to.y() - from.y()) < 3 * room.height()) {
+        readAloudWay_->start();
+        return;
+    }
+    movedForReadAloud_ = true;
+    horizontalScrollBar()->setValue(int(std::lround(to.x())));
+    verticalScrollBar()->setValue(int(std::lround(to.y())));
+    movedForReadAloud_ = false;
+}
+
+void PdfView::placeReadAloudBar()
+{
+    readAloudBar_->adjustSize();
+    readAloudBar_->move((viewport()->width() - readAloudBar_->width()) / 2, std::max(4, viewport()->height() - readAloudBar_->height() - 14));
+    readAloudBar_->raise();
+}
+
 PdfView::Place PdfView::place() const
 {
     if (pageRects_.empty())
@@ -2894,6 +3042,16 @@ void PdfView::mouseReleaseEvent(QMouseEvent* e)
     }
     auto drag = drag_;
     drag_ = Drag::None;
+    // A click on a word, while it is read aloud: on from there (on a highlight as well)
+    if (readAloud_->isOn() && tool_ == ReaderTool::Select && dragPage_ >= 0 && pressedLink_.isEmpty() && !hasTextSelection() &&
+        (e->position() - pressPos_).manhattanLength() < QApplication::startDragDistance()) {
+        auto* a = annotationAt(dragPage_, dragStart_);
+        if (!a || a->type == "highlight" || a->type == "underline") {
+            followsReadAloud_ = true;
+            if (readAloud_->startAt(dragPage_, dragStart_))
+                pressedAnn_.clear();
+        }
+    }
     switch (drag) {
     case Drag::Selecting:
         if (hasTextSelection()) {
@@ -3050,6 +3208,9 @@ void PdfView::keyPressEvent(QKeyEvent* e)
         case Qt::Key_T:
             translateSelection();
             return;
+        case Qt::Key_R:
+            readAloud_->isOn() ? readAloud_->stop() : readAloudFromHere();
+            return;
         case Qt::Key_Q:
         case Qt::Key_W:
         case Qt::Key_E:
@@ -3085,6 +3246,10 @@ void PdfView::keyPressEvent(QKeyEvent* e)
         deleteSelectedAnnotation();
         return;
     case Qt::Key_Escape:
+        if (readAloud_->isOn()) {
+            readAloud_->stop();
+            return;
+        }
         clearTextSelection();
         hidePopup();
         hideTranslation();
@@ -3105,6 +3270,11 @@ void PdfView::keyPressEvent(QKeyEvent* e)
         // switches input methods: it turned the page when none was there to take it)
         if (e->modifiers() & (Qt::ControlModifier | Qt::AltModifier | Qt::MetaModifier))
             break;
+        if (readAloud_->isOn() && !(e->modifiers() & Qt::ShiftModifier)) {
+            followsReadAloud_ = true;
+            readAloud_->toggle();
+            return;
+        }
         verticalScrollBar()->triggerAction(e->modifiers() & Qt::ShiftModifier ? QAbstractSlider::SliderPageStepSub
                                                                               : QAbstractSlider::SliderPageStepAdd);
         return;
@@ -3129,6 +3299,19 @@ void PdfView::contextMenuEvent(QContextMenuEvent* e)
     QPointF content = QPointF(e->pos()) + scrollOffset();
     int page = pageUnder(e->pos());
     QMenu menu(this);
+    auto readAloud = [&](int page, int character) {
+        if (character < 0)
+            return;
+        auto* a = menu.addAction(icon("read-aloud"), tr("Read Aloud from Here"), this, [this, page, character] {
+            clearTextSelection();
+            hidePopup();
+            viewport()->update();
+            followsReadAloud_ = true;
+            readAloud_->start(page, character);
+        });
+        a->setObjectName("readAloudFromHere");
+    };
+    auto characterAt = [&](QPointF pt) { return doc_->text(page).hitTest({(float)pt.x(), (float)pt.y()}, true); };
     if (page >= 0) {
         QPointF pt = toPage(page, content);
         if (auto* a = annotationAt(page, pt)) {
@@ -3149,6 +3332,8 @@ void PdfView::contextMenuEvent(QContextMenuEvent* e)
             menu.addAction(icon("type-link"), tr("Copy Reference"), this, [this, key] { emit annotationReferenceCopied(key); });
             if (!jqs(a->data, "annotationText").trimmed().isEmpty() || !a->comment.trimmed().isEmpty())
                 menu.addAction(icon("translate"), tr("Translate") + "\tT", this, [this, key] { translateAnnotation(key); });
+            if (a->type == "highlight" || a->type == "underline")
+                readAloud(page, characterAt(pt));
             menu.addSeparator();
             menu.addAction(icon("trash"), tr("Delete"), this, &PdfView::deleteSelectedAnnotation)->setEnabled(can);
             menu.exec(e->globalPos());
@@ -3165,7 +3350,11 @@ void PdfView::contextMenuEvent(QContextMenuEvent* e)
             ->setEnabled(editable_);
         if (notesAvailable_)
             menu.addAction(icon("new-note"), tr("Add to Note"), this, [this] { emit quoteToNote(selectedQuote()); });
+        const auto first = selectionSpans().front();
+        readAloud(first.page, first.from);
         menu.addSeparator();
+    } else if (page >= 0) {
+        readAloud(page, characterAt(toPage(page, content)));
     }
     auto* links = menu.addAction(tr("Highlight Links"), this, [](bool on) { setHighlightPdfLinks(on); });
     links->setCheckable(true);

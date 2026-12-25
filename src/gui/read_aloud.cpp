@@ -8,6 +8,7 @@
 #include <tuple>
 
 #include "gui/app_context.h"
+#include "gui/common.h"
 #include "gui/speaker.h"
 
 namespace on::gui {

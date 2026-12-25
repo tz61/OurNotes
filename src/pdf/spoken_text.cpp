@@ -89,6 +89,7 @@ std::string operatorName(uint32_t c, Tongue tongue)
         {0x2208, {"in", "属于"}},           {0x2260, {"is not", "不等于"}},
         {0x221E, {"infinity", "无穷"}},     {0x2192, {"to", "到"}},
         {0x2202, {"partial", "偏"}},        {0x221D, {"is proportional to", "正比于"}},
+        {0x2205, {"the empty set", "空集"}},
     };
     auto it = names.find(c);
     if (it == names.end())
@@ -1123,6 +1124,10 @@ std::vector<SpokenWord> Teller::tell(const std::vector<int>& rows, bool* broken)
             continue;
         }
         arrive(t.row);
+        if (t.kind == Kind::Sign && t.letters.size() == 1 && t.letters[0].c == '&' && !out_.empty()) {
+            add(t, tongue_ == Tongue::Chinese ? "和" : tongue_ == Tongue::English ? "and" : "&");
+            continue;
+        }
         if (t.kind == Kind::Sign) {
             // the comma after a citation is the word's before it
             close(t.letters);

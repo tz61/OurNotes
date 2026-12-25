@@ -28,6 +28,8 @@ namespace on::gui {
 
 class CommentBubble;
 class LinkPreview;
+class ReadAloud;
+class ReadAloudBar;
 class RenderWorker;
 class SelectionPopup;
 class TranslationPopup;
@@ -119,6 +121,12 @@ public:
     void translateAnnotation(const QString& key);
     TranslationPopup* translationPopup() const { return translation_; }
 
+    // Reads aloud from the first sentence in sight on, or from where it was ended if that is in
+    // sight (R, the toolbar). The view goes with the word that is said, until it is scrolled away
+    // from it; a click on a word goes on from there.
+    ReadAloud* readAloud() const { return readAloud_; }
+    void readAloudFromHere();
+
     // Viewport position of a point in page space (points).
     QPointF pageToViewport(int page, QPointF pagePoint) const { return toView(page, pagePoint); }
     // Where the badge of an annotation with a comment is drawn (viewport coordinates);
@@ -166,6 +174,7 @@ signals:
     void contextTabRequested(int tab);      // I, N: Info (0) or Notes (1) beside the page
     void darkPagesToggleRequested();        // L: dark pages or the PDF's own colours
     void paletteColorRequested(int index);  // Q, W, E: the first, second, third colour of one's own
+    void readAlong();                       // the word read aloud is another, and in sight
 
 protected:
     void paintEvent(QPaintEvent* e) override;
@@ -295,6 +304,10 @@ private:
     void deleteSelectedAnnotation();
     void setAnnotationColor(const QString& key, const QString& color);
     void closeTextEditor(bool commit);
+    void paintReadAloud(QPainter& p, int page);
+    void followReadAloud();  // to the word being said, if it is not well in sight
+    bool readAloudInSight(bool well) const;
+    void placeReadAloudBar();
     QString commentKeyAt(QPointF viewPos) const;  // an annotation with a comment to show there
     void placeComment();
 
@@ -399,6 +412,13 @@ private:
     QTimer linkPreviewTimer_;
     QTimer previewLeaveTimer_;  // the mouse left the link: hidden, unless it went into the preview
     int previewPage_ = -1, previewIndex_ = -1;  // the link the mouse rests on
+
+    ReadAloud* readAloud_ = nullptr;
+    ReadAloudBar* readAloudBar_ = nullptr;
+    QVariantAnimation* readAloudWay_ = nullptr;  // the view on its way to the word
+    QPointF readAloudFrom_, readAloudTo_;
+    bool followsReadAloud_ = true, movedForReadAloud_ = false;
+    QElapsedTimer readAlong_;  // since it was last told
 
     int placePage_ = -1;  // a place shown (showPlace), fading
     QRectF place_;

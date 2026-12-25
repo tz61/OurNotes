@@ -9,6 +9,7 @@
         ["I / N", "Info / Notes beside the page"],
         ["L", "Dark pages, or the PDF's own colours"],
         ["T", "Translate the selection (Google Translate)"],
+        ["R", "Read aloud from here, or stop; Space: pause"],
         ["Ctrl+F", "Find in the document"],
         ["Ctrl+Z / Ctrl+Y", "Undo / redo annotation changes"],
         ["Delete", "Delete the selected annotation"],

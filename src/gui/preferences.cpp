@@ -24,6 +24,7 @@
 #include <QVBoxLayout>
 
 #include <algorithm>
+#include <cmath>
 
 #include "core/hash.h"
 #include "gui/app_context.h"
@@ -31,6 +32,7 @@
 #include "gui/connector_server.h"
 #include "gui/icons.h"
 #include "gui/note_editor.h"
+#include "gui/read_aloud.h"
 #include "gui/reader/translation_popup.h"
 #include "gui/sync_controller.h"
 #include "gui/theme.h"
@@ -238,6 +240,21 @@ QWidget* PreferencesDialog::readingPage()
     links->setChecked(highlightPdfLinks());
     form->addRow(QString(), links);
     connect(links, &QCheckBox::toggled, this, [](bool on) { setHighlightPdfLinks(on); });
+
+    auto* readAloud = new QComboBox(page);
+    readAloud->setObjectName("readAloudSpeed");
+    auto speeds = ReadAloud::speeds();
+    const double speed = ReadAloud::defaultSpeed();
+    for (double s : speeds)
+        readAloud->addItem(ReadAloud::speedName(s), s);
+    int speedAt = int(std::find_if(speeds.begin(), speeds.end(), [&](double s) { return std::abs(s - speed) < 0.005; }) - speeds.begin());
+    if (speedAt == (int)speeds.size())  // (set by hand)
+        readAloud->addItem(ReadAloud::speedName(speed), speed);
+    readAloud->setCurrentIndex(speedAt);
+    readAloud->setToolTip(tr("How fast PDFs are read aloud (R in a PDF); one that has a speed of its own keeps it."));
+    addControl(form, tr("Read aloud at:"), readAloud);
+    connect(readAloud, &QComboBox::currentIndexChanged, this,
+            [readAloud] { ReadAloud::setDefaultSpeed(readAloud->currentData().toDouble()); });
 
     addHeading(form, tr("Notes"));
     // the size notes start at; each note view also has its own −/+ (Ctrl+wheel)
