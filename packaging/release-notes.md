@@ -1,5 +1,36 @@
 ## What's new
 
+**Memory and speed when zoomed in**
+
+- A page zoomed in far is drawn in parts: what is in sight and some way around it, over a smaller image
+  of the whole page. At 800 % that is about 400 MB at most on a dense screen, where a page with a large
+  figure took 3 GB and more; it is sharp in a fifth of a second instead of three
+- What is thrown stays sharp: parts are drawn by several threads, ahead of the way it goes, and a large
+  picture is decoded only once
+- Phone and tablet: the same, and much less is kept while one reads and when the app is in the
+  background
+
+**Phone and tablet**
+
+- Links into the library (`ournotes://…`), such as Claude gives, open the app from other apps: at the
+  item, the note, the annotation, or the page of the PDF. What the phone does not have yet is synced
+  first. Links between notes work as well
+- A link in a PDF shows first where it leads, as on the computer: the reference, the figure, or the
+  address on the web. A touch on that goes there, one elsewhere closes it. Two fingers zoom in it, and it
+  scrolls through the whole document. Then there is a way back to where one was, and forward again, with
+  the pages' numbers; also after a jump by the contents
+- Text is selected with one hand beyond what is in sight: held at the edge of the screen, the finger, or
+  a handle, brings the page along, the faster the nearer to the edge
+
+**Dark pages**
+
+- No gray band about photos: thin light frames and shadows around them become the paper, and the light
+  rim of a photo, a wall or the sky, is not darkened any more
+
+**Computer**
+
+- macOS: a pinch over the preview of a link zooms the preview, not the page
+
 **Claude and other MCP clients**
 
 - Long answers are no longer cut off in the middle. Lists of items, annotations, collections and tags,
@@ -10,19 +41,7 @@
 - An item with very long notes says which were left out, instead of ending within one
 - A part is some 60,000 bytes: Claude Code took no answer beyond 25,000 tokens, and other apps cut them
 
-**Phone and tablet**
-
-- Links into the library (`ournotes://…`), such as Claude gives, open the app from other apps: at the
-  item, the note, the annotation, or the page of the PDF. What the phone does not have yet is synced
-  first. Links between notes work as well
-- A link in a PDF shows first where it leads, as on the computer: the reference, the figure, or the
-  address on the web. A touch on that goes there, one elsewhere closes it. Then there is a way back to
-  where one was, and forward again, with the pages' numbers; also after a jump by the contents
-- Text is selected with one hand beyond what is in sight: held at the edge of the screen, the finger, or
-  a handle, brings the page along, the faster the nearer to the edge
-
-The app for the computer is as in 0.3.7. For Claude on the web and the phone, `ournotes-cli` is to be
-updated on the server.
+For Claude on the web and the phone, `ournotes-cli` is to be updated on the server.
 
 ## Downloads
 
