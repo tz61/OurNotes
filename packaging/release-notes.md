@@ -1,36 +1,17 @@
 ## What's new
 
-**Dark and gray pages**
+**Claude and other MCP clients**
 
-- Colours are adjusted to the paper, whatever gray the slider gives it. Headings, links and figures
-  keep their hues and get as light, or as dark, as reads well there: pure blue on black was hardly
-  seen. The ink is a little softer on black and lighter on gray. *Preferences → PDFs* turns it off
-- Charts, formulas and diagrams that are pictures lose their white boxes: their white becomes the
-  paper and their black the ink. Photos, renderings and heat maps keep their colours, also those
-  inside a chart; their whites glare less, and no light line is left about them
-- The same on the phone, where the pages follow the brightness as it moves
+- Long answers are no longer cut off in the middle. Lists of items, annotations, collections and tags,
+  the reading time and exports come in parts of whole entries: an answer says how many there are and,
+  where there are more, the `next_offset` to go on from
+- `reading_time` gives two months in one answer: each day has its papers by their keys and the time,
+  the titles stand once. When each session was, and on which device, is asked for with `sessions`
+- An item with very long notes says which were left out, instead of ending within one
+- A part is some 60,000 bytes: Claude Code took no answer beyond 25,000 tokens, and other apps cut them
 
-**Links in PDFs**
-
-- The letters of a link are drawn in a quiet blue where they are black or gray; no longer bold, and
-  without the gray remains and double edges there were, as in arXiv's line up the side of a page.
-  Links with colours of their own are left alone
-- The link under the pointer is lit, with its other lines
-- On the phone and the tablet links are seen as well; until now they were only followed there
-
-**Annotations**
-
-- A comment has the same sign on the computer as on the phone, in the same place: past the end of
-  the line, over no words
-- Phone and tablet: the card of a tapped annotation shows the formulas in its comment, and a long
-  comment scrolls there instead of being cut off
-
-**Command line and Claude**
-
-- `ournotes-cli reading`, and the tool `reading_time` for Claude: how long PDFs were read, by day
-  and by paper, on all your devices
-
-The server is to be updated only for Claude on the web and the phone to see the reading time.
+The apps for the computer, phone and tablet are as in 0.3.7. For Claude on the web and the phone,
+`ournotes-cli` is to be updated on the server.
 
 ## Downloads
 
