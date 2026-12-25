@@ -37,7 +37,9 @@ set(OURNOTES_GUI_SOURCES
     shift_wheel.cpp
     shortcuts_window.cpp
     search_field.cpp
+    sound.cpp
     speaker.cpp
+    speaker_google.cpp
     side_pane.cpp
     sync_controller.cpp
     sync_history.cpp

@@ -7,7 +7,7 @@ include(MicroTeX)
 include(Speaker)
 
 # From the desktop's interface: what draws or syncs without its windows
-set(_shared app_context colors comment_sign fulltext_indexer icons look math_render math_text memory new_items note_html note_text page_colors page_painter read_aloud reading_timer rich_text_images speaker sync_controller sync_texts theme
+set(_shared app_context colors comment_sign fulltext_indexer icons look math_render math_text memory new_items note_html note_text page_colors page_painter read_aloud reading_timer rich_text_images sound speaker speaker_google sync_controller sync_texts theme
     translation reader/picture_source)
 list(TRANSFORM _shared PREPEND "${PROJECT_SOURCE_DIR}/src/gui/")
 list(TRANSFORM _shared APPEND ".cpp")

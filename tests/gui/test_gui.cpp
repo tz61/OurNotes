@@ -121,6 +121,8 @@
 #include "gui/ui_scale.h"
 #include "gui/wrap_toolbar.h"
 #include "gui/read_aloud.h"
+#include "gui/sound.h"
+#include "gui/speaker_google.h"
 #include "gui/reader/annotation_sidebar.h"
 #include "gui/reader/comment_bubble.h"
 #include "gui/reader/pdf_view.h"
@@ -14044,6 +14046,269 @@ TEST_CASE("read aloud: the language is told by the letters, and Chinese is said 
     }
     CHECK(end == text.size());
     CHECK(Speaker::words("one two  three.").size() == 3);
+}
+
+namespace {
+
+// A sound whose time the test tells
+class FakeSound : public Sound {
+public:
+    static FakeSound*& last()
+    {
+        static FakeSound* sound = nullptr;
+        return sound;
+    }
+    struct Use {
+        Use() { Sound::maker = [] { return std::make_unique<FakeSound>(); }; }
+        ~Use() { Sound::maker = nullptr; }
+    };
+    FakeSound() { last() = this; }
+    ~FakeSound() override { last() = nullptr; }
+    bool play(const std::string& sound) override
+    {
+        played.push_back(sound);
+        at = 0;
+        now = Playing;
+        return sound != "bad";
+    }
+    void stop() override { now = Over; }
+    void pause() override { paused = true; }
+    void resume() override { paused = false; }
+    double position() override { return at; }
+    State state() override { return now; }
+    std::vector<std::string> played;
+    double at = 0;
+    bool paused = false;
+    State now = Over;
+};
+
+// Google's service, as it answers: the sound is the text itself, a word begins every second
+struct FakeGoogle {
+    httplib::Server server;
+    std::thread thread;
+    std::mutex mutex;
+    std::vector<std::string> asked;  // the texts, without the marks
+    std::vector<std::string> keys;
+    std::vector<Json> bodies;
+    std::string good = "key";
+    std::atomic<bool> holds{false};
+    int port = 0;
+
+    FakeGoogle()
+    {
+        server.Post("/v1beta1/text:synthesize", [this](const httplib::Request& q, httplib::Response& a) {
+            while (holds)
+                std::this_thread::sleep_for(std::chrono::milliseconds(5));
+            const auto j = Json::parse(q.body);
+            std::string ssml = j["input"]["ssml"], text;
+            Json times = Json::array();
+            for (size_t i = 0; i < ssml.size(); ++i) {
+                if (ssml[i] != '<') {
+                    text += ssml[i];
+                    continue;
+                }
+                const auto end = ssml.find('>', i);
+                if (ssml.compare(i, 5, "<mark") == 0) {
+                    const auto name = ssml.substr(i + 12, end - i - 14);
+                    times.push_back({{"markName", name}, {"timeSeconds", (double)times.size()}});
+                }
+                i = end;
+            }
+            std::lock_guard lock(mutex);
+            keys.push_back(q.get_header_value("X-Goog-Api-Key"));
+            if (keys.back() != good) {
+                a.status = 400;
+                a.set_content(R"({"error":{"message":"API key not valid.","details":[{"reason":"API_KEY_INVALID"}]}})", "application/json");
+                return;
+            }
+            asked.push_back(text);
+            bodies.push_back(j);
+            a.set_content(Json{{"audioContent", ss(QByteArray::fromStdString(text).toBase64())}, {"timepoints", times}}.dump(), "application/json");
+        });
+        port = server.bind_to_any_port("127.0.0.1");
+        thread = std::thread([this] { server.listen_after_bind(); });
+        server.wait_until_ready();
+        GoogleSpeaker::origin = "http://127.0.0.1:" + std::to_string(port);
+    }
+    ~FakeGoogle()
+    {
+        holds = false;
+        server.stop();
+        thread.join();
+        GoogleSpeaker::origin = "https://texttospeech.googleapis.com";
+        GoogleSpeaker::access = {};
+    }
+    size_t count()
+    {
+        std::lock_guard lock(mutex);
+        return asked.size();
+    }
+};
+
+} // namespace
+
+TEST_CASE("google's voice: sentences are fetched ahead, their words told by the sound's time, and a step back asks nothing")
+{
+    app();
+    Env env;
+    FakeSound::Use sounds;
+    FakeGoogle google;
+    std::atomic<int64_t> counted{0};
+    GoogleSpeaker::access = {[] { return true; }, [](bool) { return std::string("key"); }, [&](int64_t n) { counted += n; }};
+    GoogleSpeaker speaker;
+    auto* sound = FakeSound::last();
+    REQUIRE(sound);
+    QStringList told;
+    QObject::connect(&speaker, &Speaker::started, [&](int id) { told << QString("started %1").arg(id); });
+    QObject::connect(&speaker, &Speaker::word, [&](int id, int offset, int length) { told << QString("%1:%2+%3").arg(id).arg(offset).arg(length); });
+    QObject::connect(&speaker, &Speaker::finished, [&](int id) { told << QString("finished %1").arg(id); });
+    QObject::connect(&speaker, &Speaker::failed, [&](const QString& m) { told << "failed " + m; });
+    auto comes = [&](const QString& what) { return QTest::qWaitFor([&] { return told.contains(what); }, 5000); };
+
+    speaker.say(1, QString::fromUtf8("Caf\xC3\xA9s & bars."), "en-US", 1.25);
+    speaker.say(2, "Two more.", "en-US", 1.25);
+    CHECK(told.isEmpty());  // (not at once)
+    REQUIRE(comes("1:0+5"));
+    CHECK(told == QStringList{"started 1", "1:0+5"});
+    REQUIRE(QTest::qWaitFor([&] { return google.count() == 2; }, 5000));
+    CHECK(sound->played.size() == 1);
+    sound->at = 1.2;
+    REQUIRE(comes("1:6+1"));
+    sound->at = 2.0;
+    REQUIRE(comes("1:8+5"));
+    // Paused, the time goes on for nobody
+    CHECK(speaker.pause());
+    CHECK(sound->paused);
+    QTest::qWait(60);
+    speaker.resume();
+    CHECK_FALSE(sound->paused);
+    sound->now = Sound::Over;
+    REQUIRE(comes("2:0+3"));
+    CHECK(told.mid(4) == QStringList{"finished 1", "started 2", "2:0+3"});
+    CHECK(google.bodies[0]["voice"]["name"] == "en-US-Wavenet-F");
+    CHECK(google.bodies[0]["audioConfig"]["speakingRate"] == 1.25);
+    CHECK(counted == 13 + 4 + 15 + 9 + 15);
+
+    // Back to the first: it is there
+    speaker.stop();
+    CHECK(sound->now == Sound::Over);
+    told.clear();
+    speaker.say(3, QString::fromUtf8("Caf\xC3\xA9s & bars."), "en-US", 1.25);
+    REQUIRE(comes("started 3"));
+    CHECK(google.count() == 2);
+    // At another speed it is another sound
+    speaker.stop();
+    speaker.say(4, "Two more.", "en-US", 2);
+    REQUIRE(comes("started 4"));
+    CHECK(google.count() == 3);
+    // Nothing is told of what was stopped, though it comes
+    google.holds = true;
+    speaker.stop();
+    told.clear();
+    speaker.say(5, "Never heard.", "en-US", 1);
+    QTest::qWait(60);
+    speaker.stop();
+    google.holds = false;
+    QTest::qWait(150);
+    CHECK(told.isEmpty());
+}
+
+TEST_CASE("google's voice: a key that is not good any more is asked for anew, once; a limit that is reached is told")
+{
+    app();
+    Env env;
+    FakeSound::Use sounds;
+    FakeGoogle google;
+    google.good = "new";
+    std::atomic<int> anew{0};
+    std::atomic<bool> full{false};
+    GoogleSpeaker::access = {[] { return true; },
+                             [&](bool again) {
+                                 anew += again;
+                                 return std::string(again ? "new" : "old");
+                             },
+                             [&](int64_t) {
+                                 if (full)
+                                     throw Error("Used up for this month.");
+                             }};
+    GoogleSpeaker speaker;
+    int began = 0;
+    QString failure;
+    QObject::connect(&speaker, &Speaker::started, [&](int id) { began = id; });
+    QObject::connect(&speaker, &Speaker::failed, [&](const QString& m) { failure = m; });
+    speaker.say(1, "One.", "en-US", 1);
+    REQUIRE(QTest::qWaitFor([&] { return began == 1; }, 5000));
+    CHECK(anew == 1);
+    speaker.stop();
+    speaker.say(2, "Two.", "en-US", 1);
+    REQUIRE(QTest::qWaitFor([&] { return began == 2; }, 5000));
+    CHECK(anew == 1);  // (the new one is remembered)
+    speaker.stop();
+    google.good = "other";
+    speaker.say(3, "Three.", "en-US", 1);
+    REQUIRE(QTest::qWaitFor([&] { return !failure.isEmpty(); }, 5000));
+    CHECK(failure.contains("API key not valid"));
+    CHECK_FALSE(failure.contains("new\""));
+    failure.clear();
+    full = true;
+    speaker.say(4, "Four.", "en-US", 1);
+    REQUIRE(QTest::qWaitFor([&] { return !failure.isEmpty(); }, 5000));
+    CHECK(failure == "Used up for this month.");
+    failure.clear();
+    speaker.say(5, "Salve.", "la", 1);
+    REQUIRE(QTest::qWaitFor([&] { return !failure.isEmpty(); }, 5000));
+    CHECK(failure.contains("no voice"));
+}
+
+TEST_CASE("google's voice: read with if there is a key and the settings want it, and the voices that were chosen")
+{
+    app();
+    Env env;
+    FakeSound::Use sounds;
+    Speaker::systemsMaker = [] { return std::make_unique<FakeSpeaker>(); };
+    GoogleSpeaker::access = {[] { return false; }, {}, {}};
+    CHECK(Speaker::shared()->isSystems());
+    GoogleSpeaker::access.there = [] { return true; };
+    CHECK_FALSE(Speaker::shared()->isSystems());
+    GoogleSpeaker::setWanted(false);
+    CHECK(Speaker::shared()->isSystems());
+    GoogleSpeaker::setWanted(true);
+    CHECK_FALSE(Speaker::shared()->isSystems());
+    CHECK(GoogleSpeaker::voiceFor("en-US") == "en-US-Wavenet-F");
+    GoogleSpeaker::setVoiceFor("en-US", "en-US-Wavenet-D");
+    CHECK(GoogleSpeaker::voiceFor("en-NZ") == "en-US-Wavenet-D");
+    CHECK(GoogleSpeaker::voiceFor("zh-CN") == "cmn-CN-Wavenet-A");
+    GoogleSpeaker::setVoiceFor("en-US", {});
+    CHECK(GoogleSpeaker::voiceFor("en-US") == "en-US-Wavenet-F");
+    CHECK(GoogleSpeaker::voiceFor("la").isEmpty());
+    GoogleSpeaker::access = {};
+    Speaker::systemsMaker = nullptr;
+}
+
+TEST_CASE("sound: the samples of a WAV file, and files that are none")
+{
+    struct Open : Sound {  // (what they share)
+        using Sound::samplesOf;
+        using Sound::Samples;
+    };
+    auto number = [](uint32_t n, int bytes) {
+        std::string s;
+        for (; bytes > 0; --bytes, n >>= 8)
+            s += (char)(n & 0xFF);
+        return s;
+    };
+    auto wav = [&](int channels, int bits, const std::string& data) {
+        const auto format = number(1, 2) + number((uint32_t)channels, 2) + number(24000, 4) + number(24000u * (uint32_t)channels * 2, 4) + number((uint32_t)channels * 2, 2) + number((uint32_t)bits, 2);
+        return "RIFF" + number(0, 4) + "WAVE" + "LIST" + number(3, 4) + "abc" + '\0' + "fmt " + number(16, 4) + format + "data" + number((uint32_t)data.size(), 4) + data;
+    };
+    auto one = Open::samplesOf(wav(1, 16, number(5, 2) + number(0xFFFF, 2)));
+    CHECK(one.rate == 24000);
+    CHECK(one.values == std::vector<int16_t>{5, -1});
+    CHECK(Open::samplesOf(wav(2, 16, number(5, 2) + number(7, 2) + number(6, 2) + number(8, 2))).values == std::vector<int16_t>{5, 6});
+    CHECK(Open::samplesOf(wav(1, 8, "abcd")).values.empty());
+    CHECK(Open::samplesOf(wav(1, 16, "")).rate == 0);
+    CHECK(Open::samplesOf("RIFFxxxxWAVEdata\xFF\xFF\xFF\x7F").values.empty());
+    CHECK(Open::samplesOf("").values.empty());
 }
 
 TEST_CASE("reader: a PDF is read aloud with the mouse and the keys, and the page goes along")

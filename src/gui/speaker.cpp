@@ -1,5 +1,7 @@
 #include "gui/speaker.h"
 
+#include "gui/speaker_google.h"
+
 namespace on::gui {
 
 std::function<std::unique_ptr<Speaker>()> Speaker::maker, Speaker::systemsMaker;
@@ -10,11 +12,12 @@ std::weak_ptr<Speaker> g_shared, g_systems;
 
 std::shared_ptr<Speaker> Speaker::shared()
 {
-    if (!maker)
+    const bool google = !maker && GoogleSpeaker::isWanted() && GoogleSpeaker::isAvailable();
+    if (!maker && !google)
         return systems();
     auto speaker = g_shared.lock();
     if (!speaker)
-        g_shared = speaker = maker();
+        g_shared = speaker = maker ? maker() : std::make_unique<GoogleSpeaker>();
     return speaker;
 }
 

@@ -18,8 +18,9 @@ namespace on::gui {
 class Speaker : public QObject {
     Q_OBJECT
 public:
-    // The voice to read with: here it is chosen (so far there are the system's alone). One for the
-    // program, made when it is first asked for and gone with who asked last
+    // The voice to read with: here it is chosen, Google's (speaker_google.h) if there is a key and the
+    // settings want it, else the system's. One for the program, made when it is first asked for and
+    // gone with who asked last
     static std::shared_ptr<Speaker> shared();
     static std::shared_ptr<Speaker> systems();  // when that one fails and is not the system's
     virtual bool isSystems() const { return true; }
