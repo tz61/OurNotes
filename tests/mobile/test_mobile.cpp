@@ -1113,6 +1113,13 @@ TEST_CASE("reader: a PDF is read aloud: a bar in the place of the tools, a tap o
     REQUIRE(reader->hasSelection());
     QTest::qWait(250);
     rig.shot("read-aloud-selection");
+    rig.window->resize(360, 700);  // (a small phone: all of it is there)
+    QTest::qWait(300);
+    CHECK(rig.place(rig.find("bubble")).left() >= 0);
+    CHECK(rig.place(rig.find("bubble")).right() <= 360);
+    rig.shot("read-aloud-small");
+    rig.window->resize(420, 860);
+    QTest::qWait(300);
     rig.touch("readSelection");
     CHECK(reader->voice() != Reader::Silent);
     CHECK_FALSE(reader->hasSelection());
@@ -1141,6 +1148,8 @@ TEST_CASE("reader: a PDF is read aloud: a bar in the place of the tools, a tap o
     QMetaObject::invokeMethod(rig.window, "openSettings");
     REQUIRE(QTest::qWaitFor([&] { return rig.find("readAloudSpeeds") != nullptr; }));
     CHECK(rig.find("readAloudSpeeds")->property("current").toReal() == 1.5);
+    rig.window->resize(360, 2000);
+    rig.shot("read-aloud-settings");
     rig.app->setReadAloudSpeed(1.25);
     CHECK(rig.find("readAloudSpeeds")->property("current").toReal() == 1.25);
     CHECK(rig.reader->speed() == 2);

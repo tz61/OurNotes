@@ -4,6 +4,7 @@
 #include <QPointer>
 
 #include <algorithm>
+#include <chrono>
 #include <cmath>
 #include <condition_variable>
 #include <deque>
@@ -139,7 +140,7 @@ struct Line {
     std::mutex mutex;
     std::condition_variable wake;
     std::deque<Job> jobs;
-    bool closed = false;
+    bool closed = false, silent = false;  // silent: closed, and the service has been told to say no more
     QPointer<Speaker> speaker;     // used in its own thread only
     QObject* target = nullptr;     // null once it is gone
     std::map<size_t, int> ids;     // of its messages
@@ -295,6 +296,9 @@ void talk(std::shared_ptr<Line> line)
     }
     if (to)
         lib.cancel(to);  // (the connection is closed with the program: closing it has been seen to hang)
+    std::lock_guard lock(line->mutex);
+    line->silent = true;
+    line->wake.notify_all();
 }
 
 class SpeechdSpeaker : public Speaker {
@@ -318,6 +322,10 @@ public:
             line_->target = nullptr;
         }
         line_->wake.notify_all();
+        {   // (when the program ends now, the service would go on speaking without it)
+            std::unique_lock lock(line_->mutex);
+            line_->wake.wait_for(lock, std::chrono::milliseconds(400), [&] { return line_->silent; });
+        }
         std::lock_guard lock(g_mutex);
         if (g_line == line_)
             g_line.reset();
