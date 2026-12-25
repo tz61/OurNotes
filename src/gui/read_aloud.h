@@ -51,6 +51,7 @@ public:
     bool startIn(int page, const QRectF& sight);
     void pause();
     void resume();
+    static void pauseAll();  // whichever PDF is being read
     void toggle() { state_ == Reading ? pause() : resume(); }
     void stop();
     void step(int by);  // sentences: 1: the next, -1: this one again, or the one before when it has just begun
@@ -86,6 +87,7 @@ signals:
     void moved();         // to another word
     void speedChanged();
     void failed(const QString& message);  // there is no voice, or no text
+    void switched(const QString& why);    // the voice that was chosen cannot go on, the system's does
 
 private:
     struct Word {

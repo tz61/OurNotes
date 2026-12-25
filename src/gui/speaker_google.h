@@ -34,9 +34,17 @@ public:
     static bool isWanted();
     static void setWanted(bool wanted);
     static bool isAvailable() { return access.there && access.there(); }
-    // The voice for a language: its name ("en-US-Wavenet-F"); empty: none for that language
+    // The voice for a language: its name ("en-US-Wavenet-F"); empty: none for that language. One is
+    // chosen for English of whatever country: a paper does not say of which it is
     static QString voiceFor(const QString& language);
     static void setVoiceFor(const QString& language, const QString& name);  // empty: the usual one
+    // To choose from: languages by their codes ("en", "cmn"), the most read first, and their voices
+    struct Choice {
+        QString code, name;
+    };
+    static std::vector<Choice> languages();
+    static std::vector<Choice> voices(const QString& language);
+    static QString sampleOf(const QString& language);  // a few words to hear a voice by
 
     GoogleSpeaker();
     ~GoogleSpeaker() override;
@@ -47,7 +55,7 @@ public:
     int lettersAhead() const override { return 260; }
     bool pause() override;
     void resume() override;
-    void setAwake(bool on) override;
+    void setUse(Use use) override;
     void setTitle(const QString& title) override;
 
 private:

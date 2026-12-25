@@ -149,7 +149,7 @@ std::string speechLanguage(const std::string& language)
                 return "cmn-TW";
         return p == "yue" ? "cmn-TW" : "cmn-CN";
     }
-    if (p == "iw")
+    if (p == "iw")  // (its former code; so is no for nb)
         p = "he";
     if (p == "no" || p == "nn")
         p = "nb";

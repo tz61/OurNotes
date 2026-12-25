@@ -5,6 +5,7 @@
 #include <QHBoxLayout>
 #include <QMenu>
 #include <QToolButton>
+#include <QToolTip>
 
 #include <algorithm>
 #include <cmath>
@@ -57,6 +58,7 @@ ReadAloudBar::ReadAloudBar(ReadAloud* reader, QWidget* parent) : QFrame(parent),
     connect(button("readAloudEnd", "close", tr("Stop reading aloud (Esc)")), &QToolButton::clicked, reader_, &ReadAloud::stop);
     connect(reader_, &ReadAloud::stateChanged, this, &ReadAloudBar::follow);
     connect(reader_, &ReadAloud::speedChanged, this, &ReadAloudBar::follow);
+    connect(reader_, &ReadAloud::switched, this, &ReadAloudBar::tell);
     fillSpeeds();
     follow();
     hide();
@@ -67,6 +69,12 @@ void ReadAloudBar::changeEvent(QEvent* e)
     QFrame::changeEvent(e);
     if (e->type() == QEvent::FontChange || e->type() == QEvent::StyleChange)
         follow();
+}
+
+// A word over the bar, which goes by itself: that another voice reads, and why
+void ReadAloudBar::tell(const QString& text)
+{
+    QToolTip::showText(mapToGlobal(QPoint(0, -height() - 12)), text, this, {}, 7000);
 }
 
 void ReadAloudBar::follow()

@@ -162,6 +162,7 @@ Reader::Reader(QObject* parent) : QObject(parent), model_(this), main_(kPageCach
     connect(readAloud_, &gui::ReadAloud::moved, this, &Reader::spoken);
     connect(readAloud_, &gui::ReadAloud::speedChanged, this, &Reader::speedChanged);
     connect(readAloud_, &gui::ReadAloud::failed, this, &Reader::failed);
+    connect(readAloud_, &gui::ReadAloud::switched, this, &Reader::failed);
     placeTimer_.setSingleShot(true);
     placeTimer_.setInterval(1500);
     connect(&placeTimer_, &QTimer::timeout, this, &Reader::sharePlace);

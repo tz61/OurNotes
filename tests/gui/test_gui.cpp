@@ -13756,7 +13756,7 @@ TEST_CASE("read aloud: from a word on, sentence by sentence, over the ends of th
 {
     app();
     Env env;
-    FakeSpeaker::Use fake;
+    FakeSpeaker::InTests fake;
     TempDir tmp;
     auto file = tmp.path / "paper.pdf";
     writePaperPdf(file);
@@ -13841,7 +13841,7 @@ TEST_CASE("read aloud: pause, on by sentences, and how fast")
 {
     app();
     Env env;
-    FakeSpeaker::Use fake;
+    FakeSpeaker::InTests fake;
     TempDir tmp;
     auto file = tmp.path / "paper.pdf";
     writePaperPdf(file);
@@ -13952,7 +13952,7 @@ TEST_CASE("read aloud: a voice that does not tell its words, one that is late, o
     auto file = tmp.path / "paper.pdf";
     writePaperPdf(file);
     auto doc = pdf::Document::open(file);
-    FakeSpeaker::Use fake;
+    FakeSpeaker::InTests fake;
     QString failure;
     {
         ReadAloud reader;
@@ -14281,8 +14281,66 @@ TEST_CASE("google's voice: read with if there is a key and the settings want it,
     GoogleSpeaker::setVoiceFor("en-US", {});
     CHECK(GoogleSpeaker::voiceFor("en-US") == "en-US-Wavenet-F");
     CHECK(GoogleSpeaker::voiceFor("la").isEmpty());
+    // One for English of whatever country
+    GoogleSpeaker::setVoiceFor("en", "en-GB-Wavenet-B");
+    CHECK(GoogleSpeaker::voiceFor("en-US") == "en-GB-Wavenet-B");
+    GoogleSpeaker::setVoiceFor("en", "de-DE-Wavenet-H");  // (written by hand: not one of that language)
+    CHECK(GoogleSpeaker::voiceFor("en-US") == "en-US-Wavenet-F");
+    const auto languages = GoogleSpeaker::languages();
+    CHECK(languages.size() > 35);
+    CHECK(languages[0].name == "English");
+    CHECK(languages[1].name == "Chinese");
+    for (auto& l : languages) {
+        CHECK_FALSE(l.name.isEmpty());
+        CHECK_FALSE(GoogleSpeaker::voices(l.code).empty());
+        CHECK_FALSE(GoogleSpeaker::sampleOf(l.code).isEmpty());
+    }
+    CHECK(GoogleSpeaker::voices("en")[0].name == "US A, male");
+    CHECK(GoogleSpeaker::voices("it")[0].name == "E, female");
+    CHECK(GoogleSpeaker::voices("cmn").size() == 7);
     GoogleSpeaker::access = {};
     Speaker::systemsMaker = nullptr;
+}
+
+TEST_CASE("preferences: with which voice PDFs are read aloud, and a few words to hear it by")
+{
+    app();
+    Env env;
+    FakeSound::Use sounds;
+    GoogleSpeaker::access = {};
+    {
+        PreferencesDialog none(nullptr);
+        auto* with = none.findChild<QComboBox*>("readAloudVoice");
+        REQUIRE(with);
+        CHECK(with->currentIndex() == 0);
+        CHECK(with->itemText(1).contains("once your server has a key"));
+        CHECK(none.findChild<QComboBox*>("readAloudVoices")->isHidden());
+    }
+    FakeGoogle google;
+    GoogleSpeaker::access = {[] { return true; }, [](bool) { return std::string("key"); }, {}};
+    PreferencesDialog dialog(nullptr);
+    auto* with = dialog.findChild<QComboBox*>("readAloudVoice");
+    auto* language = dialog.findChild<QComboBox*>("readAloudLanguage");
+    auto* voice = dialog.findChild<QComboBox*>("readAloudVoices");
+    auto* hear = dialog.findChild<QToolButton*>("readAloudTry");
+    REQUIRE((with && language && voice && hear));
+    CHECK(with->currentIndex() == 1);
+    CHECK_FALSE(voice->isHidden());
+    CHECK(voice->currentText() == "US F, female");
+    voice->setCurrentIndex(voice->findText("UK B, male"));
+    emit voice->activated(voice->currentIndex());
+    CHECK(GoogleSpeaker::voiceFor("en-US") == "en-GB-Wavenet-B");
+    REQUIRE(QTest::qWaitFor([&] { return FakeSound::last() && FakeSound::last()->played.size() == 1; }, 5000));
+    CHECK(google.bodies.back()["voice"]["name"] == "en-GB-Wavenet-B");
+    CHECK(hear->toolTip() == "Stop");
+    FakeSound::last()->now = Sound::Over;
+    REQUIRE(QTest::qWaitFor([&] { return hear->toolTip() == "Hear this voice"; }, 5000));
+    language->setCurrentIndex(language->findText("Chinese"));
+    CHECK(voice->count() == 7);
+    CHECK(voice->currentText() == "Mainland A, female");
+    with->setCurrentIndex(0);
+    CHECK_FALSE(GoogleSpeaker::isWanted());
+    CHECK(voice->isHidden());
 }
 
 TEST_CASE("sound: the samples of a WAV file, and files that are none")
@@ -14315,7 +14373,7 @@ TEST_CASE("reader: a PDF is read aloud with the mouse and the keys, and the page
 {
     app();
     Env env;
-    FakeSpeaker::Use fake;
+    FakeSpeaker::InTests fake;
     TempDir tmp;
     auto file = tmp.path / "paper.pdf";
     writePaperPdf(file);

@@ -17,9 +17,13 @@
 #include <QListWidget>
 #include <QMessageBox>
 #include <QPushButton>
+#include <QSignalBlocker>
 #include <QSpinBox>
+#include <QStandardItemModel>
 #include <QSysInfo>
 #include <QTabWidget>
+#include <QToolButton>
+#include <QToolTip>
 #include <QUrl>
 #include <QVBoxLayout>
 
@@ -34,9 +38,11 @@
 #include "gui/note_editor.h"
 #include "gui/read_aloud.h"
 #include "gui/reader/translation_popup.h"
+#include "gui/speaker_google.h"
 #include "gui/sync_controller.h"
 #include "gui/theme.h"
 #include "gui/ui_scale.h"
+#include "gui/voice_trial.h"
 #include "sync/http_transport.h"
 
 namespace on::gui {
@@ -62,6 +68,76 @@ void addControl(QFormLayout* form, const QString& label, QWidget* control)
     if (auto* named = qobject_cast<QLabel*>(form->labelForField(row)))
         named->setBuddy(control);
 }
+// Which voice PDFs are read aloud with: the system's or Google's, and which of these for a language
+void addVoices(QFormLayout* form, QWidget* page)
+{
+    auto* with = new QComboBox(page);
+    with->setObjectName("readAloudVoice");
+    with->addItem(PreferencesDialog::tr("This computer's voice"));
+    with->addItem(PreferencesDialog::tr("Google's voices (WaveNet)"));
+    with->setToolTip(PreferencesDialog::tr("Google's sound better. They are online: the text that is read goes to Google, with the key that your server has."));
+    addControl(form, PreferencesDialog::tr("Read aloud with:"), with);
+
+    auto* language = new QComboBox(page);
+    language->setObjectName("readAloudLanguage");
+    for (auto& l : GoogleSpeaker::languages())
+        language->addItem(l.name, l.code);
+    auto* voice = new QComboBox(page);
+    voice->setObjectName("readAloudVoices");
+    voice->setSizeAdjustPolicy(QComboBox::AdjustToContents);
+    auto* hear = new QToolButton(page);
+    hear->setObjectName("readAloudTry");
+    auto* row = new QHBoxLayout;
+    row->addWidget(language);
+    row->addWidget(voice);
+    row->addWidget(hear);
+    row->addStretch();
+    form->addRow(PreferencesDialog::tr("Google's voice for:"), row);
+    if (auto* named = qobject_cast<QLabel*>(form->labelForField(row)))
+        named->setBuddy(language);
+
+    auto* trial = new VoiceTrial(page);
+    auto fill = [language, voice] {
+        const QSignalBlocker blocker(voice);
+        voice->clear();
+        const auto code = language->currentData().toString();
+        for (auto& v : GoogleSpeaker::voices(code))
+            voice->addItem(v.name, v.code);
+        voice->setCurrentIndex(voice->findData(GoogleSpeaker::voiceFor(code)));
+    };
+    auto follow = [form, row, with, hear, trial] {
+        const bool there = GoogleSpeaker::isAvailable(), google = there && GoogleSpeaker::isWanted();
+        const QSignalBlocker blocker(with);
+        with->setCurrentIndex(google ? 1 : 0);
+        if (auto* model = qobject_cast<QStandardItemModel*>(with->model()))
+            model->item(1)->setEnabled(there);  // (without a key there are none)
+        if (!there)
+            with->setItemText(1, PreferencesDialog::tr("Google's voices (WaveNet), once your server has a key"));
+        form->setRowVisible(row, google);
+        hear->setIcon(icon(trial->isOn() ? "pause" : "play"));
+        hear->setToolTip(trial->isOn() ? PreferencesDialog::tr("Stop") : PreferencesDialog::tr("Hear this voice"));
+    };
+    QObject::connect(with, &QComboBox::currentIndexChanged, page, [trial, follow](int i) {
+        trial->stop();
+        GoogleSpeaker::setWanted(i == 1);
+        follow();
+    });
+    QObject::connect(language, &QComboBox::currentIndexChanged, page, [trial, fill] {
+        trial->stop();
+        fill();
+    });
+    QObject::connect(voice, &QComboBox::activated, page, [language, voice, trial] {
+        const auto code = language->currentData().toString();
+        GoogleSpeaker::setVoiceFor(code, voice->currentData().toString());
+        trial->play(code);
+    });
+    QObject::connect(hear, &QToolButton::clicked, page, [language, trial] { trial->isOn() ? trial->stop() : trial->play(language->currentData().toString()); });
+    QObject::connect(trial, &VoiceTrial::changed, page, follow);
+    QObject::connect(trial, &VoiceTrial::failed, page, [hear](const QString& message) { QToolTip::showText(hear->mapToGlobal(QPoint(0, hear->height())), message, hear, {}, 7000); });
+    fill();
+    follow();
+}
+
 // A label that explains, smaller and softer than what it explains
 QLabel* explanation(const QString& text, QWidget* parent)
 {
@@ -255,6 +331,7 @@ QWidget* PreferencesDialog::readingPage()
     addControl(form, tr("Read aloud at:"), readAloud);
     connect(readAloud, &QComboBox::currentIndexChanged, this,
             [readAloud] { ReadAloud::setDefaultSpeed(readAloud->currentData().toDouble()); });
+    addVoices(form, page);
 
     addHeading(form, tr("Notes"));
     // the size notes start at; each note view also has its own −/+ (Ctrl+wheel)

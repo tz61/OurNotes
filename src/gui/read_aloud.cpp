@@ -537,6 +537,7 @@ void ReadAloud::onFailed(const QString& message)
         speaker_->setUse(reading ? Speaker::Use::Reading : Speaker::Use::Paused);
         if (reading)
             say(spot_);
+        emit switched(tr("The system's voice reads on: %1").arg(message));
         return;
     }
     stop();
@@ -573,6 +574,12 @@ void ReadAloud::pause()
         hush();
     }
     setState(Paused);
+}
+
+void ReadAloud::pauseAll()
+{
+    if (g_reading)
+        g_reading->pause();
 }
 
 void ReadAloud::resume()

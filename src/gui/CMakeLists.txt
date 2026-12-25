@@ -40,6 +40,7 @@ set(OURNOTES_GUI_SOURCES
     sound.cpp
     speaker.cpp
     speaker_google.cpp
+    voice_trial.cpp
     side_pane.cpp
     sync_controller.cpp
     sync_history.cpp

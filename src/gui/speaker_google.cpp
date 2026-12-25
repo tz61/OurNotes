@@ -1,5 +1,7 @@
 #include "gui/speaker_google.h"
 
+#include <QLocale>
+
 #include <algorithm>
 #include <condition_variable>
 #include <list>
@@ -23,7 +25,7 @@ namespace {
 constexpr int kThreads = 2;
 constexpr size_t kKept = 60;  // sentences; some hundred kilobytes each at most
 constexpr const char* kVoice = "/readAloud/voice";    // "system", else Google's if there is a key
-constexpr const char* kVoices = "/readAloud/voices";  // of Google's: {"en-US": "en-US-Wavenet-F"}
+constexpr const char* kVoices = "/readAloud/voices";  // of Google's: {"en": "en-US-Wavenet-F"}
 } // namespace
 
 // Fetches sentences in threads of its own. They may outlive the speaker: one that waits for Google
@@ -147,14 +149,19 @@ void GoogleSpeaker::setWanted(bool wanted)
     config.save();
 }
 
+namespace {
+QString primaryOf(const QString& code) { return code.section('-', 0, 0); }
+} // namespace
+
 QString GoogleSpeaker::voiceFor(const QString& language)
 {
     const auto code = formats::speechLanguage(ss(language));
     if (code.empty())
         return {};
+    const auto primary = primaryOf(qs(code));
     if (auto* ctx = AppContext::tryGet())
-        if (const auto chosen = ctx->config().get(std::string(kVoices) + "/" + code, Json()); chosen.is_string())
-            if (auto* v = formats::findSpeechVoice(chosen.get<std::string>()); v && v->language == code)
+        if (const auto chosen = ctx->config().get(std::string(kVoices) + "/" + ss(primary), Json()); chosen.is_string())
+            if (auto* v = formats::findSpeechVoice(chosen.get<std::string>()); v && primaryOf(qs(v->language)) == primary)
                 return qs(v->name());
     return qs(formats::defaultSpeechVoice(code)->name());
 }
@@ -165,8 +172,65 @@ void GoogleSpeaker::setVoiceFor(const QString& language, const QString& name)
     if (code.empty())
         return;
     auto& config = AppContext::get().config();
-    config.set(std::string(kVoices) + "/" + code, ss(name));
+    config.set(std::string(kVoices) + "/" + ss(primaryOf(qs(code))), ss(name));
     config.save();
+}
+
+std::vector<GoogleSpeaker::Choice> GoogleSpeaker::languages()
+{
+    static const QStringList first = {"en", "cmn", "ja", "ko", "fr", "de", "es", "it", "pt", "ru"};
+    std::vector<Choice> out;
+    for (auto& v : formats::speechVoices()) {
+        const auto code = primaryOf(qs(v.language));
+        if (std::none_of(out.begin(), out.end(), [&](auto& c) { return c.code == code; }))
+            out.push_back({code, code == "cmn" ? tr("Chinese") : QLocale::languageToString(QLocale(code).language())});
+    }
+    std::sort(out.begin(), out.end(), [](auto& a, auto& b) {
+        const auto x = first.indexOf(a.code), y = first.indexOf(b.code);
+        if (x != y && (x >= 0 || y >= 0))
+            return y < 0 || (x >= 0 && x < y);
+        return a.name < b.name;
+    });
+    return out;
+}
+
+std::vector<GoogleSpeaker::Choice> GoogleSpeaker::voices(const QString& language)
+{
+    std::vector<Choice> out;
+    std::set<std::string> regions;
+    const auto of = primaryOf(qs(formats::speechLanguage(ss(language))));
+    for (auto& v : formats::speechVoices())
+        if (primaryOf(qs(v.language)) == of)
+            regions.insert(v.language);
+    static const std::map<std::string, const char*> brief = {{"en-US", QT_TR_NOOP("US")}, {"en-GB", QT_TR_NOOP("UK")}, {"es-US", QT_TR_NOOP("Americas")}, {"cmn-CN", QT_TR_NOOP("Mainland")}};
+    for (auto& v : formats::speechVoices()) {
+        if (!regions.count(v.language))
+            continue;
+        auto name = tr("%1, %2").arg(QChar(v.letter), v.female ? tr("female") : tr("male"));
+        if (regions.size() > 1) {
+            const auto it = brief.find(v.language);
+            const auto code = qs(v.language);
+            name = (it != brief.end() ? tr(it->second) : QLocale::territoryToString(QLocale::codeToTerritory(code.section('-', 1)))) + " " + name;
+        }
+        out.push_back({qs(v.name()), name});
+    }
+    // (the usual one's country first)
+    const auto usual = qs(formats::defaultSpeechVoice(ss(of))->language);
+    std::stable_partition(out.begin(), out.end(), [&](auto& c) { return c.code.startsWith(usual); });
+    return out;
+}
+
+QString GoogleSpeaker::sampleOf(const QString& language)
+{
+    static const std::map<QString, const char*> samples = {
+        {"en", "This is how a paper sounds in this voice."},
+        {"cmn", "\xE8\xAE\xBA\xE6\x96\x87\xE7\x94\xA8\xE8\xBF\x99\xE4\xB8\xAA\xE5\xA3\xB0\xE9\x9F\xB3\xE8\xAF\xBB\xE8\xB5\xB7\xE6\x9D\xA5\xE6\x98\xAF\xE8\xBF\x99\xE6\xA0\xB7\xE7\x9A\x84\xE3\x80\x82"},
+        {"de", "So klingt ein Artikel mit dieser Stimme."},
+        {"fr", "Voici un article lu par cette voix."},
+        {"es", "As\xC3\xAD suena un art\xC3\xAD" "culo con esta voz."},
+    };
+    const auto it = samples.find(primaryOf(qs(formats::speechLanguage(ss(language)))));
+    return it != samples.end() ? QString::fromUtf8(it->second) : QString("1, 2, 3, 4, 5.");  // (said in any language)
 }
 
 GoogleSpeaker::GoogleSpeaker() : shop_(std::make_shared<Shop>()), sound_(Sound::create())
@@ -190,10 +254,10 @@ GoogleSpeaker::~GoogleSpeaker()
     shop_->changed.notify_all();
 }
 
-void GoogleSpeaker::setAwake(bool on)
+void GoogleSpeaker::setUse(Use use)
 {
     if (systems_)
-        systems_->setAwake(on);
+        systems_->setUse(use);
 }
 
 void GoogleSpeaker::setTitle(const QString& title)

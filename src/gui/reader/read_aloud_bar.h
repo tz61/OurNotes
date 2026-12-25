@@ -23,6 +23,7 @@ protected:
 
 private:
     void follow();
+    void tell(const QString& text);
     void fillSpeeds();
 
     ReadAloud* reader_;
