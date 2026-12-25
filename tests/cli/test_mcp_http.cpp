@@ -162,7 +162,7 @@ TEST_CASE("mcp over http: only with a token of the server, only from Claude, and
     CHECK(startsWith(res->get_header_value("Content-Type"), "application/json"));
     auto j = Json::parse(res->body);
     CHECK(j["result"]["protocolVersion"] == "2025-06-18");
-    CHECK(has(jstr(j["result"], "instructions"), "never replace or delete"));
+    CHECK(has(jstr(j["result"], "instructions"), "undo_change puts it back"));
     res = s.post(Json{{"jsonrpc", "2.0"}, {"method", "notifications/initialized"}});
     CHECK(res->status == 202);
     CHECK(res->body.empty());
@@ -172,17 +172,23 @@ TEST_CASE("mcp over http: only with a token of the server, only from Claude, and
     CHECK(c.Get("/")->status == 404);
     res = c.Post("/mcp", httplib::Headers{{"Authorization", "Bearer " + s.token}}, "not json", "application/json");
     CHECK(res->status == 400);
-    // the tools: those that read, and those that add
+    // the tools: those that read, those that add, and those whose doing can be put back
     auto list = Json::parse(s.post(Json{{"jsonrpc", "2.0"}, {"id", 2}, {"method", "tools/list"}})->body)["result"]["tools"];
     std::map<std::string, Json> tools;
     for (auto& t : list) {
-        CHECK_FALSE(t["annotations"]["destructiveHint"].get<bool>());
         tools[jstr(t, "name")] = t;
     }
     for (auto name : {"search_items", "get_item", "read_text", "get_annotations", "add_items", "add_note", "annotate_pdf",
-                      "file_items", "create_collection", "tag_items"})
-        CHECK(tools.count(name));
-    for (auto name : {"trash_items", "delete_annotations", "replace_file", "edit_note", "set_fields"})
+                      "file_items", "create_collection", "tag_items", "list_changes"}) {
+        REQUIRE(tools.count(name));
+        CHECK_FALSE(tools[name]["annotations"]["destructiveHint"].get<bool>());
+    }
+    for (auto name : {"edit_note", "set_fields", "edit_annotation", "delete_annotations", "undo_change"}) {
+        REQUIRE(tools.count(name));
+        CHECK(tools[name]["annotations"]["destructiveHint"].get<bool>());  // (Claude asks the user first)
+        CHECK_FALSE(tools[name]["annotations"]["readOnlyHint"].get<bool>());
+    }
+    for (auto name : {"trash_items", "replace_file"})
         CHECK_FALSE(tools.count(name));
     CHECK_FALSE(tools["tag_items"]["inputSchema"]["properties"].contains("remove"));
     CHECK(tools["search_items"]["inputSchema"]["properties"]["mode"]["enum"] == Json::array({"quick", "all"}));
@@ -268,10 +274,15 @@ TEST_CASE("mcp over http: nothing is taken away, and nothing of the server's own
     s.sync();
     auto before = s.computer.allItems(lib, true).size();
 
-    for (auto tool : {"trash_items", "delete_annotations"})
-        CHECK(has(s.refused(tool, {{"keys", {paper}}}), "not offered here"));
-    CHECK(has(s.refused("set_fields", {{"key", paper}, {"fields", {{"title", "x"}}}}), "not offered here"));
-    CHECK(has(s.refused("edit_note", {{"note_key", paper}, {"text", "x"}}), "not offered here"));
+    CHECK(has(s.refused("trash_items", {{"keys", {paper}}}), "not offered here"));
+    // of what can be changed, nothing that is an item, a file or its name is lost by it
+    for (auto& key : {paper, pdf})
+        CHECK(has(s.refused("delete_annotations", {{"keys", {key}}}), "is not an annotation"));
+    CHECK(has(s.refused("set_fields", {{"key", pdf}, {"fields", {{"title", "x"}}}}), "is a file"));
+    for (auto field : {"deleted", "key", "parentItem", "itemType", "filename", "path", "linkMode"})
+        CHECK(has(s.refused("set_fields", {{"key", paper}, {"fields", {{field, "1"}}}}), "has no field"));
+    CHECK(has(s.refused("edit_note", {{"note_key", paper}, {"text", "x"}}), "is not a note"));
+    CHECK(has(s.refused("edit_annotation", {{"key", pdf}, {"comment", "x"}}), "is no annotation"));
     CHECK(has(s.refused("replace_file", {{"key", pdf}, {"file", pathString(secret)}}), "not offered here"));
     CHECK(has(s.refused("tag_items", {{"keys", {paper}}, {"remove", {"mine"}}}), "only added"));
     CHECK(has(s.refused("add_items", {{"identifiers", std::vector<std::string>(11, "10.1000/1")}}), "at most 10"));
@@ -296,6 +307,132 @@ TEST_CASE("mcp over http: nothing is taken away, and nothing of the server's own
     s.web.stop();
     s.mcp.reset();
     CHECK_FALSE(confined());
+}
+
+TEST_CASE("mcp over http: notes, fields and annotations are changed, and what was there is put back")
+{
+    Setup s;
+    auto lib = s.library();
+    std::string pdf;
+    auto paper = paperWithPdf(s.computer, lib, s.dir.path, "Atention Is All You Ned", &pdf);
+    const std::string mine = "<div data-schema-version=\"9\"><p>My <span style=\"color: #ff6666\">red</span> words</p></div>";
+    auto note = jstr(s.computer.createNote(lib, mine, paper), "key");
+    s.sync();
+    auto mark = trim(s.ok("annotate_pdf", {{"key", paper}, {"quote", "Hello World"}, {"comment", "greets"}, {"color", "red"}}));
+    CHECK(s.ok("list_changes", Json::object()) == "[]\n");  // (what is only added is not one)
+    s.sync();
+    auto had = *s.computer.item(lib, mark);
+    auto number = [](const std::string& answer) {
+        auto at = answer.find("(change ");
+        REQUIRE(at != std::string::npos);
+        return std::stoi(answer.substr(at + 8));
+    };
+    auto noteNow = [&] { s.sync(); return jstr(*s.computer.item(lib, note), "note"); };
+    auto titleNow = [&] { s.sync(); return jstr(*s.computer.item(lib, paper), "title"); };
+
+    // each comes to the user's computer, and back again
+    auto c1 = number(s.ok("set_fields", {{"key", paper}, {"fields", {{"title", "Attention Is All You Need"}, {"date", "2017-06-12"}}}}));
+    CHECK(titleNow() == "Attention Is All You Need");
+    auto c2 = number(s.ok("edit_note", {{"note_key", note}, {"text", "All *new*"}}));
+    CHECK(has(noteNow(), "<em>new</em>"));
+    CHECK_FALSE(has(noteNow(), "red"));
+    auto c3 = number(s.ok("edit_annotation", {{"key", mark}, {"comment", ""}, {"color", "blue"}}));
+    s.sync();
+    CHECK(jstr(*s.computer.item(lib, mark), "annotationComment").empty());
+    CHECK(jstr(*s.computer.item(lib, mark), "annotationColor") != jstr(had, "annotationColor"));
+    CHECK(jstr(*s.computer.item(lib, mark), "annotationText") == "Hello World");
+    auto c4 = number(s.ok("delete_annotations", {{"keys", {mark}}}));
+    s.sync();
+    CHECK_FALSE(s.computer.item(lib, mark));
+    CHECK(std::vector<int>{c1, c2, c3, c4} == std::vector<int>{1, 2, 3, 4});
+    auto list = Json::parse(s.ok("list_changes", Json::object()));
+    REQUIRE(list.size() == 4);
+    CHECK(list[0]["change"] == 4);
+    CHECK(list[0]["objects"][0]["deleted"] == true);
+    CHECK(list[0]["objects"][0]["name"] == "Hello World");
+    CHECK(list[2]["objects"][0]["fields"]["note"]["before"] == "My red words");
+    CHECK(list[3]["objects"][0]["fields"]["title"]["before"] == "Atention Is All You Ned");
+    CHECK(list[3]["objects"][0]["fields"].size() == 2);
+    CHECK(Json::parse(s.ok("list_changes", {{"limit", 1}})).size() == 1);
+
+    CHECK(number(s.ok("undo_change", {{"change", c4}})) == 5);
+    s.ok("undo_change", {{"change", c3}});
+    s.sync();
+    REQUIRE(s.computer.item(lib, mark));  // the same annotation, as it was
+    auto again = *s.computer.item(lib, mark);
+    for (auto name : {"annotationType", "annotationText", "annotationComment", "annotationColor", "annotationSortIndex", "annotationPosition",
+                      "parentItem", "dateAdded"})
+        CHECK(again.value(name, Json()) == had.value(name, Json()));
+    s.ok("undo_change", {{"change", c2}});
+    CHECK(noteNow() == mine);
+    s.ok("undo_change", {{"change", c1}});
+    CHECK(titleNow() == "Atention Is All You Ned");
+    CHECK(jstr(*s.computer.item(lib, paper), "date") == "2017");
+    CHECK(has(s.refused("undo_change", {{"change", c1}}), "already"));
+    CHECK(has(s.refused("undo_change", {{"change", 99}}), "no change 99"));
+    s.refused("undo_change", Json::object());
+    // an undo is undone too: of a deletion, the annotation is deleted again
+    s.ok("undo_change", {{"change", 5}, {"anyway", true}});
+    s.sync();
+    CHECK_FALSE(s.computer.item(lib, mark));
+
+    // what the user wrote since is not written over, unless that is what is wanted
+    auto c = number(s.ok("edit_note", {{"note_key", note}, {"text", "Claude's"}}));
+    s.sync();
+    s.computer.updateItem(lib, note, [](Json& d) { d["note"] = "<p>Mine, later</p>"; });
+    s.computer.addTag(lib, {note}, "kept");
+    s.sync();
+    CHECK(has(s.refused("undo_change", {{"change", c}}), "changed again since"));
+    CHECK(noteNow() == "<p>Mine, later</p>");
+    auto over = number(s.ok("undo_change", {{"change", c}, {"anyway", true}}));
+    CHECK(noteNow() == mine);
+    CHECK(has(s.computer.item(lib, note)->at("tags").dump(), "kept"));
+    s.ok("undo_change", {{"change", over}});
+    CHECK(noteNow() == "<p>Mine, later</p>");
+
+    // nothing changed is no change; a mistake neither
+    auto count = Json::parse(s.ok("list_changes", {{"limit", 200}})).size();
+    CHECK_FALSE(has(s.ok("set_fields", {{"key", paper}, {"fields", {{"date", "2017"}}}}), "(change"));
+    s.refused("edit_note", {{"note_key", "ZZZZZZZZ"}, {"text", "x"}});
+    s.refused("edit_annotation", {{"key", mark}});
+    CHECK(Json::parse(s.ok("list_changes", {{"limit", 200}})).size() == count);
+    // a note too long to be read whole is not replaced, but added to
+    s.computer.updateItem(lib, note, [](Json& d) { d["note"] = "<p>" + std::string(130000, 'x') + "</p>"; });
+    s.sync();
+    CHECK(has(s.refused("edit_note", {{"note_key", note}, {"text", "short"}}), "too long"));
+    s.ok("edit_note", {{"note_key", note}, {"text", "the end"}, {"append", true}});
+    CHECK(noteNow().size() > 130000);
+    CHECK(has(noteNow(), "the end"));
+    // the PDF was never touched
+    CHECK(s.computer.attachmentFileExists(lib, *s.computer.item(lib, pdf)));
+    // another user sees none of these
+    s.token = s.store.createToken("bob", "Claude");
+    CHECK(s.ok("list_changes", Json::object()) == "[]\n");
+    CHECK(has(s.refused("undo_change", {{"change", 1}}), "no change 1"));
+}
+
+TEST_CASE("mcp over http: an annotation with a picture is not deleted, and one whose PDF is gone not put back")
+{
+    Setup s;
+    auto lib = s.library();
+    std::string pdf;
+    auto paper = paperWithPdf(s.computer, lib, s.dir.path, "Paper", &pdf);
+    auto picture = jstr(s.computer.storeAnnotationPicture(lib, pdf, std::string("\x89PNG\r\n\x1a\n") + std::string(50, 'x'), "p.png"), "key");
+    auto withPicture = jstr(s.computer.createItem(lib, Json{{"itemType", "annotation"}, {"annotationType", "image"}, {"parentItem", pdf},
+        {"annotationPicture", picture}, {"annotationPageLabel", "1"}, {"annotationSortIndex", "00000|000000|00000"},
+        {"annotationPosition", Json{{"pageIndex", 0}, {"rects", Json::array({Json::array({10, 10, 50, 50})})}}}}), "key");
+    s.sync();
+    auto mark = trim(s.ok("annotate_pdf", {{"key", paper}, {"quote", "Hello World"}}));
+    CHECK(has(s.refused("delete_annotations", {{"keys", {mark, withPicture}}}), "has a picture"));
+    s.sync();
+    CHECK(s.computer.item(lib, mark));
+    CHECK(s.computer.item(lib, withPicture));
+    CHECK(s.computer.attachmentFileExists(lib, *s.computer.item(lib, picture)));
+    s.ok("delete_annotations", {{"keys", {mark}}});
+    s.sync();
+    s.computer.eraseItems(lib, {paper});
+    s.sync();
+    CHECK(has(s.refused("undo_change", {{"change", 1}}), "cannot be put back"));
 }
 
 TEST_CASE("mcp over http: the ournotesd out of reach is said, and what was added then goes out later")

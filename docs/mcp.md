@@ -81,9 +81,13 @@ Anthropic's own addresses. If you have an [ournotesd server](server.md), `ournot
 --http` beside it is one: you ask for papers on a subject, and those you want are in your
 library with their PDFs, on all your devices.
 
-It offers the tools that read, and of those that change the library only the ones that
-**add** to it: papers, notes, marks in PDFs, collections, tags. Nothing is replaced, taken
-away or deleted (Claude's research mode uses a connector's tools without asking each time).
+It offers the tools that read, those that **add** (papers, notes, marks in PDFs,
+collections, tags), and those that change notes, items' fields and annotations or delete
+annotations. What was there before such a change is kept on the server (the last 200):
+ask Claude what it changed, or to undo it, and it uses `list_changes` and `undo_change`; what
+you wrote since is not written over unless you say so. Items, notes and PDFs cannot be
+deleted, moved to the trash or replaced (Claude's research mode uses a connector's tools
+without asking each time).
 Who asks shows a token of your ournotesd server, which you give Claude and can take back; the
 service itself keeps none. Paths of files and addresses of pictures are refused, so that a
 text Claude has read cannot send it to the server's own files or network. Searching the
@@ -148,6 +152,7 @@ Changing (with `--write`):
 | `tag_items`, `file_items` | tags added and removed; items put into a collection |
 | `create_collection` | a new collection |
 | `annotate_pdf` | a highlight, underline or note on a passage of a PDF, found by its words |
+| `edit_annotation` | an annotation's comment or colour |
 | `replace_file` | a PDF's file replaced by a new version (a path on your computer), its annotations, links and page kept; or the previous file put back |
 | `add_items` | items by DOI, arXiv ID, ISBN or PMID (looked up online) |
 | `trash_items` | items, notes or attachments moved to the trash |

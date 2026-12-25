@@ -538,6 +538,8 @@ int cmdDelete(Library& lib, Args& args)
                         "): nothing was deleted; items, notes and attachments go to the trash (trash KEY)");
         if (jbool(d, "annotationIsExternal"))
             throw Error(k + " is an annotation in the PDF file itself: it cannot be deleted here");
+        if (confined() && lib.annotationPicture(id, d))  // (its file would be gone from the server)
+            throw Error(k + " has a picture, which could not be put back: nothing was deleted; the user deletes it in the app");
         requireEditable(lib, id);
         byLibrary[id].push_back(k);
         if (annotations)

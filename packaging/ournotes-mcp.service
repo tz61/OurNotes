@@ -1,7 +1,8 @@
 # OurNotes for Claude on the web and the phone: `ournotes-cli mcp --http` beside ournotesd,
 # behind a reverse proxy (docs/mcp.md). It keeps no token and no password: who asks shows a
 # token of the ournotesd server. /var/lib/ournotes-mcp holds copies of the users' libraries,
-# without the files; it can be deleted while the service is stopped, and is made anew.
+# without the files, and what was there before Claude's changes (changes.json in each); it can
+# be deleted while the service is stopped: the copies are made anew, the changes cannot be undone then.
 [Unit]
 Description=OurNotes MCP server
 Documentation=https://github.com/tz61/OurNotes/blob/main/docs/mcp.md

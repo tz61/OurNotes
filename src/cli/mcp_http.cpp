@@ -1,5 +1,7 @@
 #include "cli/mcp_http.h"
 
+#include "cli/kept_changes.h"
+
 #include <httplib.h>
 
 #include <atomic>
@@ -205,11 +207,15 @@ struct McpHttpServer::State {
             } catch (const std::exception& e) {
                 throw Error(std::string("the user's library cannot be read from the server just now: ") + e.what());
             }
+            KeptChanges(o.dataDir).before(*lib, tool, args);
         };
         o.after = [&](bool changes) -> std::string {
             if (!changes)
                 return {};
             auto lib = open();
+            std::string kept;
+            if (auto number = KeptChanges(o.dataDir).after(*lib))
+                kept = "(change " + std::to_string(number) + ": undo_change puts back what was there)";
             try {
                 auto report = syncCopy(*lib, token);
                 synced[user] = Clock::now();
@@ -220,9 +226,10 @@ struct McpHttpServer::State {
                 files.keepLast(*lib, options.keptFiles);
             } catch (const std::exception& e) {
                 synced.erase(user);
-                return std::string("(It is kept, but could not be sent to the user's devices yet; the next tool sends it: ") + e.what() + ")";
+                return kept + (kept.empty() ? "" : "\n") +
+                       "(It is kept, but could not be sent to the user's devices yet; the next tool sends it: " + e.what() + ")";
             }
-            return {};
+            return kept;
         };
         auto started = Clock::now();
         auto reply = answerMcp(commands, o, message);
@@ -310,6 +317,7 @@ McpHttpServer::McpHttpServer(CommandMap& commands, McpHttpOptions options)
     : state_(std::make_unique<State>(commands, std::move(options)))
 {
     setConfined(true);
+    registerKeptChangesCommands(commands);
 }
 
 McpHttpServer::~McpHttpServer() { setConfined(false); }

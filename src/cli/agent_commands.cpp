@@ -465,6 +465,8 @@ int cmdSet(Library& lib, Args& args)
     auto type = jstr(item, "itemType");
     if (type == "note" || type == "annotation")
         throw Error(type == "note" ? "a note's text is changed with edit-note" : "an annotation is changed with: annotation KEY");
+    if (confined() && type == "attachment")
+        throw Error(jstr(item, "key") + " is a file, not an item: the user changes that in the app");
     requireEditable(lib, id);
     auto changes = fieldValues(args, 1, type);
     if (changes.empty())
@@ -721,12 +723,17 @@ int cmdAddNote(Library& lib, Args& args)
     return 0;
 }
 
+constexpr size_t kReadWhole = 120000;  // (a chat elsewhere gets 140000 characters of an answer)
+
 int cmdEditNote(Library& lib, Args& args)
 {
     auto [id, note] = findItem(lib, args.positional(0), libraryOption(lib, args));
     if (jstr(note, "itemType") != "note")
         throw Error(jstr(note, "key") + " is not a note");
     requireEditable(lib, id);
+    if (confined() && !args.flag("--append") && jstr(note, "note").size() > kReadWhole)
+        throw Error("the note is too long to have been read whole here, and what was not read would be lost: add to its end "
+                    "(append), or the user changes it in the app");
     auto html = asNoteHtml(args, contentFrom(args, 1));
     if (trim(htmlToText(html)).empty() && html.find("<img") == std::string::npos)
         throw Error("the text is empty: the note is left as it was (to delete it: delete " + jstr(note, "key") +

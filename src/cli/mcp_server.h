@@ -14,7 +14,8 @@ struct McpOptions {
     on::fs::path dataDir;  // the library; opened afresh for each tool call
     bool write = false;    // the tools that change the library offered too
     // For a chat at another computer, over the internet (mcp_http.h): of the tools that change the
-    // library only those that add to it, and none that names a file or needs one of this computer.
+    // library those that add to it and those whose doing can be put back (kept_changes.h), and none
+    // that names a file or needs one of this computer.
     bool remote = false;
     // Around each tool that is run: its name, its arguments; whether it may have changed something,
     // and what is to be said of that in the answer
