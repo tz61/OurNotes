@@ -2,7 +2,7 @@
 
 #include <QTimer>
 
-#ifdef __GLIBC__
+#if defined(__GLIBC__) || defined(__ANDROID__)
 #include <malloc.h>
 #endif
 
@@ -27,6 +27,8 @@ void releaseFreedMemory()
         return t;
     }();
     timer->start();
+#elif defined(__ANDROID__) && defined(M_PURGE)
+    mallopt(M_PURGE, 0);  // (at once: an app that is left does not run on)
 #endif
 }
 

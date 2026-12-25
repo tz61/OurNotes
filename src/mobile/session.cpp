@@ -5,6 +5,7 @@
 #include <QQuickWindow>
 #include <QTimer>
 
+#include "gui/memory.h"
 #include "mobile/accounts.h"
 #include "mobile/app.h"
 #include "mobile/setup.h"
@@ -61,11 +62,20 @@ void Session::open()
         window->setPersistentSceneGraph(false);
         window->setPersistentGraphics(false);
         QObject::connect(qApp, &QGuiApplication::applicationStateChanged, window, [window](Qt::ApplicationState state) {
-            if (state == Qt::ApplicationSuspended)  // (once the window has heard that it is not seen)
-                QTimer::singleShot(50, window, [window] {
-                    if (QGuiApplication::applicationState() == Qt::ApplicationSuspended)
-                        window->releaseResources();
-                });
+            if (state != Qt::ApplicationSuspended)
+                return;
+            if (!window->isExposed()) {
+                // (Android: nothing runs any more once this has been told)
+                window->releaseResources();
+                gui::releaseFreedMemory();
+                return;
+            }
+            QTimer::singleShot(50, window, [window] {  // once the window has heard that it is not seen
+                if (QGuiApplication::applicationState() != Qt::ApplicationSuspended)
+                    return;
+                window->releaseResources();
+                gui::releaseFreedMemory();
+            });
         });
     }
     QTimer::singleShot(0, qApp, [quits] { QGuiApplication::setQuitOnLastWindowClosed(quits); });

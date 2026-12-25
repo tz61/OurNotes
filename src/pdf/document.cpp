@@ -484,17 +484,6 @@ std::string Document::metadata(const std::string& key)
     return n > 0 ? std::string(buf) : std::string();
 }
 
-static Image toImage(fz_context* ctx, fz_pixmap* pix)
-{
-    Image img;
-    img.width = fz_pixmap_width(ctx, pix);
-    img.height = fz_pixmap_height(ctx, pix);
-    img.stride = (int)fz_pixmap_stride(ctx, pix);
-    auto* samples = fz_pixmap_samples(ctx, pix);
-    img.pixels.assign(samples, samples + (size_t)img.stride * img.height);
-    return img;
-}
-
 // --- the text of links -----------------------------------------------------------------------
 
 namespace {
@@ -851,6 +840,11 @@ Image Document::draw(void* context, Impl& im, int n, float scale, const int (&bo
         painter.text = links;
     painter.scale = scale;
     auto ctx = (fz_context*)context;
+    Image img;  // (drawn right into it)
+    img.width = std::max(0, box[2] - box[0]);
+    img.height = std::max(0, box[3] - box[1]);
+    img.stride = img.width * 3;
+    img.pixels.resize(size_t(img.stride) * img.height);
     fz_pixmap* pix = nullptr;
     fz_device* dev = nullptr;
     bool failed = false;
@@ -860,7 +854,7 @@ Image Document::draw(void* context, Impl& im, int n, float scale, const int (&bo
     {
         fz_matrix ctm = fz_scale(scale, scale);
         fz_irect bbox = fz_make_irect(box[0], box[1], box[2], box[3]);
-        pix = fz_new_pixmap_with_bbox(ctx, fz_device_rgb(ctx), bbox, nullptr, 0);
+        pix = fz_new_pixmap_with_bbox_and_data(ctx, fz_device_rgb(ctx), bbox, nullptr, 0, img.pixels.data());
         fz_clear_pixmap_with_value(ctx, pix, 0xff);
         dev = fz_new_draw_device(ctx, fz_identity, pix);
         if (darkenText)
@@ -894,7 +888,6 @@ Image Document::draw(void* context, Impl& im, int n, float scale, const int (&bo
         fz_drop_pixmap(ctx, pix);
         throw Error("cannot render page " + std::to_string(n + 1) + ": " + fz_caught_message(ctx));
     }
-    auto img = toImage(ctx, pix);
     fz_drop_pixmap(ctx, pix);
     return img;
 }

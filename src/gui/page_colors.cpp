@@ -1057,7 +1057,7 @@ QRect edgesOf(const pdf::Rect& box, const QImage& page, double scale, pdf::Point
 
 // The round corners of a photo: what is beside it goes on there.
 // `about`: as told before, or to be told.
-void roundCorners(QImage& image, const QImage& original, const QImage& adapted, const QRect& box, double scale, const PhotoPixels& kept,
+void roundCorners(QImage& image, const QImage& original, const QRect& box, double scale, const PhotoPixels& kept,
                   const PageLook& look_, Photos::About& about, bool told)
 {
     const QRect all = image.rect();
@@ -1153,8 +1153,7 @@ void roundCorners(QImage& image, const QImage& original, const QImage& adapted, 
                         to[i] = uchar((own[i] * share + paper[i] * (256 - share)) >> 8);
                 }
             const QPoint q = at(x, y);
-            const uchar* from_ = adapted.constScanLine(q.y()) + q.x() * 3;
-            std::copy(from_, from_ + 3, image.scanLine(q.y()) + q.x() * 3);
+            std::copy(paper, paper + 3, image.scanLine(q.y()) + q.x() * 3);
         }
     }
 }
@@ -1419,7 +1418,8 @@ std::vector<pdf::Rect> showPage(QImage& image, const PageLook& look, const Photo
         return boxes;
     }
     adaptColors(image, look);
-    const QImage adapted = image;  // (the bands that go below are the paper beside them in it, too)
+    // (only for what is cut out of its ground: a copy as large as the page)
+    const QImage adapted = photos.cut.empty() ? QImage() : image;
     const PhotoPixels kept(look);
     const bool told = !photos.about.empty();
     boxes = told ? photos.boxes : photoEdges(original, photos, scale, origin);
@@ -1440,7 +1440,7 @@ std::vector<pdf::Rect> showPage(QImage& image, const PageLook& look, const Photo
                 kept.apply(from + i, to + i);
         }
         mendRim(image, original, px, scale, kept, about[n], told);
-        roundCorners(image, original, adapted, px, scale, kept, look, about[n], told);
+        roundCorners(image, original, px, scale, kept, look, about[n], told);
     }
     if (exact && !told) {
         *exact = photos;

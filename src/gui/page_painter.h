@@ -18,7 +18,8 @@ namespace on::gui {
 // used in; a large part is drawn by some more. `kept`: what the look leaves as it is (keptParts).
 class PagePainter {
 public:
-    explicit PagePainter(pdf::Document& doc) : doc_(doc) {}
+    // format: of the images (RGB888 or RGB32, what a graphics card takes)
+    explicit PagePainter(pdf::Document& doc, QImage::Format format = QImage::Format_RGB888) : doc_(doc), format_(format) {}
 
     // passing: a small one, as for an overview; nothing about it is worth remembering
     QImage whole(int page, double scale, const PageLook& look, QList<QRectF>* kept, bool passing = false);
@@ -39,6 +40,7 @@ private:
     QImage draw(int page, double scale, const QRect& wanted, const PageLook& look, const Photos* photos, QList<QRectF>* kept);
 
     pdf::Document& doc_;
+    const QImage::Format format_;
     PagePhotos photos_;
     std::map<int, Exact> exact_;
     std::map<int, std::vector<pdf::Rect>> pictures_;  // (each page is run through for them)

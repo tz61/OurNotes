@@ -63,7 +63,7 @@ void PageRenderer::run()
     } catch (const std::exception&) {
         return;
     }
-    gui::PagePainter painter(*doc);
+    gui::PagePainter painter(*doc, QImage::Format_RGB32);
     for (;;) {
         Request r;
         {
@@ -105,7 +105,6 @@ void PageRenderer::run()
                                      r.look, &kept);
             }
             r.photos.assign(kept.begin(), kept.end());
-            image = std::move(image).convertToFormat(QImage::Format_RGB32);
             r.packed = PackedImage(image);
         } catch (const std::exception&) {  // a damaged page: blank
             image = QImage(1, 1, QImage::Format_RGB32);

@@ -59,7 +59,7 @@ QImage PagePainter::whole(int page, double scale, const PageLook& look, QList<QR
 {
     QImage image = toQImage(doc_.render(page, (float)scale, look.links, look.changesPage() && look.adapt));
     if (!look.changesPage())
-        return image;
+        return std::move(image).convertToFormat(format_);
     const auto size = doc_.pageSize(page);
     auto& found = photos_.of(doc_, page, image, scale);
     Photos all;
@@ -73,7 +73,7 @@ QImage PagePainter::whole(int page, double scale, const PageLook& look, QList<QR
         if (auto& it = exact_[page]; scale >= it.scale || look.dark != it.dark)
             it = {std::move(all), scale, look.dark};
     }
-    return image;
+    return std::move(image).convertToFormat(format_);
 }
 
 QImage PagePainter::part(int page, double scale, const QRect& box, const PageLook& look, QList<QRectF>* kept)
@@ -130,29 +130,44 @@ QImage PagePainter::draw(int n, double scale, const QRect& box_, const PageLook&
         }
         return std::pair(image, part.topLeft() - box.topLeft());
     };
-    const int stripes = std::min(drawers(), int(double(wanted.width()) * wanted.height() / 2.5e5));
+    // In stripes, each let go as soon as it is in its place: what an image takes on its way is several
+    // times what it takes in the end.
+    constexpr double kStripe = 6e5;  // pixels
+    const int stripes = std::min(wanted.height() / 64 + 1, int(std::ceil(double(wanted.width()) * wanted.height() / kStripe)));
     if (stripes < 2 || (photos && !told) || !doc_.prepareParts(n, look.links)) {
         auto [image, at] = one(wanted, false, kept);
-        return image.size() == wanted.size() ? image : image.copy(QRect(at, wanted.size()));
+        return (image.size() == wanted.size() ? image : image.copy(QRect(at, wanted.size()))).convertToFormat(format_);
     }
-    QImage all(wanted.size(), QImage::Format_RGB888);
+    QImage all(wanted.size(), format_);
+    if (all.isNull())
+        throw Error("no memory for a page");
     uchar* bits = all.bits();
     const qsizetype line = all.bytesPerLine();
-    std::vector<std::thread> threads;
+    std::atomic<int> next{0};
     std::atomic<bool> failed{false};
-    auto stripe = [&](int k) {
-        const int from = wanted.height() * k / stripes, to = wanted.height() * (k + 1) / stripes;
-        try {
-            const auto [image, at] = one({wanted.left(), wanted.top() + from, wanted.width(), to - from}, true, k == 0 ? kept : nullptr);
-            for (int y = from; y < to; ++y)
-                std::memcpy(bits + y * line, image.constScanLine(at.y() + y - from) + at.x() * 3, size_t(wanted.width()) * 3);
-        } catch (const std::exception&) {
-            failed = true;
-        }
+    auto draws = [&] {
+        for (int k = next++; k < stripes && !failed; k = next++)
+            try {
+                const int from = int(qint64(wanted.height()) * k / stripes), to = int(qint64(wanted.height()) * (k + 1) / stripes);
+                const auto [image, at] = one({wanted.left(), wanted.top() + from, wanted.width(), to - from}, true, k == 0 ? kept : nullptr);
+                for (int y = from; y < to; ++y) {
+                    const uchar* px = image.constScanLine(at.y() + y - from) + at.x() * 3;
+                    if (format_ == QImage::Format_RGB888) {
+                        std::memcpy(bits + y * line, px, size_t(wanted.width()) * 3);
+                    } else {
+                        auto* out = reinterpret_cast<QRgb*>(bits + y * line);
+                        for (int x = 0; x < wanted.width(); ++x, px += 3)
+                            out[x] = qRgb(px[0], px[1], px[2]);
+                    }
+                }
+            } catch (const std::exception&) {
+                failed = true;
+            }
     };
-    for (int k = 1; k < stripes; ++k)
-        threads.emplace_back(stripe, k);
-    stripe(0);
+    std::vector<std::thread> threads;
+    for (int k = 1; k < std::min(drawers(), stripes); ++k)
+        threads.emplace_back(draws);
+    draws();
     for (auto& t : threads)
         t.join();
     if (failed)
