@@ -71,17 +71,16 @@ void Session::open()
                 releaseFontTables();
                 gui::releaseFreedMemory();
             };
-            if (!window->isExposed()) {
-                letGo();  // (Android: nothing runs any more once this has been told)
-                return;
-            }
             auto stillAway = [] { return QGuiApplication::applicationState() == Qt::ApplicationSuspended; };
-            QTimer::singleShot(50, window, [letGo, stillAway] {  // once the window has heard that it is not seen
-                if (stillAway())
-                    letGo();
-            });
+            if (!window->isExposed())
+                letGo();  // (Android: nothing runs any more once this has been told)
+            else
+                QTimer::singleShot(50, window, [letGo, stillAway] {  // once the window has heard that it is not seen
+                    if (stillAway())
+                        letGo();
+                });
 #ifdef Q_OS_IOS
-            dropScreenBuffers(window, [stillAway] {
+            dropScreenBuffers(window, [stillAway] {  // (whichever of the two it heard first)
                 gui::releaseFreedMemory();
                 return stillAway();
             });
