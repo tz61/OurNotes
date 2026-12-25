@@ -4,8 +4,11 @@
 #include <QTimer>
 #include <QElapsedTimer>
 #include <QImage>
+#include <QMarginsF>
 #include <QPolygonF>
+#include <QRegion>
 
+#include <cmath>
 #include <functional>
 #include <map>
 #include <memory>
@@ -131,6 +134,8 @@ public:
     // thread and MuPDF caches after allMs (defaults 3 s and 20 s).
     void setReleaseDelays(int imagesMs, int allMs);
     int renderedPages() const { return (int)cache_.size(); }
+    qint64 imageBytes() const;  // of the pages and the parts of them that are kept
+    bool isSharp() const;       // all in sight is drawn at its own size, as it is to look
     bool isRendering() const { return worker_ != nullptr; }
 
     // Dark mode for the pages themselves (see darkPdfPages()); follows the theme.
@@ -208,6 +213,16 @@ private:
         PageLook look;
         QList<QRectF> photos;  // on it (page points)
     };
+    // A page zoomed in so far that an image of all of it would be too large is drawn in parts at that
+    // size, what is in sight and some way around it; under them the whole page, smaller.
+    struct Part {
+        int page = -1;
+        double scale = 0;
+        QRect box;  // of the page's image at that scale, in its pixels
+        PageLook look;
+        QImage image;
+        QList<QRectF> photos;
+    };
 
     // geometry
     void relayout(bool keepPosition = true);
@@ -228,6 +243,16 @@ private:
     void startWorker();
     void onRendered(int page, double scale, quint64 generation, bool thumbnail, const PageLook& shown, const QImage& image,
                     const QList<QRectF>& photos);
+    void onPartRendered(int page, double scale, const QRect& box, const PageLook& shown, const QImage& image, const QList<QRectF>& photos);
+    double wholeScale(int page) const;       // of the image of all of it: the one shown, or smaller
+    bool inParts(int page) const { return wholeScale(page) < shownScale() - 1e-3; }
+    double shownScale() const { return scale_ * devicePixelRatioF(); }
+    bool isExact(const Part& part) const { return std::abs(part.scale - shownScale()) < 1e-3 && part.look == look(); }
+    QPointF pageCorner(int page) const;      // where its image begins in the viewport: on a pixel
+    QRect partInSight(int page, const QMarginsF& around = {}) const;  // of its image at the scale shown
+    QRegion partsThere(int page) const;      // those that are exact
+    void trimImages();
+    void dropImages();
     PageLook look() const;  // as the pages are to be shown
 
     // annotations
@@ -290,6 +315,7 @@ private:
     std::unique_ptr<RenderWorker> worker_;
     fs::path path_;
     int files_ = 0;  // how many were opened (see reopen)
+    int workers_ = 0;  // how many were started: what an earlier one still sends is not wanted
     QTimer releaseTimer_;  // hidden for a while: everything
     QTimer imagesTimer_;   // hidden for a moment: the rendered pages
     std::vector<QSizeF> pageSizes_;
@@ -303,6 +329,9 @@ private:
     bool linksMarked_ = false, adaptColors_ = true;
     int tone_ = 0;  // the page colour (pageTone) for darkPages_
     std::map<int, Cached> cache_;
+    std::vector<Part> parts_;  // the last that came at the end
+    QPointF moving_;           // the way of the last scroll: parts are drawn farther ahead that way
+    QPointF lastOffset_;
     int lastPage_ = -1;
 
     ReaderTool tool_ = ReaderTool::Select;

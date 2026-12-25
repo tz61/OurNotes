@@ -2,6 +2,7 @@
 
 #include <algorithm>
 #include <cmath>
+#include <map>
 #include <memory>
 #include <set>
 #include <utility>
@@ -34,13 +35,14 @@ void RenderWorker::setQueue(std::deque<Request> requests)
         // The page being rendered is not asked for again: its image is on its way. (The
         // view asks for every page it has no image of on each scroll step; the page in
         // hand was rendered twice.)
-        if (rendering_)
-            requests.erase(std::remove_if(requests.begin(), requests.end(),
-                                          [this](const Request& r) {
-                                              return r.page == busy_.page && r.thumbnail == busy_.thumbnail &&
-                                                     r.look == busy_.look && std::abs(r.scale - busy_.scale) < 1e-9;
-                                          }),
-                           requests.end());
+        requests.erase(std::remove_if(requests.begin(), requests.end(),
+                                      [this](const Request& r) {
+                                          return std::any_of(away_.begin(), away_.end(), [&](const Request& a) {
+                                              return r.page == a.page && r.thumbnail == a.thumbnail && r.look == a.look &&
+                                                     r.part == a.part && std::abs(r.scale - a.scale) < 1e-9;
+                                          });
+                                      }),
+                       requests.end());
         queue_ = std::move(requests);
     }
     cv_.notify_all();
@@ -63,10 +65,78 @@ void RenderWorker::addRequests(const std::deque<Request>& requests)
     cv_.notify_all();
 }
 
+std::vector<RenderWorker::Request> RenderWorker::onTheWay() const
+{
+    std::lock_guard<std::mutex> lock(mutex_);
+    return {away_.begin(), away_.end()};
+}
+
+void RenderWorker::arrived()
+{
+    std::lock_guard<std::mutex> lock(mutex_);
+    if (!away_.empty())
+        away_.pop_front();
+}
+
+namespace {
+
+// (its pixels taken over, not copied: they are tens of megabytes)
+QImage toQImage(pdf::Image&& image)
+{
+    auto* own = new pdf::Image(std::move(image));
+    return QImage(own->pixels.data(), own->width, own->height, own->stride, QImage::Format_RGB888,
+                  [](void* it) { delete static_cast<pdf::Image*>(it); }, own);
+}
+
+// Whether an edge of a photo is in `part` (page points) or not far beside it
+bool nearEdge(const Photos& photos, const pdf::Rect& part, float far)
+{
+    auto meets = [&](float x0, float y0, float x1, float y1) {
+        return x0 - far < part.x1 && x1 + far > part.x0 && y0 - far < part.y1 && y1 + far > part.y0;
+    };
+    return std::any_of(photos.boxes.begin(), photos.boxes.end(), [&](const pdf::Rect& b) {
+        return meets(b.x0, b.y0, b.x0, b.y1) || meets(b.x1, b.y0, b.x1, b.y1) || meets(b.x0, b.y0, b.x1, b.y0) || meets(b.x0, b.y1, b.x1, b.y1);
+    });
+}
+
+// A part of a page as it is shown. Where a photo ends there, what is around it is drawn as well: its
+// edges are looked for in that, and are where the next part has them.
+QImage renderPart(pdf::Document& doc, const RenderWorker::Request& r, const Photos* photos, QList<QRectF>* kept)
+{
+    const auto size = doc.pageSize(r.page);
+    const QRect page(0, 0, int(std::ceil(size.width * r.scale - 1e-3)), int(std::ceil(size.height * r.scale - 1e-3)));
+    QRect box = r.part & page;
+    if (photos) {
+        constexpr float far = 14;  // points
+        const pdf::Rect place{float(box.left() / r.scale), float(box.top() / r.scale), float((box.right() + 1) / r.scale), float((box.bottom() + 1) / r.scale)};
+        const int about = nearEdge(*photos, place, far) ? int(std::ceil(far * r.scale)) : photos->cut.empty() ? 0 : int(std::ceil(r.scale));
+        box = box.adjusted(-about, -about, about, about) & page;
+    }
+    QImage image = toQImage(doc.renderPart(r.page, (float)r.scale, box.left(), box.top(), box.right() + 1, box.bottom() + 1, r.look.links,
+                                           r.look.changesPage() && r.look.adapt));
+    if (photos) {
+        const auto pictures = doc.imageRects(r.page);
+        const auto edges = showPage(image, r.look, *photos, pictures, r.scale, size, {float(box.left() / r.scale), float(box.top() / r.scale)});
+        for (auto& part : keptParts(r.look, edges, pictures, size))
+            kept->push_back(part);
+    }
+    const QRect wanted = r.part & page;
+    return box == wanted ? image : image.copy(wanted.translated(-box.topLeft()));
+}
+
+} // namespace
+
 void RenderWorker::run()
 {
     std::unique_ptr<pdf::Document> doc;
     PagePhotos photos;
+    // the photos of the pages drawn last, with their edges as they were found in the largest image of the
+    // whole page: parts of it, larger still, have them at the same place
+    struct Exact {
+        Photos photos;
+        double scale = 0;
+    };
+    std::map<int, Exact> exact;
     try {
         doc = pdf::Document::open(path_);
     } catch (const std::exception&) {
@@ -76,7 +146,6 @@ void RenderWorker::run()
         Request req;
         {
             std::unique_lock<std::mutex> lock(mutex_);
-            rendering_ = false;  // the last one's image is sent
             cv_.wait(lock, [this] { return stop_ || !queue_.empty() || !background_.empty(); });
             if (stop_)
                 return;
@@ -87,15 +156,24 @@ void RenderWorker::run()
                 req = background_.front();
                 background_.pop_front();
             }
-            busy_ = req;
-            rendering_ = true;
+            if (req.page < 0 || req.page >= doc->pageCount())
+                continue;
+            away_.push_back(req);
         }
-        if (req.page < 0 || req.page >= doc->pageCount())
-            continue;
         bool shown = false;
         try {
-            auto img = doc->render(req.page, (float)req.scale, req.look.links, req.look.changesPage() && req.look.adapt);
-            QImage image = QImage(img.pixels.data(), img.width, img.height, img.stride, QImage::Format_RGB888).copy();
+            if (!req.part.isNull()) {
+                const Photos* found = nullptr;
+                if (req.look.changesPage()) {
+                    auto it = exact.find(req.page);
+                    found = it != exact.end() ? &it->second.photos : &photos.of(*doc, req.page);
+                }
+                QList<QRectF> kept;
+                const auto image = renderPart(*doc, req, found, &kept);
+                emit partRendered(req.page, req.scale, req.part, req.look, image, kept);
+                continue;
+            }
+            QImage image = toQImage(doc->render(req.page, (float)req.scale, req.look.links, req.look.changesPage() && req.look.adapt));
             const auto pictures = doc->imageRects(req.page);
             const auto size = doc->pageSize(req.page);
             QList<QRectF> kept;
@@ -105,7 +183,16 @@ void RenderWorker::run()
             };
             if (req.look.changesPage()) {
                 auto& found = photos.of(*doc, req.page, image, req.scale);
-                keep(showPage(image, req.look, found, pictures, req.scale, size));
+                const auto edges = showPage(image, req.look, found, pictures, req.scale, size);
+                keep(edges);
+                if (!req.thumbnail && req.look.adapt && req.scale >= kPhotosScale && !edges.empty()) {
+                    if (exact.size() > 8 && !exact.count(req.page))
+                        exact.erase(exact.begin());
+                    if (auto& it = exact[req.page]; req.scale >= it.scale) {
+                        it = {found, req.scale};
+                        it.photos.boxes = edges;
+                    }
+                }
             }
             emit rendered(req.page, req.scale, req.generation, req.thumbnail, req.look, image, kept);
             shown = true;
@@ -117,6 +204,10 @@ void RenderWorker::run()
         } catch (const std::exception&) {
             if (shown)
                 continue;
+            if (!req.part.isNull()) {  // (what is under it stays)
+                emit partRendered(req.page, req.scale, req.part, req.look, {}, {});
+                continue;
+            }
             QImage blank(1, 1, QImage::Format_RGB888);
             blank.fill(pageToneColor(req.look.dark, req.look.tone));
             emit rendered(req.page, req.scale, req.generation, req.thumbnail, req.look, blank, {});
