@@ -18,6 +18,8 @@
   that hold much are the first the system ends. Reading aloud there holds no more than the page being read
 - macOS: what a PDF took goes back to the system when it is closed or the window minimised. After two
   papers were read and closed: 181 MB (before: 306 MB)
+- Windows: a minimised window lets go of its pages as well: 134 MB of 294 MB. On all computers that is five
+  seconds after it was minimised, not twenty
 - Icons and the first pages in the lists take as many pixels as are seen, a seventh to a ninth of what they
   took before: less memory in front as well, on phones and tablets of both kinds
 
@@ -35,6 +37,8 @@
 - iPhone, iPad and Mac: *Storage* said that hardly any space was free where the system still had plenty that it
   uses for caches meanwhile (7 GB of an iPhone's 102). Sizes are counted there, and on Android, as the
   system's settings count them
+- Computer: with the interface at 150 % and other scales between whole ones, a page zoomed in far could have
+  thin light lines across it, seen best while it glides along with what is read aloud
 - Computer: Preferences closed while a voice was being tried ended the program
 - Phone and tablet: *Settings* opened late, half a second on an older Android phone
 

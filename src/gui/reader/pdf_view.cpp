@@ -433,7 +433,6 @@ PdfView::PdfView(QWidget* parent) : QAbstractScrollArea(parent)
     });
     lastInkTime_.invalidate();
     releaseTimer_.setSingleShot(true);
-    releaseTimer_.setInterval(20000);
     connect(&releaseTimer_, &QTimer::timeout, this, &PdfView::releaseMemory);
     // rendered pages are the bulk (megabytes each) and quick to render again
     zoomTimer_.setSingleShot(true);
@@ -544,7 +543,7 @@ void PdfView::startWorker()
 void PdfView::setReleaseDelays(int imagesMs, int allMs)
 {
     imagesTimer_.setInterval(imagesMs);
-    releaseTimer_.setInterval(allMs);
+    releaseAfter_ = allMs;
 }
 
 void PdfView::releaseMemory()
@@ -571,6 +570,18 @@ void PdfView::releaseMemory()
 void PdfView::showEvent(QShowEvent* e)
 {
     QAbstractScrollArea::showEvent(e);
+    if (window() != window_) {
+        if (window_)
+            window_->removeEventFilter(this);
+        window_ = window();
+        window_->installEventFilter(this);
+    }
+    if (!window_->isMinimized())  // (Windows says so of what is in a window right after it was minimised)
+        seenAgain();
+}
+
+void PdfView::seenAgain()
+{
     releaseTimer_.stop();
     imagesTimer_.stop();
     minimised_ = false;
@@ -594,11 +605,17 @@ void PdfView::hideEvent(QHideEvent* e)
     if (!e->spontaneous()) {  // another tab was chosen (not a minimised window)
         bubble_->finish(true);
         imagesTimer_.start();
-        releaseTimer_.start();
+        releaseTimer_.start(releaseAfter_);
     } else {
-        minimised_ = true;  // (or its application hidden)
-        releaseTimer_.start();
+        minimise();
     }
+}
+
+// Or its application is hidden
+void PdfView::minimise()
+{
+    minimised_ = true;
+    releaseTimer_.start(std::min(releaseAfter_, 5000));  // (what was in sight stays, and is there when it is back)
 }
 
 // --- geometry ------------------------------------------------------------------------------
@@ -918,7 +935,8 @@ QRect PdfView::partInSight(int page, const QMarginsF& around) const
     const double dpr = devicePixelRatioF(), scale = shownScale();
     const QPointF corner = pageCorner(page) * dpr;
     const QRect sight = QRectF(viewport()->rect()).marginsAdded(around).toAlignedRect();
-    const QRect seen = QRectF(QPointF(sight.topLeft()) * dpr - corner, QSizeF(sight.size()) * dpr).toAlignedRect();
+    // (a pixel more: where it is painted is rounded to the window's)
+    const QRect seen = QRectF(QPointF(sight.topLeft()) * dpr - corner, QSizeF(sight.size()) * dpr).toAlignedRect().adjusted(-1, -1, 1, 1);
     const auto& size = pageSizes_[page];
     return seen & QRect(0, 0, int(std::ceil(size.width() * scale - 1e-3)), int(std::ceil(size.height() * scale - 1e-3)));
 }
@@ -1283,7 +1301,11 @@ void PdfView::paintEvent(QPaintEvent*)
             p.fillRect(over, toneVeil(darkPages_, drawn.tone, tone_));
             p.restore();
         };
-        const QPointF corner = pageCorner(i);
+        // on a pixel of the window: at 150 % the view itself may begin in the middle of one, and the parts of
+        // a page were then rounded one this way and one that way, with a line of its paper between them
+        const QTransform toPixels = p.deviceTransform();
+        const QPointF exact = toPixels.map(pageCorner(i));
+        const QPointF corner = toPixels.inverted().map(QPointF(std::floor(exact.x() + 0.499), std::floor(exact.y() + 0.499)));
         const bool parts = inParts(i);
         const QRect seen = parts ? partInSight(i) : QRect();
         if (it != cache_.end() && std::abs(it->second.scale - scale_ * dpr) < 1e-3) {
@@ -3425,6 +3447,12 @@ bool PdfView::viewportEvent(QEvent* e)
 
 bool PdfView::eventFilter(QObject* watched, QEvent* e)
 {
+    if (watched == window_ && e->type() == QEvent::WindowStateChange && isVisible()) {
+        if (!window_->isMinimized())
+            seenAgain();
+        else if (!minimised_)
+            minimise();
+    }
     if (textEditor_ && watched == textEditor_) {
         if (e->type() == QEvent::KeyPress) {
             auto* ke = static_cast<QKeyEvent*>(e);

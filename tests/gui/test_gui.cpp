@@ -2997,19 +2997,95 @@ TEST_CASE("pdf view: a minimised window lets go of all but the page in sight, an
     const auto before = view.viewport()->grab().toImage();
     const auto bytes = view.imageBytes();
     REQUIRE(view.renderedPages() >= 1);
-    QHideEvent hide;
-    QSpontaneKeyEvent::setSpontaneous(&hide);  // (as the system tells it)
-    qApp->notify(&view, &hide);  // (sendEvent would say that it was not)
-    REQUIRE(QTest::qWaitFor([&] { return !view.isRendering(); }, 5000));
-    CHECK(view.imageBytes() < bytes);
-    CHECK(view.imageBytes() < (20 << 20));
-    CHECK(view.renderedPages() >= 1);
-    QShowEvent show;
-    QSpontaneKeyEvent::setSpontaneous(&show);
-    qApp->notify(&view, &show);
-    CHECK(view.renderedPages() >= 1);  // (something is seen at once)
-    REQUIRE(QTest::qWaitFor([&] { return view.isRendering() && view.isSharp(); }, 10000));
-    CHECK(view.viewport()->grab().toImage() == before);
+    for (const bool onWindows : {false, true}) {  // (there it is told that it is seen while it is minimised)
+        CAPTURE(onWindows);
+        if (onWindows)
+            view.setWindowState(Qt::WindowMinimized);
+        QHideEvent hide;
+        QSpontaneKeyEvent::setSpontaneous(&hide);  // (as the system tells it)
+        qApp->notify(&view, &hide);  // (sendEvent would say that it was not)
+        if (onWindows) {
+            QShowEvent show;
+            QSpontaneKeyEvent::setSpontaneous(&show);
+            qApp->notify(&view, &show);
+        }
+        REQUIRE(QTest::qWaitFor([&] { return !view.isRendering(); }, 5000));
+        CHECK(view.imageBytes() < bytes);
+        CHECK(view.imageBytes() < (20 << 20));
+        CHECK(view.renderedPages() >= 1);
+        if (onWindows) {
+            view.setWindowState(Qt::WindowNoState);
+        } else {
+            QShowEvent show;
+            QSpontaneKeyEvent::setSpontaneous(&show);
+            qApp->notify(&view, &show);
+        }
+        CHECK(view.renderedPages() >= 1);  // (something is seen at once)
+        REQUIRE(QTest::qWaitFor([&] { return view.isRendering() && view.isSharp(); }, 10000));
+        CHECK(view.viewport()->grab().toImage() == before);
+    }
+}
+
+TEST_CASE("pdf view: a page drawn in parts leaves no line between them, wherever the view is in its window")
+{
+    app();
+    Env env;
+    TempDir tmp;
+    auto file = tmp.path / "black.pdf";
+    {
+        std::string body = "0 0 0 rg 0 0 595 842 re f", pdf = "%PDF-1.4\n";
+        std::vector<size_t> at;
+        for (auto& object : {std::string("<</Type/Catalog/Pages 2 0 R>>"), std::string("<</Type/Pages/Kids[3 0 R]/Count 1>>"),
+                             std::string("<</Type/Page/Parent 2 0 R/MediaBox[0 0 595 842]/Contents 4 0 R>>"),
+                             "<</Length " + std::to_string(body.size()) + ">>stream\n" + body + "\nendstream"}) {
+            at.push_back(pdf.size());
+            pdf += std::to_string(at.size()) + " 0 obj" + object + "endobj\n";
+        }
+        const auto table = pdf.size();
+        pdf += "xref\n0 5\n0000000000 65535 f \n";
+        for (auto offset : at) {
+            char line[32];
+            std::snprintf(line, sizeof line, "%010zu 00000 n \n", offset);
+            pdf += line;
+        }
+        pdf += "trailer<</Size 5/Root 1 0 R>>\nstartxref\n" + std::to_string(table) + "\n%%EOF\n";
+        std::ofstream(file, std::ios::binary) << pdf;
+    }
+#ifndef OURNOTES_TEST_BACKING_STORE
+    MESSAGE("Qt's private headers are not there: the pixels are not compared");
+#else
+    for (const QPoint corner : {QPoint(0, 0), QPoint(1, 0), QPoint(0, 1), QPoint(2, 2), QPoint(3, 5), QPoint(4, 10)}) {
+        CAPTURE(corner.x());
+        CAPTURE(corner.y());
+        QWidget window;
+        window.resize(720, 560);
+        PdfView view(&window);
+        view.setGeometry(QRect(corner, QSize(700, 540)));
+        view.setFrameShape(QFrame::NoFrame);
+        view.open(file);
+        window.show();
+        view.setZoom(9);
+        REQUIRE(QTest::qWaitFor([&] { return view.isSharp(); }, 10000));
+        view.horizontalScrollBar()->setValue(900);
+        view.verticalScrollBar()->setValue(1100);
+        int lines = 0;
+        for (int step = 0; step < 40; ++step) {
+            view.horizontalScrollBar()->setValue(view.horizontalScrollBar()->value() + 37);
+            view.verticalScrollBar()->setValue(view.verticalScrollBar()->value() + 23);
+            REQUIRE(QTest::qWaitFor([&] { return view.isSharp(); }, 10000));
+            QCoreApplication::processEvents();
+            const auto shown = window.backingStore()->handle()->toImage().convertToFormat(QImage::Format_RGB32);
+            const double dpr = window.devicePixelRatioF();
+            const QRect in = QRectF(QPointF(view.viewport()->mapTo(&window, QPoint(2, 2))) * dpr, QSizeF(660, 500) * dpr).toRect();
+            int light = 0;
+            for (int y = in.top(); y < in.bottom(); ++y)
+                for (int x = in.left(); x < in.right(); ++x)
+                    light += qGray(shown.pixel(x, y)) > 8;
+            lines += light > 0;
+        }
+        CHECK(lines == 0);
+    }
+#endif
 }
 
 TEST_CASE("pdf view: the page colour changes while a page is zoomed in far: its paper at once, its photo stays")

@@ -58,7 +58,7 @@ void giveBack(size_t size)
 }
 
 // Apple's allocator keeps the pages of large blocks that were freed, and its own way to have them back
-// gives none (macOS 26, iOS 26): 9 MB of an iPhone's app when it is left, hundreds on a Mac when a PDF is
+// gives none (macOS 26, iOS 27): 9 MB of an iPhone's app when it is left, hundreds on a Mac when a PDF is
 // closed. (Of small blocks, up to 32 KB, none is to be had like this: freeing them writes into their pages.)
 void giveBackAll()
 {

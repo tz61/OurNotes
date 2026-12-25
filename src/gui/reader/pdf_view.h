@@ -3,6 +3,7 @@
 #include <QAbstractScrollArea>
 #include <QTimer>
 #include <QElapsedTimer>
+#include <QPointer>
 #include <QImage>
 #include <QMarginsF>
 #include <QPolygonF>
@@ -180,6 +181,8 @@ protected:
     void paintEvent(QPaintEvent* e) override;
     void changeEvent(QEvent* e) override;
     void showEvent(QShowEvent* e) override;
+    void seenAgain();
+    void minimise();
     void hideEvent(QHideEvent* e) override;
     void resizeEvent(QResizeEvent* e) override;
     void scrollContentsBy(int dx, int dy) override;
@@ -353,6 +356,8 @@ private:
     QTimer zoomTimer_;
     bool passing_ = false;
     bool minimised_ = false;
+    int releaseAfter_ = 20000;  // ms
+    QPointer<QWidget> window_;  // whose minimising is watched for
     QPointF lastOffset_;
     int lastPage_ = -1;
 
