@@ -31,7 +31,7 @@ ournotesd serve --port 8642
 
 In OurNotes, add a sync target with the URL `http://SERVER:8642`, the user name
 and the password. The client exchanges the password for a token and stores only
-the token.
+the token. Further devices need no password: see [Signing in with a code](#signing-in-with-a-code).
 
 Without TLS, passwords and tokens cross the network in clear text: use plain
 HTTP only on `localhost` or a trusted LAN, otherwise enable TLS (below).
@@ -49,7 +49,8 @@ or `$XDG_DATA_HOME/ournotesd`), `~/Library/Application Support/ournotesd` (macOS
 | `useradd NAME [--admin] [--password PW]` | create a user; prompts twice without echo, or reads one line from a pipe |
 | `passwd NAME [--password PW]` | change a password; revokes all of the user's tokens |
 | `tokens NAME`, `revoke-token NAME ID` | the devices signed in, when each was last here; one of them signed out |
-| `translate-key [--limit N \| --status \| --remove]` | a key of Google's Cloud Translation API, asked for without echo: see [Translations](#translations) |
+| `login-code NAME [--url URL [--insecure]]` | a QR code and a link that sign one more device in: see [Signing in with a code](#signing-in-with-a-code) |
+| `google-key [--limit N] [--speech-limit N] \| --status \| --remove` | a key of Google Cloud for translations and for reading aloud, asked for without echo: see [A key for Google](#a-key-for-google) |
 | `userdel NAME [--delete-libraries]` | delete a user (refused while they own libraries, unless the flag is given) |
 | `users` | list users |
 | `token NAME [--device D]` | print a new access token (for scripts or clients without a login dialog) |
@@ -163,25 +164,61 @@ ExecStart=/usr/local/bin/ournotesd serve --data /var/lib/ournotesd --port 8642 \
     --cert ${CREDENTIALS_DIRECTORY}/cert --key ${CREDENTIALS_DIRECTORY}/key
 ```
 
-## Translations
+## Signing in with a code
 
-The apps translate words chosen in a PDF. With a key of Google's
-[Cloud Translation API](https://cloud.google.com/translate) the server does it for those
-signed in to it, so that the key is in one place and no app has it:
+One more phone or computer signs in without the password: a device that is signed in shows a QR
+code (*Preferences → Sync → Sign In Another Device*, on a phone *Settings → Sign In Another
+Device*), and the other one scans it, or is given the link that is in it. In a terminal,
 
-1. In the Google Cloud console, enable the *Cloud Translation API* for a project (it needs a
-   billing account; the first 500,000 characters of a month are free) and create an **API key**
-   under *APIs & Services → Credentials*. Restrict it to that API, and to the server's IP
-   addresses (also its IPv6 address, if it has one).
-2. On the server, `ournotesd translate-key`, and paste it. It is tried once; no restart is
-   needed. As root, ournotesd switches to the account of the data directory, as for the other
-   commands.
+```sh
+ournotesd login-code alice --url https://sync.example.org:8642     # on the server
+ournotes-cli login-code                                            # where ournotes-cli is signed in
+```
 
-At most 400,000 characters a month are translated unless `--limit` says otherwise;
-`ournotesd translate-key --status` tells how many have been. The texts go from the app to the
-server and from there to Google. Every device signed in to the server uses it. Without a key,
-or while the server is out of reach, each translates as it can by itself: an iPhone or iPad
-(iOS 18 and later) on the device, the others as Google Translate's own page does.
+print the same. `--url` is the address by which the devices reach the server; it is needed once
+(kept in `address.json` in the data directory), with `--insecure` if the certificate is one of its
+own making.
+
+A code signs in one device, within 10 minutes, and that device gets a token of its own, which
+`ournotesd tokens alice` lists and `revoke-token` takes back without touching the others. There is
+no password and no token in the link; but until it is used or too old, whoever has it can sign in
+as the user. The server keeps only a hash of it. A device that is signed out takes the codes it
+made with it, and so does a new password.
+
+## A key for Google
+
+The apps translate words chosen in a PDF, and read PDFs aloud. With a key of Google Cloud on the
+server, every device signed in to it uses Google's
+[Cloud Translation API](https://cloud.google.com/translate) and
+[Cloud Text-to-Speech API](https://cloud.google.com/text-to-speech) for that. One key does for both:
+
+1. In the Google Cloud console, enable the two APIs for a project (it needs a billing account; the
+   first 500,000 characters translated and 4,000,000 spoken in WaveNet voices each month are free)
+   and create an **API key** under *APIs & Services → Credentials*. Restrict it to these two APIs,
+   and to no IP addresses: the devices ask Google themselves. (One restricted to the server's
+   addresses still translates, through the server, but does not read aloud.)
+2. Give it to the server, from wherever is easiest: *Key for Google* in the apps' sync settings,
+   `ournotes-cli google-key`, or `ournotesd google-key` on the server. It is tried once and told for
+   each of the two whether it works; no restart is needed.
+
+There is one key: the one given last takes the place of the one before, for all devices, which
+notice by themselves. So when it has expired or a device was lost, make a new one, delete the old
+one *at Google*, and give the new one to the server from any device. Everyone with an account on the
+server can use the key and put another in its place.
+
+The server counts what is used, for all devices together, before Google is asked: at most 400,000
+characters a month are translated and 3,200,000 spoken (80 % of what is free) unless `--limit` and
+`--speech-limit` say otherwise. `ournotesd google-key --status` tells how many have been, as do the
+apps (*Tools → Storage*, on a phone also *Settings*). Google itself has no way to ask that with a
+key; what else uses the same key is not known here.
+
+A device asks the server for the key when it first needs it and keeps it in memory only. The texts
+go from the device to Google; where Google cannot be reached from the device, or does not take the
+key from there, the server translates for it. Without a key, or while the server is out of reach,
+each translates as it can by itself: an iPhone or iPad (iOS 18 and later) on the device, the others
+as Google Translate's own page does.
+
+(`translate-key`, the command's name before 0.3.8, still works, and a key given with it stays.)
 
 ## Claude on the web and the phone
 
@@ -195,11 +232,13 @@ store.sqlite        users, token hashes, libraries, members, objects (WAL mode)
 store.sqlite-wal    } SQLite write-ahead log, part of the database
 store.sqlite-shm    }
 files/<uid>/<key>   attachment files (lowercase letters are stored as ".x")
+translate.json      the key for Google and its limits; translate-usage.json: what was used this month
+address.json        the server's address, for login-code
 tmp/                uploads in progress
 ```
 
-Passwords are stored as salted PBKDF2-SHA256 hashes and tokens only as SHA-256
-hashes; still, keep the directory private. ournotesd runs with umask 077, so
+Passwords are stored as salted PBKDF2-SHA256 hashes, tokens and sign-in codes only as SHA-256
+hashes; the key for Google is there as it is. Keep the directory private. ournotesd runs with umask 077, so
 everything it creates is accessible only to its own user.
 
 **Simple backup** — stop the server, copy the directory, start it again:

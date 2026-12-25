@@ -65,20 +65,28 @@ Windows, with an app for Android, iPhone and iPad to read, annotate, write notes
   a field or the library's list of items, where it expands all like `+`. A slider in the
   toolbar sets the page colour for all PDFs: white to gray, or black to gray for dark
   pages; only the paper, not the text or the pictures on it. See [Key bindings](#key-bindings).
+- **Signing in on another device** — a device that is signed in to your server shows a QR code
+  (*Preferences → Sync → Sign In Another Device*) for a phone's camera, or a link for another
+  computer; each device gets a sign-in of its own, which can be ended by itself.
 - **Translation** — text selected in a PDF, or a highlight's text, is translated by Google
   Translate (T, the Translate button over the selection, or its menu) and shown under it: a
   word with how it is said and its meanings by part of speech. The language to translate into
   is chosen there and kept (text already in it is put into English); in Preferences the
-  selection can be translated as soon as it is made. What is translated is sent to Google.
+  selection can be translated as soon as it is made. What is translated is sent to Google. With
+  a [key for Google](docs/server.md#a-key-for-google) on your server, given once from any device,
+  all your devices use Google's Cloud Translation.
 - **Reading aloud** — R in a PDF, the loudspeaker in the toolbar or *Read Aloud from Here* in the
   page's menu: the text is read from there on, sentence by sentence and page after page, and
   the word that is said is marked, its page kept in sight. A click on another word goes on
   from that one; Space pauses, Esc ends it. A bar over the page goes back and on by sentences
   and sets the speed, from half to three times as fast, for all PDFs or for this one. Page
   numbers, running heads, citations, tables and long formulas are left out. The voices are the
-  system's own, and nothing is sent anywhere by OurNotes: macOS and Windows have them (better
-  ones can be added in their settings), Linux needs Speech Dispatcher, which most desktops
-  bring along (`sudo apt install speech-dispatcher speech-dispatcher-espeak-ng`).
+  system's own, or, with a [key for Google](docs/server.md#a-key-for-google) on your server,
+  Google's WaveNet voices, which sound much better: chosen for each language in Preferences,
+  with a few words to hear each by. With these the text that is read goes to Google; with the
+  system's OurNotes sends nothing anywhere. macOS and Windows have voices (better ones can be
+  added in their settings), Linux needs Speech Dispatcher, which most desktops bring along
+  (`sudo apt install speech-dispatcher speech-dispatcher-espeak-ng`).
 - **Updates** — at each start OurNotes asks GitHub for the latest release, and says so if there
   is a newer one, with its download page. "Don't Remind Me Again" there, or Preferences, turns
   this off; Help → Check for Updates… looks at any time. Nothing is installed by itself.
@@ -362,15 +370,17 @@ certificate*). A PDF is downloaded when it is first opened and stays on the devi
 - Notes, written there too: headings, lists, quotes, pictures, links and formulas, which are
   drawn as they are typed (`$…$`), saved as the desktop saves them (with its tables).
 - PDFs: scroll, pinch to zoom, find (with which place it is of how many), contents, all pages at a glance, links, dark pages, the
-  paper as bright as you like it, a selected sentence translated (by Google Translate through your server, if you give it a key, or by the
+  paper as bright as you like it, a selected sentence translated (by Google with the key your server has, if you give it one, or by the
   device itself on iOS 18 and later; into which language is in *Settings*). A held word is selected, and more as the finger goes on. Two taps make the column under them as wide as the screen, and
   *Fit to Text* leaves out the margins of every page. *Read Aloud* in the menu reads on from what is seen, or from the word
-  that is touched, with the device's own voice; on an iPhone or iPad also with the screen locked or another app in front. The buttons go away as one reads, and a tap on the page shows them.
+  that is touched, with the device's own voice or one of Google's; on an iPhone or iPad also with the screen locked or another app in front. The buttons go away as one reads, and a tap on the page shows them.
   Each opens at the page it was left at, on the computer as well,
   and the time read counts together with the computer's. *Share…* sends a PDF with its
   annotations in it.
 - *Tools*, as on the computer: the syncs so far and their conflicts, storage and the server's
   status, reading time, duplicate items to merge, the index of the PDFs' text.
+- Sign in by scanning the code another device shows (*Settings → Scan a Code*, or the phone's own
+  camera), or show one for the next device.
 - Several servers can be signed in to, each with a library of its own on the device: touch one in
   *Settings* to go to its library. Nothing goes from one server to another.
 - Annotations: highlight, underline, drawing, eraser, text boxes with `$…$` formulas, notes
@@ -397,6 +407,7 @@ ournotes-cli annotate KEY --quote "Theorem 2" --comment "check"       ournotes-c
 ournotes-cli render INK_KEY -o doodle.png          ournotes-cli add-image NOTE figure.png
 ournotes-cli link KEY --page 3 --markdown           # [(Smith, 2020, p. 3)](ournotes://...), for a note
 ournotes-cli add-server https://host:8642 --user alice    ournotes-cli sync
+ournotes-cli login-code                             # a QR code that signs one more device in
 ournotes-cli help                      # every command
 ```
 

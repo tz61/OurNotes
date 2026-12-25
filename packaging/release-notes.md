@@ -1,5 +1,34 @@
 ## What's new
 
+**PDFs read aloud**
+
+- R or the loudspeaker in the toolbar, *Read Aloud* in the phone's menu, or from any word: the text is
+  read on from there, over the ends of the pages. The word that is said is marked and the page goes
+  along; a click or a touch on another word goes on from that one
+- Pause, a sentence back or on, and the speed from 0.5× to 3×, for all PDFs or for one. Page numbers, running
+  heads, citations, tables and long formulas are left out
+- The voices are the system's own, or Google's WaveNet voices with a key on your server: chosen for each
+  language, with a few words to hear each by. When the month's free characters are used up, or without a
+  connection, the system's voice reads on
+- On an iPhone or iPad reading goes on with the screen locked or another app in front
+- On Linux the system's voices need Speech Dispatcher: `sudo apt install speech-dispatcher speech-dispatcher-espeak-ng`
+
+**Signing in with a code**
+
+- A device that is signed in shows a QR code for another one: scanned by the phone's camera or in the app,
+  or pasted as text on a computer, it signs in there. The code is good once, for ten minutes, and has
+  neither the password nor a token in it; each device gets a token of its own and can be signed out singly
+- `ournotes-cli login-code` and `ournotesd login-code` show one in the terminal
+
+**One key for Google, for all devices**
+
+- A Google Cloud key for translations and for reading aloud is kept on your server. It can be given and
+  replaced from any device that is signed in, by `ournotes-cli google-key` or by `ournotesd google-key`;
+  the one given last is used by all. The devices ask Google themselves
+- The server counts for all of them, and stops at 80 % of what Google gives for nothing each month:
+  400,000 characters for translations, 3,200,000 for reading aloud. How much was used stands in the
+  settings. A key that is restricted to the server's IP address has to be freed of that at Google
+
 **Memory and speed when zoomed in**
 
 - A page zoomed in far is drawn in parts: what is in sight and some way around it, over a smaller image
@@ -8,7 +37,8 @@
 - What is thrown stays sharp: parts are drawn by several threads, ahead of the way it goes, and a large
   picture is decoded only once
 - Phone and tablet: the same, and much less is kept while one reads and when the app is in the
-  background
+  background; Android's kept everything until now. A minimised window on a computer lets go of its
+  pages as well, but for the one in sight
 
 **Phone and tablet**
 
@@ -41,7 +71,8 @@
 - An item with very long notes says which were left out, instead of ending within one
 - A part is some 60,000 bytes: Claude Code took no answer beyond 25,000 tokens, and other apps cut them
 
-For Claude on the web and the phone, `ournotes-cli` is to be updated on the server.
+For codes and the key for Google, `ournotesd` is to be updated on the server; for Claude on the web and
+the phone, `ournotes-cli` as well.
 
 ## Downloads
 

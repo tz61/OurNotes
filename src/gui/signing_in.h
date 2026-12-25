@@ -1,16 +1,18 @@
 #pragma once
 
+#include <QCoreApplication>
 #include <QImage>
+#include <QPointer>
 #include <QString>
 
 #include <functional>
+#include <memory>
 #include <optional>
+#include <thread>
 
 #include "core/config.h"
 #include "core/json.h"
 #include "core/login_link.h"
-
-class QObject;
 
 // Signing other devices in with a code, and the server's key for Google: what the desktop's
 // windows and the phone's pages for them have in common.
@@ -49,18 +51,7 @@ QString googleKeyAnswer(const Json& answer);
 // `work` on a thread of its own, then `done` with what it gave on the main thread, if `self` is still
 // there. (Both are to keep what they need by value.)
 template <typename T>
-void inBackground(QObject* self, std::function<T()> work, std::function<void(T)> done);
-
-} // namespace on::gui
-
-#include <QCoreApplication>
-#include <QPointer>
-
-#include <memory>
-#include <thread>
-
-template <typename T>
-void on::gui::inBackground(QObject* self, std::function<T()> work, std::function<void(T)> done)
+void inBackground(QObject* self, std::function<T()> work, std::function<void(T)> done)
 {
     std::thread([self = QPointer<QObject>(self), work = std::move(work), done = std::move(done)] {
         auto result = std::make_shared<T>(work());
@@ -70,3 +61,5 @@ void on::gui::inBackground(QObject* self, std::function<T()> work, std::function
         }, Qt::QueuedConnection);
     }).detach();
 }
+
+} // namespace on::gui

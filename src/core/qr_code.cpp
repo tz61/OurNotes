@@ -736,10 +736,11 @@ std::optional<std::string> readAt(const Bits& b, const Corner& tl, const Corner&
 {
     const Grid g = patterns(version);
     const double end = g.size - 3.5;
-    Point far{tr.at.x + bl.at.x - tl.at.x, tr.at.y + bl.at.y - tl.at.y};
-    double farAt = end;
+    Point fourth{tr.at.x + bl.at.x - tl.at.x, tr.at.y + bl.at.y - tl.at.y};
+    double fourthAt = end;
     auto map = [&] {
-        return mapping({Point{3.5, 3.5}, {end, 3.5}, {3.5, end}, {farAt, farAt}}, {tl.at, tr.at, bl.at, far});
+        const std::array<Point, 4> modules = {{{3.5, 3.5}, {end, 3.5}, {3.5, end}, {fourthAt, fourthAt}}}, pixels = {{tl.at, tr.at, bl.at, fourth}};
+        return mapping(modules, pixels);
     };
     auto to = map();
     if (!to)
@@ -778,8 +779,8 @@ std::optional<std::string> readAt(const Bits& b, const Corner& tl, const Corner&
                 where.x = x0 + middle(false) + 0.5;
                 where.y = y0 + middle(true) + 0.5;
             }
-            far = where;
-            farAt = at;
+            fourth = where;
+            fourthAt = at;
             if (auto finer = map())
                 to = finer;
         }
