@@ -604,6 +604,8 @@ void PdfView::hideEvent(QHideEvent* e)
     hideLinkPreview();
     if (!e->spontaneous()) {  // another tab was chosen (not a minimised window)
         bubble_->finish(true);
+        if (worker_)
+            worker_->setQueue({});  // (what the tab chosen draws does not wait for this one's)
         imagesTimer_.start();
         releaseTimer_.start(releaseAfter_);
     } else {

@@ -1,5 +1,6 @@
 #include "gui/reader/annotation_sidebar.h"
 
+#include <QElapsedTimer>
 #include <QApplication>
 #include <QClipboard>
 #include <QFontInfo>
@@ -349,18 +350,56 @@ AnnotationSidebar::AnnotationSidebar(QWidget* parent) : QWidget(parent)
     scroll_->setWidget(container_);
     v->addWidget(scroll_, 1);
     connect(search_, &QLineEdit::textChanged, this, &AnnotationSidebar::applyFilter);
+    more_.setSingleShot(true);
+    more_.setInterval(5);
+    connect(&more_, &QTimer::timeout, this, [this] {
+        if (isVisible())
+            makeCards(0, 6);
+    });
 }
 
 void AnnotationSidebar::setAnnotations(const std::vector<Json>& annotations, bool editable)
 {
+    annotations_ = annotations;
+    editable_ = editable;
     QSet<QString> present;
-    int index = 0;
-    for (auto& a : annotations) {
+    for (auto& a : annotations_) {
         auto key = jqs(a, "key");
         present.insert(key);
-        bool canEdit = editable && !jbool(a, "annotationIsExternal");
+        if (auto* card = cards_.value(key); card && card->data() != a)
+            card->update(a, editable_ && !jbool(a, "annotationIsExternal"));
+    }
+    for (auto it = cards_.begin(); it != cards_.end();) {
+        if (!present.contains(it.key())) {
+            it.value()->deleteLater();
+            it = cards_.erase(it);
+        } else {
+            ++it;
+        }
+    }
+    empty_->setVisible(annotations_.empty());
+    makeCards(12, 0);
+    applyFilter();
+}
+
+// The cards there are in the annotations' order (by sort index), and those missing, from the top: so many, or
+// for so long, or as far as one of them. A paper of two hundred held the window up for a tenth of a second.
+void AnnotationSidebar::makeCards(int most, int ms, const QString& until)
+{
+    QElapsedTimer clock;
+    clock.start();
+    int index = 0;
+    bool reached = false;
+    for (auto& a : annotations_) {
+        auto key = jqs(a, "key");
         AnnotationCard* card = cards_.value(key);
         if (!card) {
+            if (reached || (until.isEmpty() && (ms > 0 ? clock.elapsed() >= ms : most-- <= 0))) {
+                if (isVisible())
+                    more_.start();  // (else when it is shown)
+                return;
+            }
+            const bool canEdit = editable_ && !jbool(a, "annotationIsExternal");
             card = new AnnotationCard(a, canEdit, container_);
             card->imageProvider = imageProvider;
             card->notesAvailable = [this] { return notesAvailable_; };
@@ -371,28 +410,30 @@ void AnnotationSidebar::setAnnotations(const std::vector<Json>& annotations, boo
             connect(card, &AnnotationCard::referenceCopied, this, &AnnotationSidebar::referenceCopied);
             card->update(a, canEdit);
             cards_.insert(key, card);
-        } else if (card->data() != a) {
-            card->update(a, canEdit);
-        }
-        card->setSelected(key == selected_);
-        // keep layout order = annotation order (by sort index)
-        int current = list_->indexOf(card);
-        if (current != index + 1) {
+            list_->insertWidget(index + 1, card);
+            card->setVisible(passes(a));
+        } else if (list_->indexOf(card) != index + 1) {
             list_->removeWidget(card);
             list_->insertWidget(index + 1, card);
         }
+        card->setSelected(key == selected_);
+        reached = reached || key == until;
         ++index;
     }
-    for (auto it = cards_.begin(); it != cards_.end();) {
-        if (!present.contains(it.key())) {
-            it.value()->deleteLater();
-            it = cards_.erase(it);
-        } else {
-            ++it;
-        }
-    }
-    empty_->setVisible(annotations.empty());
-    applyFilter();
+}
+
+void AnnotationSidebar::makeCardsUntil(const QString& key)
+{
+    if (!cards_.contains(key) &&
+        std::any_of(annotations_.begin(), annotations_.end(), [&](const Json& a) { return jqs(a, "key") == key; }))
+        makeCards(0, 0, key);
+}
+
+void AnnotationSidebar::showEvent(QShowEvent* e)
+{
+    QWidget::showEvent(e);
+    if (cards_.size() < (qsizetype)annotations_.size())
+        more_.start();
 }
 
 void AnnotationSidebar::setSelected(const QString& key, bool scroll)
@@ -400,6 +441,8 @@ void AnnotationSidebar::setSelected(const QString& key, bool scroll)
     if (auto* old = cards_.value(selected_))
         old->setSelected(false);
     selected_ = key;
+    if (scroll)
+        makeCardsUntil(key);
     if (auto* card = cards_.value(key)) {
         card->setSelected(true);
         if (scroll)
@@ -409,26 +452,30 @@ void AnnotationSidebar::setSelected(const QString& key, bool scroll)
 
 void AnnotationSidebar::focusComment(const QString& key)
 {
+    makeCardsUntil(key);
     if (auto* card = cards_.value(key)) {
         scroll_->ensureWidgetVisible(card);
         card->focusComment();
     }
 }
 
+bool AnnotationSidebar::passes(const Json& d) const
+{
+    if (!colorFilter_.isEmpty() && jqs(d, "annotationColor").compare(colorFilter_, Qt::CaseInsensitive) != 0)
+        return false;
+    const auto q = normalize(ss(search_->text()));
+    if (q.empty())
+        return true;
+    std::string hay = normalize(jstr(d, "annotationText") + " " + jstr(d, "annotationComment"));
+    for (auto& t : d.value("tags", Json::array()))
+        hay += " " + normalize(jstr(t, "tag"));
+    return hay.find(q) != std::string::npos;
+}
+
 void AnnotationSidebar::applyFilter()
 {
-    auto q = normalize(ss(search_->text()));
-    for (auto* card : cards_) {
-        auto& d = card->data();
-        bool ok = colorFilter_.isEmpty() || jqs(d, "annotationColor").compare(colorFilter_, Qt::CaseInsensitive) == 0;
-        if (ok && !q.empty()) {
-            std::string hay = normalize(jstr(d, "annotationText") + " " + jstr(d, "annotationComment"));
-            for (auto& t : d.value("tags", Json::array()))
-                hay += " " + normalize(jstr(t, "tag"));
-            ok = hay.find(q) != std::string::npos;
-        }
-        card->setVisible(ok);
-    }
+    for (auto* card : cards_)
+        card->setVisible(passes(card->data()));
 }
 
 } // namespace on::gui

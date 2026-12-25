@@ -2,6 +2,7 @@
 
 #include <QMainWindow>
 #include <QRectF>
+#include <QElapsedTimer>
 #include <QTimer>
 
 #include <vector>
@@ -83,6 +84,7 @@ private:
     void saveSession();
     void restoreSession();
     void loadPendingTab(int index);
+    void stepTab(int by);
     // The PDFs' tabs named after their items' titles as they are now (renamed in the
     // library, or by a sync).
     void refreshTabTitles();
@@ -124,6 +126,9 @@ private:
     bool maximizeWhenShown_ = false;  // see the constructor
     QTimer titleBarTimer_;  // while full screen on macOS
     QTimer tabTitlesTimer_;  // after items changed
+    QElapsedTimer steppedTab_;  // since Next Tab or Previous Tab
+    bool passingTabs_ = false;  // one after the other: those not loaded yet are, where it ends
+    QTimer passedTabs_;
 };
 
 } // namespace on::gui
