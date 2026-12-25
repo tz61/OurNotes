@@ -158,6 +158,15 @@ ScrollPage {
             part: of_.part ?? 0
             subtitle: visible ? qsTr("This month; starts anew on %1").arg(of_.again) : ""
         }
+        PartRow {
+            readonly property var of_: page.there.spoken ?? ({})
+            objectName: "serverSpoken"
+            visible: of_.said !== undefined
+            text: qsTr("Read aloud")
+            value: of_.said ?? ""
+            part: of_.part ?? 0
+            subtitle: visible ? qsTr("This month; starts anew on %1").arg(of_.again) : ""
+        }
     }
     Libraries { title: qsTr("Libraries on the server"); all: page.there.libraries ?? [] }
 }

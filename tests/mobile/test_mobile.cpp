@@ -50,12 +50,16 @@
 
 #include "core/fulltext.h"
 #include "core/links.h"
+#include "core/login_link.h"
+#include "core/qr_code.h"
 #include "core/sync/engine.h"
 #include "gui/app_context.h"
 #include "gui/theme.h"
 #include "gui/common.h"
 #include "gui/note_html.h"
 #include "gui/note_text.h"
+#include "gui/signing_in.h"
+#include "gui/translation.h"
 #include "core/reading_log.h"
 #include "fake_google.h"
 #include "fake_speaker.h"
@@ -63,6 +67,7 @@
 #include "gui/speaker_google.h"
 #include "mobile/adder.h"
 #include "mobile/app.h"
+#include "mobile/code_scanner.h"
 #include "mobile/items_model.h"
 #include "mobile/keyboard.h"
 #include "mobile/link_inbox.h"
@@ -70,6 +75,7 @@
 #include "mobile/packed_image.h"
 #include "mobile/page_items.h"
 #include "mobile/accounts.h"
+#include "mobile/server_side.h"
 #include "mobile/session.h"
 #include "mobile/setup.h"
 #include "mobile/touch_area.h"
@@ -78,7 +84,8 @@
 #include "sync/http_transport.h"
 #include "sync/server_api.h"
 #include "sync/store.h"
-#include "sync/translation_service.h"
+#include "sync/google_service.h"
+#include "sync/served.h"
 #include "sync/sync_test_util.h"
 
 using namespace on;
@@ -5029,8 +5036,8 @@ TEST_CASE("what the server has translated this month, in the settings and on the
 {
     TempDir keys;
     sync::ServerOptions options;
-    options.translation = std::make_shared<sync::TranslationService>(keys.path, [](const std::string&, const std::string& text, const std::string&) {
-        return sync::TranslationService::Answer{text, "en"};
+    options.google = std::make_shared<sync::GoogleService>(keys.path, [](const std::string&, const std::string& text, const std::string&) {
+        return sync::GoogleService::Answer{text, "en"};
     });
     Served server("ada", options);
     Rig rig;
@@ -5053,10 +5060,11 @@ TEST_CASE("what the server has translated this month, in the settings and on the
     // no key: nothing is said of it
     CHECK_FALSE(settings()->isVisible());
     back();
-    options.translation->setKey("k", 480000);
-    REQUIRE(options.translation->translate(std::string(4800, 'a'), "en").source == "en");
+    options.google->setKey("k");
+    options.google->setLimit(sync::GoogleUse::Translate, 480000);
+    REQUIRE(options.google->translate(std::string(4800, 'a'), "en").source == "en");
     for (int i = 0; i < 24; ++i)
-        options.translation->translate(std::string(4800, 'a'), "en");  // a quarter of it
+        options.google->translate(std::string(4800, 'a'), "en");  // a quarter of it
     auto* row = settings();
     REQUIRE(QTest::qWaitFor([&] { return row->isVisible(); }));
     CHECK(row->property("value").toString() == "120,000 of 480,000 characters");
@@ -5074,6 +5082,7 @@ TEST_CASE("what the server has translated this month, in the settings and on the
     REQUIRE(QTest::qWaitFor([&] { return !rig.app->tools()->looking(); }, 10000));
     REQUIRE(QTest::qWaitFor([&] { return rig.find("serverTranslated")->isVisible(); }));
     CHECK(rig.find("serverTranslated")->property("value").toString() == "120,000 of 480,000 characters");
+    CHECK(rig.find("serverSpoken")->property("value").toString() == "0 of 3,200,000 characters");
     for (auto* f : rig.find("storagePage")->findChildren<QQuickItem*>())
         if (f->inherits("QQuickFlickable") && f->height() > 400)
             f->setProperty("contentY", rig.find("serverTranslated")->mapToItem(f, {0, 0}).y() + f->property("contentY").toReal() - 500);
@@ -5083,15 +5092,19 @@ TEST_CASE("what the server has translated this month, in the settings and on the
 
 TEST_CASE("translated by the server that has a key for it, else as the device can by itself")
 {
+    on::test::FakeGoogle google;
+    google.fromHere = false;  // (the key is for the server alone)
+    google.good = "k";
+    gui::googleKeyChanged();
     TempDir keys;
     std::atomic<int> byServer{0}, byOther{0};
     std::atomic<bool> refuses{false}, otherFails{false};
     sync::ServerOptions options;
-    options.translation = std::make_shared<sync::TranslationService>(keys.path, [&](const std::string&, const std::string& text, const std::string& target) {
+    options.google = std::make_shared<sync::GoogleService>(keys.path, [&](const std::string&, const std::string& text, const std::string& target) {
         ++byServer;
         if (refuses)
             throw sync::SyncError("Google does not translate for this server: no", 502);
-        return sync::TranslationService::Answer{target + " of " + text + " by the server", "en"};
+        return sync::GoogleService::Answer{target + " of " + text + " by the server", "en"};
     });
     Served with("ada", options), without("ada");
     auto other = [&](const std::string& text, const std::string&) {
@@ -5125,7 +5138,7 @@ TEST_CASE("translated by the server that has a key for it, else as the device ca
     CHECK(ask() == "motion by the other");
     use(&without);
     CHECK(ask() == "motion by the other");
-    options.translation->setKey("k", 1000);
+    options.google->setKey("k");
     use(&with);
     CHECK(ask() == "zh-CN of motion by the server");
     CHECK(byOther == 0);
@@ -5138,10 +5151,10 @@ TEST_CASE("translated by the server that has a key for it, else as the device ca
     // one without is not asked each time
     otherFails = refuses = false;
     use(&without);
-    options.translation->setKey("", 0);
+    options.google->setKey("");
     use(&with);
     CHECK(ask() == "motion by the other");
-    options.translation->setKey("k", 1000);
+    options.google->setKey("k");
     CHECK(ask() == "motion by the other");
     CHECK(byServer == 0);
     // one that is not there: neither, and what the other way says is what went wrong
@@ -5156,6 +5169,219 @@ TEST_CASE("translated by the server that has a key for it, else as the device ca
     // from the reader, with nothing put in place
     CHECK_FALSE(Translator::service());
 #endif
+}
+
+TEST_CASE("signing in with a link: asked first, then a token of its own; another app may bring the link")
+{
+    Served server("ada");
+    server.add("ada", "From the Computer");
+    auto made = [&] { return qs(loginLinkUrl({server.url, "ada", server.store.createLoginCode("ada"), true})); };
+    Rig rig;
+    rig.config.set("/sync/auto", false);
+    auto* ask = rig.find<QObject>("askSignIn");
+    REQUIRE(ask);
+    auto open = [&](QObject* dialog) { return dialog->property("visible").toBool(); };
+    const auto signedIn = [&] { return server.store.tokens("ada").size() - 1; };  // (one is the computer's)
+    // what is none, or cannot be right
+    CHECK(rig.app->signInLink("https://example.org").isEmpty());
+    CHECK(rig.app->signInLink("ournotes://item/LIB/ABCD2345").isEmpty());
+    CHECK(rig.app->signInLink("ournotes://login?server=x").contains("error"));
+    LinkInbox::get().open(QUrl("ournotes://login?server=https://a.org"));
+    CHECK(QTest::qWaitFor([&] { return !rig.app->signingIn(); }));
+    CHECK_FALSE(open(ask));
+    // from the camera app, while something else is open
+    rig.addPaper("Mine");
+    LinkInbox::get().open(QUrl(made()));
+    REQUIRE(QTest::qWaitFor([&] { return open(ask); }));
+    auto words = ask->property("words").toString();
+    CHECK(words.contains(qs(server.url) + " as ada"));
+    CHECK(words.contains("on this device goes to that server"));
+    CHECK(words.contains("not encrypted"));
+    QTest::qWait(300);
+    rig.shot("sign-in-question");
+    CHECK(crowded(rig.window, 0).isEmpty());
+    CHECK(signedIn() == 0);  // (nothing was asked of the server)
+    CHECK_FALSE(rig.app->signedIn());
+    rig.call("back");  // no
+    REQUIRE(QTest::qWaitFor([&] { return !open(ask); }));
+    QTest::qWait(300);
+    CHECK_FALSE(rig.app->signedIn());
+    CHECK(signedIn() == 0);
+    // pasted in the settings, and yes
+    rig.call("openSettings");
+    REQUIRE(QTest::qWaitFor([&] { return rig.find("pasteLink") && rig.find("settingsPage")->x() == 0; }));
+    QTest::qWait(500);
+    CHECK_FALSE(rig.find("scanCode")->isVisible());  // (no camera here)
+    rig.shot("settings-signed-out");
+    CHECK(crowded(rig.window, 0).isEmpty());
+    rig.touch("pasteLink");
+    auto* paste = rig.find<QObject>("pasteSignIn");
+    REQUIRE(QTest::qWaitFor([&] { return open(paste); }));
+    paste->setProperty("text", made() + "\n");
+    QMetaObject::invokeMethod(paste, "accept");
+    REQUIRE(QTest::qWaitFor([&] { return open(ask); }));
+    QTest::qWait(300);
+    QMetaObject::invokeMethod(ask, "accept");
+    REQUIRE(QTest::qWaitFor([&] { return rig.app->signedIn() && !rig.app->signingIn(); }, 10000));
+    CHECK(signedIn() == 1);
+    CHECK(rig.app->username() == "ada");
+    CHECK(rig.app->server() == qs(server.url));
+    REQUIRE(still(rig));
+    CHECK(server.titles("ada").count("Mine"));  // (as when one signs in with a password)
+    auto after = [&] { return rig.app->signInLink(made())["words"].toString(); };
+    CHECK(after().contains("signed in there already"));
+    Served other("grace");
+    CHECK(rig.app->signInLink(qs(loginLinkUrl({other.url, "grace", "0123456789abcdef", true})))["words"].toString().contains("nothing of the one you see now"));
+    // used up: said, and nothing changes
+    auto link = made();
+    server.store.useLoginCode(ss(link).substr(ss(link).find("code=") + 5), "someone else");
+    QSignalSpy failed(rig.app, &App::signInFailed);
+    rig.app->signInWith(link);
+    REQUIRE(QTest::qWaitFor([&] { return failed.size() == 1; }, 10000));
+    CHECK(failed[0][0].toString().contains("has been used"));
+    CHECK(rig.app->accounts().size() == 1);
+}
+
+TEST_CASE("a camera: its button is there, and what it reads is asked about")
+{
+    Served server("ada");
+    CodeScanner::instead() = [&] {
+        LinkInbox::get().open(QUrl(qs(loginLinkUrl({server.url, "ada", server.store.createLoginCode("ada"), true}))));
+    };
+    {
+        Rig rig;
+        rig.config.set("/sync/auto", false);
+        rig.call("openSettings");
+        REQUIRE(QTest::qWaitFor([&] { return rig.find("scanCode") && rig.find("settingsPage")->x() == 0; }));
+        QTest::qWait(500);
+        CHECK(rig.find("scanCode")->isVisible());
+        rig.shot("settings-scan");
+        rig.touch("scanCode");
+        auto* ask = rig.find<QObject>("askSignIn");
+        REQUIRE(QTest::qWaitFor([&] { return ask->property("visible").toBool(); }));
+        QTest::qWait(300);
+        QMetaObject::invokeMethod(ask, "accept");
+        REQUIRE(QTest::qWaitFor([&] { return rig.app->signedIn(); }, 10000));
+        REQUIRE(still(rig));
+        emit CodeScanner::get().failed("OurNotes may not use the camera");
+        QTest::qWait(100);
+    }
+    CodeScanner::instead() = nullptr;
+}
+
+TEST_CASE("another device signed in with the code this one shows")
+{
+    Served server("ada");
+    Rig rig;
+    rig.config.set("/sync/auto", false);
+    SyncTarget target;
+    target.id = "t";
+    target.kind = "remote";
+    target.url = server.url;
+    target.username = "ada";
+    target.token = server.store.createToken("ada", "this one");
+    rig.config.upsertTarget(target);
+    rig.config.setActiveTarget("t");
+    rig.call("openSettings");
+    REQUIRE(QTest::qWaitFor([&] { return rig.find("signInAnother") && rig.find("settingsPage")->x() == 0; }));
+    QTest::qWait(500);
+    rig.touch("signInAnother");
+    REQUIRE(QTest::qWaitFor([&] { return rig.find("codePage") && rig.find("codePage")->x() == 0; }));
+    auto* code = rig.find("codePage")->findChild<SignInCode*>("signInCode");
+    REQUIRE(code);
+    REQUIRE(QTest::qWaitFor([&] { return !code->link().isEmpty(); }, 10000));
+    QTest::qWait(600);
+    CHECK(rig.find("codeLeft")->property("text").toString().startsWith("Good for one device, for "));
+    CHECK(code->warning().contains("no other device"));  // (127.0.0.1)
+    // what is on the screen is the link
+    for (int theme : {1, 2}) {
+        rig.app->setAppearance(theme);
+        QTest::qWait(300);
+        auto shown = rig.window->grabWindow().convertToFormat(QImage::Format_Grayscale8);
+        auto text = qr::decode(shown.constBits(), shown.width(), shown.height(), (int)shown.bytesPerLine());
+        CHECK(text == ss(code->link()));
+        rig.shot(theme == 1 ? "sign-in-code" : "sign-in-code-dark");
+        CHECK(crowded(rig.window, 0).isEmpty());
+    }
+    rig.app->setAppearance(1);
+    auto parsed = parseLoginLink(ss(code->link()));
+    REQUIRE(parsed);
+    CHECK(gui::signInWith(*parsed, "the other one").username == "ada");
+    CHECK(server.store.tokens("ada").size() == 2);
+    // too old: gone from the screen, and another one is made
+    code->setUntil(0);
+    REQUIRE(QTest::qWaitFor([&] { return code->link().isEmpty(); }, 5000));
+    CHECK_FALSE(rig.find("qr")->isVisible());
+    REQUIRE(QTest::qWaitFor([&] { return rig.find("newCode")->isVisible(); }));
+    QTest::qWait(100);
+    rig.touch("newCode");
+    REQUIRE(QTest::qWaitFor([&] { return !code->link().isEmpty(); }, 10000));
+    rig.app->setAppearance(0);
+}
+
+TEST_CASE("the key for Google of the server: given here for every device, told apart, removed")
+{
+    on::test::FakeGoogle google;
+    TempDir keys;
+    sync::ServerOptions options;
+    options.google = std::make_shared<sync::GoogleService>(keys.path);
+    Served server("ada", options);
+    Rig rig;
+    rig.config.set("/sync/auto", false);
+    SyncTarget target;
+    target.id = "t";
+    target.kind = "remote";
+    target.url = server.url;
+    target.username = "ada";
+    target.token = server.store.createToken("ada", "phone");
+    rig.config.upsertTarget(target);
+    rig.config.setActiveTarget("t");
+    rig.call("openSettings");
+    REQUIRE(QTest::qWaitFor([&] { return rig.find("googleKey") && rig.find("settingsPage")->x() == 0; }));
+    REQUIRE(QTest::qWaitFor([&] { return rig.find("googleKey")->isVisible(); }, 10000));
+    QTest::qWait(500);
+    CHECK(rig.find("googleKey")->property("subtitle").toString() == "There is no key.");
+    CHECK_FALSE(rig.find("spokenThisMonth")->isVisible());
+    rig.shot("settings-server");
+    CHECK(crowded(rig.window, 0).isEmpty());
+    rig.touch("googleKey");
+    auto* dialog = rig.find<QObject>("keyDialog");
+    REQUIRE(QTest::qWaitFor([&] { return dialog->property("opened").toBool(); }));
+    auto* field = rig.find("keyField");
+    auto state = [&] { return rig.find("keyState")->property("text").toString(); };
+    CHECK(field->property("echoMode").toInt() == 2);  // (Password)
+    CHECK_FALSE(rig.find("removeKey")->isVisible());
+    field->setProperty("text", "a-mistyped-key");
+    QTest::qWait(100);
+    rig.touch("giveKey");
+    REQUIRE(QTest::qWaitFor([&] { return state().startsWith("Nothing was changed"); }, 10000));
+    CHECK_FALSE(options.google->configured());
+    field->setProperty("text", "good-key-1");
+    QTest::qWait(100);
+    rig.touch("giveKey");
+    REQUIRE(QTest::qWaitFor([&] { return state().contains("Reading aloud: the key works."); }, 10000));
+    CHECK(options.google->key() == "good-key-1");
+    CHECK(field->property("text").toString().isEmpty());
+    REQUIRE(QTest::qWaitFor([&] { return rig.find("removeKey")->isVisible(); }, 10000));
+    QTest::qWait(200);
+    rig.shot("google-key");
+    rig.app->setAppearance(2);
+    QTest::qWait(300);
+    rig.shot("google-key-dark");
+    rig.app->setAppearance(0);
+    CHECK(crowded(rig.window, 0).isEmpty());
+    REQUIRE(QTest::qWaitFor([&] { return rig.find("googleKey")->property("subtitle").toString().startsWith("There is a key, since "); }, 10000));
+    REQUIRE(QTest::qWaitFor([&] { return rig.find("spokenThisMonth")->property("value").toString() == "0 of 3,200,000 characters"; }, 10000));
+    // taken away again
+    rig.touch("removeKey");
+    auto* sure = rig.find<QObject>("askRemoveKey");
+    REQUIRE(QTest::qWaitFor([&] { return sure->property("opened").toBool(); }));
+    CHECK(options.google->configured());
+    QMetaObject::invokeMethod(sure, "accept");
+    REQUIRE(QTest::qWaitFor([&] { return !options.google->configured(); }, 10000));
+    REQUIRE(QTest::qWaitFor([&] { return state() == "There is no key."; }, 10000));
+    rig.call("back");
+    gui::googleKeyChanged();
 }
 
 TEST_CASE("two servers: each has its own library here; a touch goes from one to the other, and nothing goes with it")

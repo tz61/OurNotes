@@ -11,6 +11,7 @@
 #include <functional>
 #include <string>
 
+#include "core/config.h"
 #include "gui/reading_timer.h"
 #include "gui/fulltext_indexer.h"
 #include "gui/sync_controller.h"
@@ -154,6 +155,11 @@ public:
     // The server's address, "https://" added if it names no scheme. Only a token is kept. Its
     // library is shown then: each account has one of its own on this device (accounts.h).
     Q_INVOKABLE void signIn(const QString& server, const QString& user, const QString& password, bool verifyTls);
+    // A link that another device made to sign this one in (core/login_link.h). What is asked before
+    // it is followed: {title, words, server, user}; {error} if it is one that cannot be right; empty:
+    // it is none at all. Nothing goes to the server in it until signInWith().
+    Q_INVOKABLE QVariantMap signInLink(const QString& link) const;
+    Q_INVOKABLE void signInWith(const QString& link);
     QVariantList accounts() const;
     // To this one's library. What was changed in the one shown is sent first; a sync that runs
     // is ended.
@@ -233,6 +239,7 @@ private:
     void chooseLibrary();
     void loadItems();
     void goOver();
+    void signInTo(const SyncTarget& account, std::function<SyncTarget(const std::string&)> ask);
     void comeBack();
     bool anythingUnsent() const;
 

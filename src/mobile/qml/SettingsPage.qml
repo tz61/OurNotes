@@ -69,9 +69,34 @@ AppPage {
                 objectName: "signInForm"
                 visible: !App.signedIn || page.adding
                 width: parent.width
-                spacing: 12
+                spacing: 20
                 Card {
-                    title: page.adding ? qsTr("Add a server") : qsTr("Sync")
+                    title: qsTr("With a code")
+                    remark: qsTr("A device that is signed in shows one: Settings, Sign In Another Device; on a computer, Preferences, Sync.")
+                    CardRow {
+                        objectName: "scanCode"
+                        visible: CodeScanner.there
+                        icon_: "scan"
+                        text: qsTr("Scan a Code")
+                        enabled: !App.signingIn
+                        leads: true
+                        onClicked: CodeScanner.scan()
+                    }
+                    CardRow {
+                        objectName: "pasteLink"
+                        line: CodeScanner.there
+                        icon_: "link"
+                        text: App.signingIn ? qsTr("Signing In…") : qsTr("Paste a Sign-in Link…")
+                        enabled: !App.signingIn
+                        leads: true
+                        onClicked: pasted.ask(qsTr("Paste the Link"), "", "ournotes://login?…", text => {
+                            if (!window.askToSignIn(text.trim()) && App.signInLink(text).error === undefined)
+                                window.say(qsTr("This is no sign-in link"))
+                        })
+                    }
+                }
+                Card {
+                    title: qsTr("With a password")
                     remark: verify.checked ? qsTr("The ournotesd server that your computers sync with. This device keeps a sign-in token, not your password.")
                         : qsTr("The certificate is not checked, for a server with one of its own making: someone on the way to it could pose as the server.")
                     Field {
@@ -181,6 +206,34 @@ AppPage {
                                 }
                             }
                         }
+                    }
+                }
+                CardRow {
+                    objectName: "signInAnother"
+                    line: true
+                    icon_: "devices"
+                    text: qsTr("Sign In Another Device")
+                    subtitle: qsTr("With a code, without the password")
+                    leads: true
+                    onClicked: window.openTool("CodePage")
+                }
+                CardRow {
+                    objectName: "googleKey"
+                    visible: googleKey.known
+                    line: true
+                    icon_: "key"
+                    text: qsTr("Key for Google")
+                    subtitle: googleKey.state
+                    leads: true
+                    onClicked: keyDialog.open()
+                    GoogleKey {
+                        id: googleKey
+                        Component.onCompleted: ask()
+                        onGiven: taken => { translating.askAllowance(); if (taken) keyField.clear() }
+                    }
+                    Connections {
+                        target: App
+                        function onAccountChanged() { googleKey.ask() }
                     }
                 }
                 CardRow {
@@ -347,7 +400,15 @@ AppPage {
                     text: qsTr("This month")
                     value: translating.allowance.said ?? ""
                     part: translating.allowance.part ?? 0
-                    subtitle: visible ? qsTr("Your server's, starts anew on %1").arg(translating.allowance.again) : ""
+                    subtitle: visible ? qsTr("On all your devices, starts anew on %1").arg(translating.allowance.again) : ""
+                }
+                PartRow {
+                    objectName: "spokenThisMonth"
+                    visible: translating.spoken.said !== undefined
+                    text: qsTr("Read aloud")
+                    value: translating.spoken.said ?? ""
+                    part: translating.spoken.part ?? 0
+                    subtitle: visible ? qsTr("On all your devices, starts anew on %1").arg(translating.spoken.again) : ""
                 }
             }
 
@@ -382,6 +443,69 @@ AppPage {
 
     LanguageSheet { id: languages; objectName: "languages"; translator: translating }
     VoiceSheet { id: voiceSheet; objectName: "voices"; voices: aloud }
+    TextDialog { id: pasted; objectName: "pasteSignIn"; yes: qsTr("Go On") }
+    // The key itself goes to the server and is not shown again, here or elsewhere
+    AskDialog {
+        id: keyDialog
+        objectName: "keyDialog"
+        title: qsTr("Key for Google")
+        words: qsTr("A key of Google Cloud with the Cloud Translation API and the Cloud Text-to-Speech API. It is kept on %1, and all devices signed in there use the one given last.").arg(page.used().server)
+        only: true
+        no: qsTr("Close")
+        writes: keyField
+        onClosed: { keyField.clear(); keyField.shown = false; googleKey.forgetAnswer() }
+        Column {
+            width: parent.width
+            spacing: 12
+            Text {
+                objectName: "keyState"
+                width: parent.width
+                text: googleKey.answer !== "" ? googleKey.answer : googleKey.state
+                textFormat: Text.PlainText
+                color: Theme.ink
+                font.pixelSize: 15
+                lineHeight: 1.15
+                wrapMode: Text.Wrap
+            }
+            Field {
+                id: keyField
+                objectName: "keyField"
+                icon_: "key"
+                secret: true
+                placeholderText: qsTr("Paste a key")
+                inputMethodHints: Qt.ImhSensitiveData | Qt.ImhNoAutoUppercase | Qt.ImhNoPredictiveText
+                EnterKey.type: Qt.EnterKeyDone
+                onAccepted: giveKey.clicked()
+            }
+            PillButton {
+                id: giveKey
+                objectName: "giveKey"
+                width: parent.width
+                enabled: keyField.text.trim() !== "" && !googleKey.busy
+                waits: googleKey.busy
+                text: googleKey.busy ? qsTr("Asking Google…") : qsTr("Use This Key")
+                onClicked: if (enabled) googleKey.give(keyField.text)
+            }
+            PillButton {
+                objectName: "removeKey"
+                visible: googleKey.there
+                width: parent.width
+                kind: "danger"
+                enabled: !googleKey.busy
+                text: qsTr("Remove the Key")
+                onClicked: removeKey.open()
+            }
+        }
+    }
+    AskDialog {
+        id: removeKey
+        objectName: "askRemoveKey"
+        title: qsTr("Remove the Key?")
+        words: qsTr("Every device signed in to this server does without from then on. At Google it stays valid until you delete it there.")
+        yes: qsTr("Remove")
+        danger: true
+        onAccepted: googleKey.remove()
+    }
     AskDialog {
         id: leave
         objectName: "askLeave"

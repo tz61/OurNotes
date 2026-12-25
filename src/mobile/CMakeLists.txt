@@ -28,6 +28,7 @@ qt_add_qml_module(ournotes_mobile
         adder.cpp adder.h
         app.cpp app.h
         beside.cpp beside.h
+        code_scanner.cpp code_scanner.h
         covers.cpp covers.h
         formula_text.cpp formula_text.h
         glyphs.cpp glyphs.h
@@ -41,6 +42,7 @@ qt_add_qml_module(ournotes_mobile
         page_items.cpp page_items.h
         page_renderer.cpp page_renderer.h
         reader.cpp reader.h
+        server_side.cpp server_side.h
         session.cpp session.h
         share.cpp share.h
         setup.cpp setup.h
@@ -63,6 +65,7 @@ qt_add_qml_module(ournotes_mobile
         qml/ReaderPage.qml
         qml/ReaderLists.qml
         qml/SettingsPage.qml
+        qml/CodePage.qml
         qml/ConflictsPage.qml
         qml/DuplicatesPage.qml
         qml/HistoryPage.qml
@@ -100,9 +103,9 @@ qt_add_qml_module(ournotes_mobile
         qml/TranslationCard.qml
         qml/TopBar.qml)
 if(IOS)
-    target_sources(ournotes_mobile PRIVATE ios/home_line.mm ios/keyboard.mm ios/photo_picker.mm ios/screen_buffers.mm ios/screen_rate.mm ios/share.mm ios/system_translation.mm ios/top_controller.h photo_picker.h)
-    set_source_files_properties(ios/home_line.mm ios/keyboard.mm ios/photo_picker.mm ios/screen_buffers.mm ios/screen_rate.mm ios/share.mm ios/system_translation.mm PROPERTIES COMPILE_OPTIONS "-fobjc-arc" SKIP_PRECOMPILE_HEADERS ON)
-    target_link_libraries(ournotes_mobile PUBLIC "-framework PhotosUI" "-framework UniformTypeIdentifiers" "-framework UIKit")
+    target_sources(ournotes_mobile PRIVATE ios/code_scanner.mm ios/home_line.mm ios/keyboard.mm ios/photo_picker.mm ios/screen_buffers.mm ios/screen_rate.mm ios/share.mm ios/system_translation.mm ios/top_controller.h photo_picker.h)
+    set_source_files_properties(ios/code_scanner.mm ios/home_line.mm ios/keyboard.mm ios/photo_picker.mm ios/screen_buffers.mm ios/screen_rate.mm ios/share.mm ios/system_translation.mm PROPERTIES COMPILE_OPTIONS "-fobjc-arc" SKIP_PRECOMPILE_HEADERS ON)
+    target_link_libraries(ournotes_mobile PUBLIC "-framework AVFoundation" "-framework PhotosUI" "-framework UniformTypeIdentifiers" "-framework UIKit")
     # The system's translation is for Swift only; a library of its own, that Qt's tools leave alone
     enable_language(Swift)
     add_library(ournotes_system_translation STATIC ios/translate.swift)

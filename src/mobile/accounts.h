@@ -22,4 +22,7 @@ std::string idBefore(const Config& config, const SyncTarget& account);
 // read last, the last sync. True: it is another than the one shown.
 bool show(Config& config, const SyncTarget& account);
 
+// Whether show() would give `account` the library shown now, which no account has had until then
+bool takesShown(const Config& config, const SyncTarget& account);
+
 } // namespace on::mobile::accounts
