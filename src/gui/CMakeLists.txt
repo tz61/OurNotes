@@ -35,7 +35,9 @@ set(OURNOTES_GUI_SOURCES
     shift_wheel.cpp
     shortcuts_window.cpp
     search_field.cpp
+    server_dialogs.cpp
     side_pane.cpp
+    signing_in.cpp
     sync_controller.cpp
     sync_history.cpp
     sync_texts.cpp
