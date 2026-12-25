@@ -3,6 +3,7 @@
 #include <QAbstractScrollArea>
 #include <QTimer>
 #include <QElapsedTimer>
+#include <QPointer>
 #include <QImage>
 #include <QMarginsF>
 #include <QPolygonF>
@@ -180,6 +181,8 @@ protected:
     void paintEvent(QPaintEvent* e) override;
     void changeEvent(QEvent* e) override;
     void showEvent(QShowEvent* e) override;
+    void seenAgain();
+    void minimise();
     void hideEvent(QHideEvent* e) override;
     void resizeEvent(QResizeEvent* e) override;
     void scrollContentsBy(int dx, int dy) override;
@@ -306,6 +309,8 @@ private:
     void closeTextEditor(bool commit);
     void paintReadAloud(QPainter& p, int page);
     void followReadAloud();  // to the word being said, if it is not well in sight
+    void glideForReadAloud();
+    void moveForReadAloud(QPointF to);
     bool readAloudInSight(bool well) const;
     void placeReadAloudBar();
     QString commentKeyAt(QPointF viewPos) const;  // an annotation with a comment to show there
@@ -351,6 +356,8 @@ private:
     QTimer zoomTimer_;
     bool passing_ = false;
     bool minimised_ = false;
+    int releaseAfter_ = 20000;  // ms
+    QPointer<QWidget> window_;  // whose minimising is watched for
     QPointF lastOffset_;
     int lastPage_ = -1;
 
@@ -415,8 +422,11 @@ private:
 
     ReadAloud* readAloud_ = nullptr;
     ReadAloudBar* readAloudBar_ = nullptr;
-    QVariantAnimation* readAloudWay_ = nullptr;  // the view on its way to the word
-    QPointF readAloudFrom_, readAloudTo_;
+    QPointF readAloudTo_;
+    QTimer readAloudGlide_;  // the view on its way to the word, as if a spring drew it there
+    QElapsedTimer readAloudStep_;
+    QPointF readAloudAt_, readAloudSpeed_;  // where it is, finer than a scroll bar; pixels a second
+    QElapsedTimer looksAround_;             // since it was moved by hand
     bool followsReadAloud_ = true, movedForReadAloud_ = false;
     QElapsedTimer readAlong_;  // since it was last told
 

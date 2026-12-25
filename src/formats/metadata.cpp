@@ -12,6 +12,7 @@
 #include <thread>
 
 #include "core/schema.h"
+#include "core/ascii.h"
 #include "formats/common.h"
 #include "formats/csljson.h"
 #include "formats/http.h"
@@ -25,7 +26,7 @@ constexpr int kMaxRedirects = 5;
 constexpr size_t kMaxBufferedBody = 32u << 20;
 
 bool isDigit(char c) { return c >= '0' && c <= '9'; }
-bool isAlnum(char c) { return std::isalnum((unsigned char)c) != 0; }
+bool isAlnum(char c) { return ascii::isalnum((unsigned char)c) != 0; }
 
 // =================================================================================
 // HTTP
@@ -459,7 +460,7 @@ std::vector<XmlElement> xmlElements(std::string_view xml, const std::string& tag
         if (after >= xml.size())
             break;
         char c = xml[after];
-        if (c != '>' && c != '/' && !std::isspace((unsigned char)c)) {
+        if (c != '>' && c != '/' && !ascii::isspace((unsigned char)c)) {
             pos = after;
             continue;
         }
@@ -489,12 +490,12 @@ std::string xmlAttr(std::string_view attrs, const std::string& name)
     size_t pos = 0;
     while ((pos = attrs.find(name, pos)) != std::string_view::npos) {
         size_t i = pos + name.size();
-        bool boundary = pos == 0 || std::isspace((unsigned char)attrs[pos - 1]);
-        while (i < attrs.size() && std::isspace((unsigned char)attrs[i]))
+        bool boundary = pos == 0 || ascii::isspace((unsigned char)attrs[pos - 1]);
+        while (i < attrs.size() && ascii::isspace((unsigned char)attrs[i]))
             ++i;
         if (boundary && i < attrs.size() && attrs[i] == '=') {
             ++i;
-            while (i < attrs.size() && std::isspace((unsigned char)attrs[i]))
+            while (i < attrs.size() && ascii::isspace((unsigned char)attrs[i]))
                 ++i;
             if (i < attrs.size() && (attrs[i] == '"' || attrs[i] == '\'')) {
                 auto end = attrs.find(attrs[i], i + 1);
@@ -682,7 +683,7 @@ std::string xmlWithout(std::string_view xml, const std::string& tag)
     size_t from = 0;
     for (size_t pos = 0; (pos = xml.find(open, pos)) != std::string_view::npos;) {
         auto after = pos + open.size();
-        if (after < xml.size() && xml[after] != '>' && !std::isspace((unsigned char)xml[after])) {
+        if (after < xml.size() && xml[after] != '>' && !ascii::isspace((unsigned char)xml[after])) {
             pos = after;
             continue;
         }
@@ -699,7 +700,7 @@ std::string xmlWithout(std::string_view xml, const std::string& tag)
 // What a catalogue ends its parts with: "Cambridge, UK :", "Bengio, Yoshua,"
 std::string unpunctuated(std::string s)
 {
-    while (!s.empty() && (std::isspace((unsigned char)s.back()) || std::string_view(",:;/").find(s.back()) != std::string_view::npos))
+    while (!s.empty() && (ascii::isspace((unsigned char)s.back()) || std::string_view(",:;/").find(s.back()) != std::string_view::npos))
         s.pop_back();
     return s;
 }
@@ -939,7 +940,7 @@ std::vector<Identifier> parseIdentifiers(const std::string& text)
     std::vector<std::string> tokens;
     std::string cur;
     for (char c : text) {
-        if (std::isspace((unsigned char)c) || c == ',') {
+        if (ascii::isspace((unsigned char)c) || c == ',') {
             if (!cur.empty())
                 tokens.push_back(cur);
             cur.clear();
@@ -982,7 +983,7 @@ std::vector<Identifier> findIdentifiersInText(const std::string& text)
             if (digits < 4 || digits > 9 || j >= n || lower[j] != '/')
                 continue;
             size_t k = j + 1;
-            while (k < n && !std::isspace((unsigned char)text[k]) && text[k] != '"' && text[k] != '<')
+            while (k < n && !ascii::isspace((unsigned char)text[k]) && text[k] != '"' && text[k] != '<')
                 ++k;
             auto doi = trimDoi(text.substr(i, k - i));
             if (doi.size() > j - i + 1) {
@@ -1075,7 +1076,7 @@ double titleSimilarity(const std::string& a, const std::string& b)
         std::string out;
         for (char c : normalize(s)) {
             unsigned char u = (unsigned char)c;
-            if (u >= 0x80 || std::isalnum(u))
+            if (u >= 0x80 || ascii::isalnum(u))
                 out += c;
             else if (!out.empty() && out.back() != ' ')
                 out += ' ';

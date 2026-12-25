@@ -175,7 +175,7 @@ For a chat with Claude (or another MCP client):
   mcp [--write]                     a Model Context Protocol server on standard input and
                                     output: tools to search and read the library (--write:
                                     and to change it); see docs/mcp.md
-  mcp --http [HOST:]PORT --server URL [--insecure] --data-dir DIR
+  mcp --http [HOST:]PORT --server URL [--insecure] [--links URL] --data-dir DIR
                                     the same over HTTP, beside an ournotesd server, for Claude
                                     on the web and the phone: reading, and adding to it
 

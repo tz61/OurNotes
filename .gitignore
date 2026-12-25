@@ -4,6 +4,8 @@
 /.cache/
 /.vscode/
 /.idea/
+# (of builds)
+/*.log
 compile_commands.json
 CMakeUserPresets.json
 *.swp

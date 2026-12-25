@@ -88,10 +88,27 @@ std::future<void> SyncController::retireWatcher()
 
 void SyncController::stopWatching() { retireWatcher(); }
 
+void SyncController::rest(bool on)
+{
+    if (on == resting_)
+        return;
+    resting_ = on;
+    if (on) {
+        historyTimer_.stop();
+        intervalTimer_.stop();
+        retireWatcher();
+    } else {
+        historyTimer_.start();
+        reloadSettings();
+    }
+}
+
 bool SyncController::hasTarget() const { return AppContext::get().config().activeTarget().has_value(); }
 
 void SyncController::reloadSettings()
 {
+    if (resting_)
+        return;  // (when it goes on)
     auto& cfg = AppContext::get().config();
     int minutes = cfg.get("/sync/intervalMinutes", 15).get<int>();
     if (minutes > 0 && hasTarget())

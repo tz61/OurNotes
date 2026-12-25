@@ -90,6 +90,7 @@ class Reader : public QObject {
     // Read aloud (gui/read_aloud.h): the boxes of the word that is said, and of its sentence
     Q_PROPERTY(Voice voice READ voice NOTIFY voiceChanged)
     Q_PROPERTY(QVariantList spokenWord READ spokenWord NOTIFY spokenChanged)
+    Q_PROPERTY(QRectF spokenColumn READ spokenColumn NOTIFY spokenChanged)  // the column of text it is in
     Q_PROPERTY(QVariantList spokenSentence READ spokenSentence NOTIFY spokenSentenceChanged)
     Q_PROPERTY(qreal speed READ speed WRITE setSpeed NOTIFY speedChanged)  // for every PDF, or this one's own
     Q_PROPERTY(bool ownSpeed READ ownSpeed WRITE setOwnSpeed NOTIFY speedChanged)
@@ -222,6 +223,7 @@ public:
     // --- reading aloud -----------------------------------------------------------------------
     Voice voice() const;
     QVariantList spokenWord() const { return spokenWord_; }
+    QRectF spokenColumn() const { return spokenColumn_; }
     QVariantList spokenSentence() const { return spokenSentence_; }
     qreal speed() const;
     void setSpeed(qreal speed);
@@ -378,6 +380,9 @@ private:
     void spoken();  // another word
     gui::ReadAloud* readAloud_;
     QVariantList spokenWord_, spokenSentence_;
+    QRectF spokenColumn_;
+    bool behind_ = false;  // the app, other apps
+    int heard_ = -1;       // the page read aloud last while it is
 };
 
 } // namespace on::mobile

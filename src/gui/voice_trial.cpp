@@ -6,7 +6,11 @@
 namespace on::gui {
 
 VoiceTrial::VoiceTrial(QObject* parent) : QObject(parent) {}
-VoiceTrial::~VoiceTrial() { stop(); }
+VoiceTrial::~VoiceTrial()
+{
+    blockSignals(true);  // (what listens is going away too, and may have lost its parts: the settings' window)
+    stop();
+}
 
 void VoiceTrial::play(const QString& language)
 {

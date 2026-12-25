@@ -23,6 +23,7 @@ extern char** environ;
 
 #include "cli/commands.h"
 #include "core/schema.h"
+#include "core/ascii.h"
 #include "core/sync/engine.h"
 #include "core/sync/protocol.h"
 
@@ -604,10 +605,10 @@ int cmdAttach(Library& lib, Args& args)
 bool hasScheme(const std::string& url)
 {
     auto colon = url.find(':');
-    if (colon == std::string::npos || colon == 0 || !std::isalpha((unsigned char)url[0]))
+    if (colon == std::string::npos || colon == 0 || !ascii::isalpha((unsigned char)url[0]))
         return false;
     return std::all_of(url.begin(), url.begin() + colon,
-                       [](char c) { return std::isalnum((unsigned char)c) || c == '+' || c == '-' || c == '.'; });
+                       [](char c) { return ascii::isalnum((unsigned char)c) || c == '+' || c == '-' || c == '.'; });
 }
 
 int cmdAttachUrl(Library& lib, Args& args)
@@ -785,7 +786,7 @@ std::string colorValue(const std::string& spec)
         if (toLower(spec) == toLower(c.name))
             return c.hex;
     bool hex = spec.size() == 7 && spec[0] == '#' &&
-               std::all_of(spec.begin() + 1, spec.end(), [](char c) { return std::isxdigit((unsigned char)c); });
+               std::all_of(spec.begin() + 1, spec.end(), [](char c) { return ascii::isxdigit((unsigned char)c); });
     if (!hex) {
         std::string names;
         for (auto& c : schema::kAnnotationColors)

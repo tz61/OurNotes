@@ -14,6 +14,7 @@
 
 #include "cli/commands.h"
 #include "core/fulltext.h"
+#include "core/ascii.h"
 #include "core/links.h"
 #include "core/schema.h"
 #include "pdf/document.h"
@@ -103,7 +104,7 @@ std::u32string folded(const std::string& utf8)
         bool space = cp == U' ' || cp == U'\t' || cp == U'\n' || cp == U'\r' || cp == 0xa0;
         if (space && (out.empty() || out.back() == U' '))
             continue;
-        out += space ? U' ' : cp < 0x80 ? char32_t(std::tolower(int(cp))) : char32_t(std::towlower(wint_t(cp)));
+        out += space ? U' ' : cp < 0x80 ? char32_t(ascii::tolower(int(cp))) : char32_t(std::towlower(wint_t(cp)));
     }
     while (!out.empty() && out.back() == U' ')
         out.pop_back();
@@ -123,7 +124,7 @@ Reading reading(const pdf::PageText& page)
     for (int i = 0; i < (int)page.chars.size(); ++i) {
         char32_t c = page.chars[i].c;
         if (i > 0 && page.chars[i].line != page.chars[i - 1].line) {
-            if (!r.text.empty() && r.text.back() == U'-' && c < 0x80 && std::islower(int(c))) {
+            if (!r.text.empty() && r.text.back() == U'-' && c < 0x80 && ascii::islower(int(c))) {
                 r.text.pop_back();  // (hyphen-ated)
                 r.at.pop_back();
             } else if (!r.text.empty() && r.text.back() != U' ') {
@@ -134,7 +135,7 @@ Reading reading(const pdf::PageText& page)
         bool space = c == U' ' || c == U'\t' || c == 0xa0;
         if (space && (r.text.empty() || r.text.back() == U' '))
             continue;
-        r.text += space ? U' ' : c < 0x80 ? char32_t(std::tolower(int(c))) : char32_t(std::towlower(wint_t(c)));
+        r.text += space ? U' ' : c < 0x80 ? char32_t(ascii::tolower(int(c))) : char32_t(std::towlower(wint_t(c)));
         r.at.push_back(i);
     }
     return r;

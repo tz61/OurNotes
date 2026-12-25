@@ -1,5 +1,6 @@
 #pragma once
 
+#include <QLocale>
 #include <QString>
 #include <QStringList>
 #include <QTextDocument>
@@ -16,6 +17,15 @@ inline QString qs(const std::string& s) { return QString::fromStdString(s); }
 inline std::string ss(const QString& s) { return s.toStdString(); }
 inline QString qpath(const fs::path& p) { return QString::fromStdString(pathString(p)); }
 inline fs::path fspath(const QString& s) { return u8path(s.toStdString()); }
+// "2.7 GB", counted as the system's own settings count: by thousands, but on Windows and Linux by 1024
+inline QString dataSize(int64_t bytes)
+{
+#if defined(Q_OS_DARWIN) || defined(Q_OS_ANDROID)
+    return QLocale().formattedDataSize(bytes, 1, QLocale::DataSizeSIFormat);
+#else
+    return QLocale().formattedDataSize(bytes, 1, QLocale::DataSizeTraditionalFormat);
+#endif
+}
 inline QString jqs(const Json& j, const char* key) { return qs(jstr(j, key)); }
 
 inline QStringList toQStringList(const std::vector<std::string>& v)

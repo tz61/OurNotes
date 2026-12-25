@@ -46,11 +46,73 @@ void sendJson(httplib::Response& res, int status, const Json& j)
 
 void refuse(httplib::Response& res, int status, const std::string& why) { sendJson(res, status, Json{{"error", why}}); }
 
+// Opens the link that its own address has after '#': <library>/<key>?page=3. Browsers do not send
+// that part, so neither this server nor a proxy hears what is read. It leads into OurNotes alone.
+constexpr const char* kOpenPage = R"html(<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="robots" content="noindex">
+<title>Open in OurNotes</title>
+<style>
+:root { color-scheme: light dark; }
+body { margin: 0; min-height: 100vh; display: flex; align-items: center; justify-content: center; font: 17px/1.5 system-ui, sans-serif; background: Canvas; color: CanvasText; }
+main { padding: 24px; text-align: center; max-width: 21em; }
+a { display: inline-block; padding: 13px 26px; border-radius: 14px; background: #2f5bd8; color: #fff; text-decoration: none; font-weight: 600; }
+p { margin: 20px 0 0; font-size: 15px; opacity: .65; }
+</style>
+<main>
+<a id="open" hidden>Open in OurNotes</a>
+<p id="about">This link does not lead to anything in OurNotes.</p>
+</main>
+<script>
+const to = location.hash.slice(1);
+if (/^[\w.~%-]+\/[A-Z0-9]{8}(\?[\w.~%=&,-]*)?$/.test(to)) {
+  const link = document.getElementById("open");
+  link.href = "ournotes://item/" + to;
+  link.hidden = false;
+  document.getElementById("about").textContent = "If nothing opens: OurNotes has to be on this device, and some apps' own browsers do not open it. Their menu has \u201cOpen in browser\u201d.";
+  location.href = link.href;
+}
+</script>
+</html>
+)html";
+
+std::string asPattern(const std::string& path)  // (the server matches paths with regular expressions)
+{
+    std::string out;
+    for (char c : path) {
+        if (std::string_view(".^$|()[]{}*+?\\").find(c) != std::string_view::npos)
+            out += '\\';
+        out += c;
+    }
+    return out;
+}
+
+// "https://example.org/o" -> its path "/o/" and the address links begin with; throws on one that is none
+struct OpenPage {
+    std::string path, links;
+    explicit OpenPage(std::string url)
+    {
+        if (url.empty())
+            return;
+        if (url.back() != '/')
+            url += '/';
+        const auto host = url.find("://");
+        const auto from = host == std::string::npos ? host : url.find('/', host + 3);
+        if ((!startsWith(url, "https://") && !startsWith(url, "http://")) || from == host + 3 || url.find_first_of("?#()<>\" ") != std::string::npos)
+            throw Error("--links should be the address of a page, such as https://example.org/o/");
+        path = url.substr(from);
+        links = url + "#";
+    }
+};
+
 } // namespace
 
 struct McpHttpServer::State {
     CommandMap& commands;
     McpHttpOptions options;
+    const OpenPage page;
 
     struct Known {
         std::string user;
@@ -62,7 +124,7 @@ struct McpHttpServer::State {
     std::mutex work;
     std::map<std::string, Clock::time_point> synced;  // by user
 
-    State(CommandMap& c, McpHttpOptions o) : commands(c), options(std::move(o)) {}
+    State(CommandMap& c, McpHttpOptions o) : commands(c), options(std::move(o)), page(options.links) {}
 
     // Whose token it is; empty: nobody's. Throws when the server cannot be asked.
     std::string userOf(const std::string& token)
@@ -215,6 +277,7 @@ struct McpHttpServer::State {
         o.dataDir = folder(user);
         o.write = true;
         o.remote = true;
+        o.links = page.links;
         auto open = [&] {
             fs::create_directories(o.dataDir);
             auto lib = std::make_unique<Library>(o.dataDir);
@@ -366,6 +429,13 @@ void McpHttpServer::mount(httplib::Server& server)
     };
     server.Get("/mcp", only);
     server.Delete("/mcp", only);
+    if (!s->page.path.empty())
+        server.Get(asPattern(s->page.path), [](const httplib::Request&, httplib::Response& res) {
+            res.set_header("Content-Security-Policy", "default-src 'none'; style-src 'unsafe-inline'; script-src 'unsafe-inline'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'");
+            res.set_header("Referrer-Policy", "no-referrer");
+            res.set_header("Cache-Control", "public, max-age=3600");
+            res.set_content(kOpenPage, "text/html; charset=utf-8");
+        });
 }
 
 // --- the command -----------------------------------------------------------------------------------
@@ -388,9 +458,10 @@ int serveMcpHttp(Args& args)
     McpHttpOptions options;
     options.server = args.option("--server");
     options.verifyTls = !args.flag("--insecure");
+    options.links = args.option("--links");
     options.log = true;
     if (port < 1 || port > 65535 || options.server.empty() || args.option("--data-dir").empty()) {
-        std::cerr << "usage: ournotes-cli mcp --http [HOST:]PORT --server URL [--insecure] --data-dir DIR\n"
+        std::cerr << "usage: ournotes-cli mcp --http [HOST:]PORT --server URL [--insecure] [--links URL] --data-dir DIR\n"
                      "       (DIR: for copies of the users' libraries, not a library; see docs/mcp.md)\n";
         return 1;
     }

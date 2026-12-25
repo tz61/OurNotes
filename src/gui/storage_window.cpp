@@ -32,7 +32,7 @@ namespace {
 QString bytes(const Json& j, const char* key = nullptr)
 {
     auto v = key ? j.value(key, Json(0)) : j;
-    return QLocale().formattedDataSize(v.is_number() ? v.get<int64_t>() : 0, 1, QLocale::DataSizeTraditionalFormat);
+    return dataSize(v.is_number() ? v.get<int64_t>() : 0);
 }
 
 QString number(const Json& j, const char* key)

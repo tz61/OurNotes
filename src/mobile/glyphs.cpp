@@ -136,7 +136,8 @@ QImage glyph(const QString& name, const QColor& color, QSize size)
     p.setRenderHint(QPainter::Antialiasing);
     p.setOpacity(color.alphaF());
     renderer.render(&p, QRectF(QPointF(0, 0), image.size()));
-    return image;
+    p.end();
+    return image.copy();  // (one that was painted on keeps what painted it, larger than itself)
 }
 
 QStringList glyphNames() { return glyphs().keys(); }

@@ -1,11 +1,14 @@
 #include "pdf/document.h"
 
+#include "core/ascii.h"
+
 #include <cctype>
 #include <cstdlib>
 #include <algorithm>
 #include <cmath>
 #include <cstdio>
 #include <list>
+#include <map>
 #include <mutex>
 #include <optional>
 
@@ -31,7 +34,7 @@ fz_rect toFz(const Rect& r) { return fz_make_rect(r.x0, r.y0, r.x1, r.y1); }
 bool isWordChar(uint32_t c)
 {
     if (c < 0x80)
-        return std::isalnum((int)c) || c == '_' || c == '\'' || c == '-';
+        return ascii::isalnum((int)c) || c == '_' || c == '\'' || c == '-';
     return c != 0xA0 && c != 0x2013 && c != 0x2014 && c != 0x201C && c != 0x201D;
 }
 
@@ -175,6 +178,34 @@ int PageText::hitTest(Point p, bool nearest) const
     return bestChar;
 }
 
+Rect PageText::column(Point p) const
+{
+    std::vector<const TextLine*> near;
+    for (auto& l : lines)
+        if (!l.vertical && l.box.width() > 20 && l.box.x0 - 6 <= p.x && l.box.x1 + 6 >= p.x && std::abs((l.box.y0 + l.box.y1) / 2 - p.y) < 240)
+            near.push_back(&l);
+    if (near.empty())
+        return {};
+    // Where most of them begin (the more of it, the longer it is); a title over two columns is one of few
+    std::map<int, float> begins;
+    for (auto* l : near)
+        begins[(int)std::lround(l->box.x0 / 4)] += l->box.width();
+    const auto most = std::max_element(begins.begin(), begins.end(), [](auto& a, auto& b) { return a.second < b.second; });
+    const float left = most->first * 4.0f - 2;
+    std::vector<float> ends;
+    for (auto* l : near)
+        if (std::abs(l->box.x0 - left) < 24)
+            ends.push_back(l->box.x1);
+    std::sort(ends.begin(), ends.end());
+    Rect out{left, p.y, ends[(ends.size() - 1) * 9 / 10], p.y};
+    for (auto& l : lines)  // its other lines, also short ones, set in, or far from there
+        if (!l.vertical && l.box.x0 > out.x0 - 24 && l.box.x1 < out.x1 + 24) {
+            out.y0 = std::min(out.y0, l.box.y0);
+            out.y1 = std::max(out.y1, l.box.y1);
+        }
+    return out;
+}
+
 std::string PageText::textOf(int from, int to) const
 {
     if (from > to)
@@ -186,7 +217,7 @@ std::string PageText::textOf(int from, int to) const
         if (i > from && chars[i].line != chars[i - 1].line) {
             uint32_t prev = chars[i - 1].c;
             uint32_t next = chars[i].c;
-            bool hyphen = (prev == '-' || prev == 0xAD) && next < 0x80 && std::islower((int)next);
+            bool hyphen = (prev == '-' || prev == 0xAD) && next < 0x80 && ascii::islower((int)next);
             if (hyphen) {
                 while (!out.empty() && (out.back() == '-'))
                     out.pop_back();
@@ -1180,7 +1211,7 @@ bool isDigit(uint32_t c) { return c >= '0' && c <= '9'; }
 // A letter or digit, of any script (not a sign: + or the like comes before a bracket too)
 bool isAlphanumeric(uint32_t c)
 {
-    return c < 0x80 ? std::isalnum((int)c) != 0 : c >= 0xC0 && c < 0x2000 && c != 0xD7 && c != 0xF7;
+    return c < 0x80 ? ascii::isalnum((int)c) != 0 : c >= 0xC0 && c < 0x2000 && c != 0xD7 && c != 0xF7;
 }
 
 // A number's digits from chars[i] on, i moved past them: 0 if there are none or too many
@@ -1200,8 +1231,8 @@ bool isReferencesHeading(const PageText& text, const TextLine& line)
         return false;
     std::string letters;
     for (int i = line.first; i < line.first + line.count; ++i)
-        if (uint32_t c = text.chars[i].c; c < 128 && std::isalpha((int)c))
-            letters += (char)std::tolower((int)c);
+        if (uint32_t c = text.chars[i].c; c < 128 && ascii::isalpha((int)c))
+            letters += (char)ascii::tolower((int)c);
     letters.erase(0, letters.find_first_not_of("ivx"));  // (a section's number)
     return letters == "references" || letters == "bibliography" || letters == "referencesandnotes" ||
            letters == "literaturecited";

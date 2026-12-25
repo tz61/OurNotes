@@ -144,10 +144,13 @@ QString Translator::intoName() const
 
 QVariantList Translator::languages() const
 {
-    QVariantList out;
-    for (auto& l : formats::translationLanguages())
-        out << QVariantMap{{"code", QString::fromUtf8(l.code)}, {"name", QString::fromUtf8(l.name)}};
-    return out;
+    static const QVariantList list = [] {  // (once: QML asks for it again for each of its entries)
+        QVariantList out;
+        for (auto& l : formats::translationLanguages())
+            out << QVariantMap{{"code", QString::fromUtf8(l.code)}, {"name", QString::fromUtf8(l.name)}};
+        return out;
+    }();
+    return list;
 }
 
 static QVariantMap told(const std::optional<gui::TranslationAllowance>& a)

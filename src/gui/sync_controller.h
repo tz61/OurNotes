@@ -55,6 +55,8 @@ public slots:
     // Before this controller goes while the program stays: its connection for others' changes is
     // closed without waiting (ten seconds, while a server is not reached).
     void stopWatching();
+    // A phone's app is behind others: nothing is looked for by itself until it is back
+    void rest(bool on);
     // Download one attachment file from the sync target (on-demand file mode).
     void downloadFile(qint64 libraryId, const QString& key);
     // Delete an empty library on the sync target (not here): remoteLibraryDeleted tells how
@@ -94,6 +96,7 @@ private:
     bool pendingAfterRun_ = false;
     std::unique_ptr<sync::SyncHistory> history_;
     std::unique_ptr<sync::ChangeWatcher> watcher_;
+    bool resting_ = false;
 };
 
 } // namespace on::gui

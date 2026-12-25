@@ -92,6 +92,7 @@ void ReadAloud::setDocument(pdf::Document* doc)
 {
     stop();
     doc_ = doc;
+    column_ = {-1, {}};
     ended_.reset();
     spoken_.clear();
     sentences_.clear();
@@ -629,6 +630,21 @@ void ReadAloud::step(int by)
     if (held_)
         hush();
     put(*to);
+}
+
+ReadAloud::Place ReadAloud::column() const
+{
+    const auto now = word();
+    if (now.empty() || !doc_)
+        return {-1, {}};
+    const auto& at = now.front();
+    if (column_.page == at.page && column_.box.contains(at.box.center()))
+        return column_;
+    const auto c = at.box.center();
+    column_ = {-1, {}};
+    if (const auto r = doc_->text(at.page).column({(float)c.x(), (float)c.y()}); r.width() > 0)
+        column_ = {at.page, boxOf(r).united(at.box)};
+    return column_;
 }
 
 std::vector<ReadAloud::Place> ReadAloud::word() const

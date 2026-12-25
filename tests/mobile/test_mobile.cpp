@@ -1092,6 +1092,32 @@ TEST_CASE("reader: a PDF is read aloud: a bar in the place of the tools, a tap o
     voice->say(12);
     CHECK(QTest::qWaitFor(inSight, 2000));
     QTest::qWait(400);
+    // so far that a column does not fit: the word is kept in the middle, as the page's edges let it be
+    {
+        const qreal was = rig.view()->property("zoom").toReal();
+        auto* flick = rig.find("flick");
+        auto off = [&] {
+            const auto word = reader->spokenWord().value(0).toRectF();
+            const qreal top = rig.view()->property("bars").toBool() ? rig.find("readerBar")->height() : 0;
+            const QPointF to = rig.at(word.center().x(), word.center().y()) - QPointF(rig.window->width() / 2.0, (top + rig.place(bar).top()) / 2);
+            auto one = [&](qreal way, const char* at, const char* size, qreal seen) {
+                const qreal now = flick->property(at).toReal(), end = flick->property(size).toReal() - seen;
+                return way > 0 ? std::min(way, end - now) : std::max(way, -now);
+            };
+            return std::hypot(one(to.x(), "contentX", "contentWidth", flick->width()), one(to.y(), "contentY", "contentHeight", flick->height()));
+        };
+        QMetaObject::invokeMethod(rig.view(), "zoomAt", Q_ARG(QVariant, 200), Q_ARG(QVariant, 400), Q_ARG(QVariant, was * 2.2));
+        for (int i = 0; i < 4; ++i) {
+            voice->say(5);
+            CHECK(QTest::qWaitFor([&] { return off() < 12; }, 3000));
+        }
+        rig.shot("read-aloud-close-up");
+        QMetaObject::invokeMethod(rig.view(), "zoomAt", Q_ARG(QVariant, 200), Q_ARG(QVariant, 400), Q_ARG(QVariant, was));
+        QTest::qWait(300);
+        voice->say(2);
+        CHECK(QTest::qWaitFor(inSight, 2000));
+        QTest::qWait(400);
+    }
     // scrolled away by a finger: it stays there, until a button of the bar is touched
     rig.drag({200, 250}, {200, 700}, 8, 60);
     rig.drag({200, 250}, {200, 700}, 8, 60);
@@ -4649,6 +4675,29 @@ TEST_CASE("memory" * doctest::skip())
     say("library");
 }
 
+// How long pages take to be made: test_mobile -tc="timing: pages" -ns
+TEST_CASE("timing: pages" * doctest::skip())
+{
+    Rig rig;
+    rig.config.set("/sync/targets", Json::array());
+    auto* stack = rig.window->findChild<QObject*>("stack");
+    for (int i = 0; i < qEnvironmentVariableIntValue("OURNOTES_TIMES"); ++i) {  // (to look at with a debugger)
+        QMetaObject::invokeMethod(rig.window, "openSettings");
+        QMetaObject::invokeMethod(rig.window, "back");
+        QTest::qWait(1);
+    }
+    for (const char* page : {"SettingsPage", "ToolsPage", "SettingsPage", "StoragePage", "SettingsPage"}) {
+        QElapsedTimer t;
+        t.start();
+        QMetaObject::invokeMethod(rig.window, "openTool", Q_ARG(QVariant, page), Q_ARG(QVariant, QVariant()));
+        const auto made = t.nsecsElapsed() / 1e6;
+        QTest::qWait(700);
+        std::printf("%-16s %.1f ms, %d objects\n", page, made, (int)stack->property("currentItem").value<QQuickItem*>()->findChildren<QObject*>().size());
+        QMetaObject::invokeMethod(rig.window, "back");
+        QTest::qWait(700);
+    }
+}
+
 // Touches, writing and changes at random, to find what breaks: nothing may crash or complain.
 // OURNOTES_FUZZ=<seed> OURNOTES_FUZZ_SECONDS=<60> OURNOTES_DEMO=<a library's directory, copied
 // first> test_mobile -tc=fuzz -ns
@@ -4978,6 +5027,70 @@ void openTool(Rig& rig, const char* row, const char* page)
 } // namespace
 
 static QStringList crowded(QQuickWindow* window, qreal cut);
+
+TEST_CASE("reader: a PDF read aloud goes on behind other apps, from page to page, as it does in front")
+{
+    FakeSpeaker::InTests fake;
+    Rig rig;
+    const auto pdf = denseWords(rig, 4);
+    auto heard = [&](bool behind) {
+        rig.openPdf(pdf);
+        QMetaObject::invokeMethod(rig.view(), "goToPage", Q_ARG(QVariant, 0));
+        REQUIRE(rig.reader->reading()->start(0, 0));
+        auto* voice = FakeSpeaker::last();
+        REQUIRE(voice);
+        if (behind) {
+            emit qApp->applicationStateChanged(Qt::ApplicationInactive);
+            emit qApp->applicationStateChanged(Qt::ApplicationSuspended);
+            QTest::qWait(80);
+        }
+        QStringList words;
+        std::set<int> pages;
+        for (int i = 0; i < 20000 && rig.reader->voice() != Reader::Silent && voice->next(); ++i) {
+            if (rig.reader->voice() == Reader::Silent)
+                break;
+            words << rig.reader->reading()->text();
+            for (auto& place : rig.reader->reading()->word())
+                pages.insert(place.page);
+            if (behind && words.size() % 97 == 0) {  // (paused and gone on with, on the locked screen)
+                rig.reader->reading()->pause();
+                rig.reader->reading()->resume();
+            }
+        }
+        CHECK(pages == std::set<int>{0, 1, 2, 3});
+        if (behind) {
+            CHECK(rig.reader->imageBytes() < 1 << 20);
+            emit qApp->applicationStateChanged(Qt::ApplicationActive);
+            CHECK(QTest::qWaitFor([&] { return !rig.reader->pageImage(0).isNull(); }));
+        }
+        rig.reader->reading()->stop();
+        QMetaObject::invokeMethod(rig.window, "back");
+        QTest::qWait(450);
+        return words;
+    };
+    const auto before = heard(false);
+    CHECK(before.size() > 100);
+    CHECK(heard(true).size() >= before.size());
+}
+
+TEST_CASE("the first pages in a list are held as large as they are seen, not larger")
+{
+    Rig rig;
+    std::string pdf;
+    rig.addPaper("The paper", 2, &pdf);
+    std::function<QQuickItem*(QQuickItem*)> picture = [&](QQuickItem* in) -> QQuickItem* {
+        if (in->property("source").toUrl().toString().startsWith("image://cover/") && in->implicitWidth() > 0 && in->isVisible())
+            return in;
+        for (auto* child : in->childItems())
+            if (auto* found = picture(child))
+                return found;
+        return nullptr;
+    };
+    QQuickItem* cover = nullptr;
+    REQUIRE(QTest::qWaitFor([&] { return (cover = picture(rig.window->contentItem())) != nullptr; }));
+    CHECK(std::abs(cover->implicitWidth() - cover->width()) <= 1);
+    CHECK(std::abs(cover->implicitHeight() - cover->height()) <= 1);
+}
 
 TEST_CASE("settings: with which voice PDFs are read aloud: this device's, or for each language one of Google's, which says a few words")
 {

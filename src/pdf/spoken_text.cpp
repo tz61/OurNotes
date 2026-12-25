@@ -1,5 +1,7 @@
 #include "pdf/spoken_text.h"
 
+#include "core/ascii.h"
+
 #include <algorithm>
 #include <cctype>
 #include <cmath>
@@ -17,7 +19,7 @@ bool isDigit(uint32_t c) { return c >= '0' && c <= '9'; }
 bool isGreek(uint32_t c) { return (c >= 0x370 && c <= 0x3FF) || c == 0xB5; }
 bool isLatin(uint32_t c)
 {
-    return (c < 0x80 && std::isalpha((int)c)) || (c >= 0xC0 && c <= 0x24F && c != 0xD7 && c != 0xF7) || (c >= 0x1E00 && c <= 0x1EFF);
+    return (c < 0x80 && ascii::isalpha((int)c)) || (c >= 0xC0 && c <= 0x24F && c != 0xD7 && c != 0xF7) || (c >= 0x1E00 && c <= 0x1EFF);
 }
 bool isKana(uint32_t c) { return (c >= 0x3041 && c <= 0x30FF && c != 0x30FB) || (c >= 0x31F0 && c <= 0x31FF); }
 // Written without spaces between its words: each letter is a word here
@@ -32,7 +34,7 @@ bool isLetter(uint32_t c)
 bool isLower(uint32_t c)
 {
     if (c < 0x80)
-        return std::islower((int)c);
+        return ascii::islower((int)c);
     return (c >= 0xDF && c <= 0xFF && c != 0xF7) || (c >= 0x100 && c < 0x180 && c % 2) || (c >= 0x3B1 && c <= 0x3C9) || (c >= 0x430 && c <= 0x45F);
 }
 bool isUpper(uint32_t c) { return isLatin(c) && !isLower(c); }
@@ -160,8 +162,8 @@ std::string lettersOf(const PageText& text, const TextLine& line)
 {
     std::string out;
     for (int i = line.first; i < line.first + line.count; ++i)
-        if (uint32_t c = text.chars[i].c; c < 0x80 ? std::isalpha((int)c) : isLetter(c))
-            appendUtf8(out, c < 0x80 ? (uint32_t)std::tolower((int)c) : c);
+        if (uint32_t c = text.chars[i].c; c < 0x80 ? ascii::isalpha((int)c) : isLetter(c))
+            appendUtf8(out, c < 0x80 ? (uint32_t)ascii::tolower((int)c) : c);
     return out;
 }
 
@@ -301,7 +303,7 @@ void weigh(const PageText& text, Row& row)
                 ++letters;
                 small += ch.size < 0.82f * row.size && !isUpper(ch.c);
                 if (ch.c < 0x80)
-                    word += (char)std::tolower((int)ch.c);
+                    word += (char)ascii::tolower((int)ch.c);
             } else if (isDigit(ch.c)) {
                 ++digits;
             } else if (isOperator(ch.c) || isOdd(ch.c)) {
@@ -425,7 +427,7 @@ bool isCaption(const PageText& text, const Row& row)
         size_t i = std::char_traits<char>::length(name);
         while (i < s.size() && (s[i] == ' ' || s[i] == '.' || s[i] == '\xC2' || s[i] == '\xA0'))
             ++i;
-        return i < s.size() && (std::isdigit((unsigned char)s[i]) || s[i] == 'I' || s[i] == 'V' || s[i] == 'X' || s[i] == 'S' || s[i] == 'A' || s[i] == 'F' || s[i] == 'T');
+        return i < s.size() && (ascii::isdigit((unsigned char)s[i]) || s[i] == 'I' || s[i] == 'V' || s[i] == 'X' || s[i] == 'S' || s[i] == 'A' || s[i] == 'F' || s[i] == 'T');
     }
     return false;
 }
@@ -442,7 +444,7 @@ bool isStep(const PageText& text, const Row& row)
 {
     auto s = startOf(text, row, 5);
     const size_t i = s.find_first_not_of("0123456789");
-    return i != 0 && i != std::string::npos && i <= 3 && s[i] == ':' && (i + 1 == s.size() || !std::isdigit((unsigned char)s[i + 1]));
+    return i != 0 && i != std::string::npos && i <= 3 && s[i] == ':' && (i + 1 == s.size() || !ascii::isdigit((unsigned char)s[i + 1]));
 }
 
 bool isStop(uint32_t c) { return c == '.' || c == '!' || c == '?' || isCjkStop(c); }
@@ -505,7 +507,7 @@ std::string lowered(const std::string& s)
 {
     std::string out;
     for (unsigned char c : s)
-        out += c < 0x80 ? (char)std::tolower(c) : (char)c;
+        out += c < 0x80 ? (char)ascii::tolower(c) : (char)c;
     return out;
 }
 
@@ -611,12 +613,12 @@ void Teller::dropCitations()
                 size_t to = std::min(all.find(';', from), all.size());
                 auto part = trim(all.substr(from, to - from));
                 from = to + 1;
-                if (part.size() > 1 && std::islower((unsigned char)part.back()) && std::isdigit((unsigned char)part[part.size() - 2]))
+                if (part.size() > 1 && ascii::islower((unsigned char)part.back()) && ascii::isdigit((unsigned char)part[part.size() - 2]))
                     part.pop_back();
                 const size_t size = part.size();
-                cited = size > 6 && size < 140 && std::all_of(part.end() - 4, part.end(), [](unsigned char c) { return std::isdigit(c); }) &&
+                cited = size > 6 && size < 140 && std::all_of(part.end() - 4, part.end(), [](unsigned char c) { return ascii::isdigit(c); }) &&
                         (part[size - 4] == '1' || part[size - 4] == '2') && (part[size - 5] == ' ' || part[size - 5] == ',') &&
-                        std::any_of(part.begin(), part.end() - 5, [](unsigned char c) { return std::isupper(c) || c >= 0x80; }) &&
+                        std::any_of(part.begin(), part.end() - 5, [](unsigned char c) { return ascii::isupper(c) || c >= 0x80; }) &&
                         (part.find(',') != std::string::npos || part.find("et al") != std::string::npos);
             }
             if (!cited)
@@ -746,8 +748,8 @@ Kind Teller::kindOf(const Token& t) const
         return Kind::Word;
     if (bracket > 0 && a < b) {  // exp(x)
         std::string name;
-        for (size_t i = a; i < b && t.letters[i].c < 0x80 && std::isalpha((int)t.letters[i].c); ++i)
-            name += (char)std::tolower((int)t.letters[i].c);
+        for (size_t i = a; i < b && t.letters[i].c < 0x80 && ascii::isalpha((int)t.letters[i].c); ++i)
+            name += (char)ascii::tolower((int)t.letters[i].c);
         if (functionNames().count(name))
             return Kind::Formula;
     }
@@ -980,7 +982,7 @@ void Teller::ends()
         auto& w = out_[i];
         // (a list's "1." goes with what it is before, a heading's "II." as well)
         const bool label = (i == 0 || out_[i - 1].ends) && i + 1 < out_.size() && w.text.size() <= 5 && w.text.back() == '.' &&
-                           (std::all_of(w.text.begin(), w.text.end() - 1, [](unsigned char c) { return std::isdigit(c) || c == '.'; }) ||
+                           (std::all_of(w.text.begin(), w.text.end() - 1, [](unsigned char c) { return ascii::isdigit(c) || c == '.'; }) ||
                             w.text.find_first_not_of("IVX") == w.text.size() - 1 || w.text.size() == 2);
         if (label)
             w.ends = false;
@@ -1006,9 +1008,9 @@ void Teller::ends()
         if (i + 1 < out_.size()) {
             auto& next = out_[i + 1].text;
             size_t k = 0;
-            while (k < next.size() && !std::isalnum((unsigned char)next[k]) && (unsigned char)next[k] < 0x80)
+            while (k < next.size() && !ascii::isalnum((unsigned char)next[k]) && (unsigned char)next[k] < 0x80)
                 ++k;
-            if (k < next.size() && std::islower((unsigned char)next[k]))
+            if (k < next.size() && ascii::islower((unsigned char)next[k]))
                 continue;
         }
         if (has(".")) {
@@ -1016,7 +1018,7 @@ void Teller::ends()
             const size_t from = core.find_last_of("([\"'");
             if (from != std::string::npos)
                 core = core.substr(from + 1);
-            if (shortened.count(lowered(core)) || (i + 1 < out_.size() && !core.empty() && std::isupper((unsigned char)core.back()) &&
+            if (shortened.count(lowered(core)) || (i + 1 < out_.size() && !core.empty() && ascii::isupper((unsigned char)core.back()) &&
                  (core.size() == 1 || core[core.size() - 2] == '.' || core[core.size() - 2] == '-')))
                 continue;
         }
@@ -1149,7 +1151,7 @@ std::vector<SpokenWord> Teller::tell(const std::vector<int>& rows, bool* broken)
             const auto first = lowered(before.text.substr(0, before.text.find_last_not_of("-\xAD\xC2\x90\x80\xE2") + 1));
             std::string core;
             for (unsigned char c : words) {
-                if (!std::isalpha(c) && c < 0x80)
+                if (!ascii::isalpha(c) && c < 0x80)
                     break;
                 core += (char)c;
             }
@@ -1198,8 +1200,8 @@ Tongue tongueOf(const PageText& text)
         latin += isLatin(ch.c);
         kana += isKana(ch.c);
         han += isCjk(ch.c) && !isKana(ch.c);
-        if (ch.c < 0x80 && std::isalpha((int)ch.c)) {
-            word += (char)std::tolower((int)ch.c);
+        if (ch.c < 0x80 && ascii::isalpha((int)ch.c)) {
+            word += (char)ascii::tolower((int)ch.c);
         } else {
             common += (int)english.count(word);
             word.clear();

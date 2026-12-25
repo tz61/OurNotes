@@ -2,6 +2,7 @@
 
 #include <QFrame>
 #include <QMap>
+#include <QTimer>
 #include <QWidget>
 
 #include <functional>
@@ -112,8 +113,14 @@ signals:
     void addToNote(const on::Json& data);
     void referenceCopied(const on::Json& data);  // "Copy Reference"
 
+protected:
+    void showEvent(QShowEvent* e) override;
+
 private:
     void applyFilter();
+    bool passes(const Json& annotation) const;
+    void makeCards(int most, int ms, const QString& until = {});
+    void makeCardsUntil(const QString& key);
 
     QLineEdit* search_;
     QWidget* colorBar_;
@@ -122,7 +129,10 @@ private:
     QWidget* container_;
     QVBoxLayout* list_;
     QLabel* empty_;
-    QMap<QString, AnnotationCard*> cards_;
+    std::vector<Json> annotations_;  // all, in their order
+    bool editable_ = true;
+    QMap<QString, AnnotationCard*> cards_;  // of the first of them, until all are made
+    QTimer more_;                           // makes the others, a few at a time
     bool notesAvailable_ = true;
     QString selected_;
 };

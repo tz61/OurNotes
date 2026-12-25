@@ -6,6 +6,7 @@
 #include <map>
 
 #include "core/schema.h"
+#include "core/ascii.h"
 #include "core/util.h"
 #include "formats/common.h"
 
@@ -264,7 +265,7 @@ Json recordToItem(const Record& r)
         } else if (tag == "SN") {
             std::string digits;
             for (char c : value)
-                if (std::isdigit((unsigned char)c) || c == 'X' || c == 'x')
+                if (ascii::isdigit((unsigned char)c) || c == 'X' || c == 'x')
                     digits += c;
             bool issn = digits.size() == 8;
             if (issn || !setField(item, "ISBN", value))
@@ -360,7 +361,7 @@ std::vector<Json> importRis(const std::string& text)
         if (parseTagLine(line, tag, value)) {
             if (tag == "TY") {
                 std::transform(value.begin(), value.end(), value.begin(),
-                               [](char c) { return (char)std::toupper((unsigned char)c); });
+                               [](char c) { return (char)ascii::toupper((unsigned char)c); });
                 records.push_back(Record{value, {}});
                 open = true;
             } else if (tag == "ER") {

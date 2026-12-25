@@ -10,8 +10,8 @@ Item {
     implicitHeight: size
     Image {
         anchors.fill: parent
-        // (as many pixels as the screen has: lines stay sharp)
-        sourceSize: Qt.size(Math.round(icon.size * Screen.devicePixelRatio), Math.round(icon.size * Screen.devicePixelRatio))
+        // (Qt asks for as many pixels as the screen has: lines stay sharp)
+        sourceSize: Qt.size(icon.size, icon.size)
         source: icon.name === "" ? "" : "image://icon/" + icon.name + "/" + String(icon.color).slice(1)
     }
 }

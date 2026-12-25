@@ -68,20 +68,21 @@ void Session::open()
                 window->releaseResources();
                 engine->collectGarbage();
                 engine->trimComponentCache();
-                gui::releaseFreedMemory();
+                releaseFontTables();
+                gui::giveBackMemory();
             };
-            if (!window->isExposed()) {
-                letGo();  // (Android: nothing runs any more once this has been told)
-                return;
-            }
             auto stillAway = [] { return QGuiApplication::applicationState() == Qt::ApplicationSuspended; };
-            QTimer::singleShot(50, window, [letGo, stillAway] {  // once the window has heard that it is not seen
-                if (stillAway())
-                    letGo();
-            });
+            if (!window->isExposed())
+                letGo();  // (Android: nothing runs any more once this has been told)
+            else
+                QTimer::singleShot(50, window, [letGo, stillAway] {  // once the window has heard that it is not seen
+                    if (stillAway())
+                        letGo();
+                });
 #ifdef Q_OS_IOS
-            dropScreenBuffers(window, [stillAway] {
-                gui::releaseFreedMemory();
+            dropScreenBuffers(window, [stillAway] {  // (whichever of the two it heard first)
+                if (stillAway())
+                    gui::giveBackMemory();
                 return stillAway();
             });
 #endif

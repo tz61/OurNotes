@@ -27,6 +27,7 @@ public class Voice {
     static native void finished(long to, int id);
     static native void failed(long to, boolean none);  // none: there is no voice at all
     static native void interrupted(long to);
+    static native void commanded(long to, boolean play);
 
     private static class Text {
         int id;
@@ -155,8 +156,12 @@ public class Voice {
             speech.stop();
     }
 
-    // While it is read the screen stays on, and the sound of other apps waits
-    public synchronized void use(boolean on) {
+    // While it is read the screen stays on, and the sound of other apps waits. A PDF (it has a title)
+    // is read behind other apps as well.
+    public synchronized void use(int use, String title) {
+        if (!title.isEmpty())
+            ReadingService.show(context, this, use, title);
+        boolean on = use == ReadingService.READING;
         if (on == reading)
             return;
         reading = on;
@@ -179,13 +184,18 @@ public class Voice {
     }
 
     public synchronized void end() {
-        use(false);
+        use(ReadingService.OFF, "OurNotes");
         to = 0;
         waiting.clear();
         if (speech != null)
             speech.shutdown();
         speech = null;
         ready = false;
+    }
+
+    synchronized void command(boolean play) {
+        if (to != 0)
+            commanded(to, play);
     }
 
     private synchronized void tellInterrupted() {

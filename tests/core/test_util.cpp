@@ -1,8 +1,11 @@
 #include <doctest.h>
 
+#include <clocale>
+
 #include "core/config.h"
 #include "core/hash.h"
 #include "core/schema.h"
+#include "core/ascii.h"
 #include "core/util.h"
 
 using namespace on;
@@ -184,4 +187,25 @@ TEST_CASE("config: signed in to a server again, its target is the one it was")
         CHECK(config.accountId("https://example.org:8642", "bob") != "abcd1234");
     }
     fs::remove_all(dir);
+}
+
+TEST_CASE("letters of other scripts are whole at a text's ends, in the language the program runs in as well")
+{
+    // (as Qt sets it; Apple's isspace() takes the last byte of the first two for a space then)
+    const std::string was = std::setlocale(LC_CTYPE, nullptr);
+    for (const char* language : {"", "en_US.UTF-8", "C.UTF-8", "zh_CN.UTF-8"}) {
+        CAPTURE(language);
+        std::setlocale(LC_CTYPE, language);
+        CHECK(noteTitle("<p>\u8868\u5f81\u5b66\u4e60</p><p>more</p>") == "\u8868\u5f81\u5b66\u4e60");  // "习" ends with A0
+        CHECK(trim(" \u5b66\u4e60\t\n") == "\u5b66\u4e60");
+        CHECK(trim("\u00e0") == "\u00e0");              // C3 A0
+        CHECK(trim("\u8145") == "\u8145");              // E8 85 85
+        CHECK(toLower("\u00c9COLE \u4e60") == "\u00c9cole \u4e60");  // (C3 89: no letter of Latin-1)
+        for (int c = 128; c < 256; ++c) {
+            CHECK_FALSE(ascii::isspace(c));
+            CHECK_FALSE(ascii::isalnum(c));
+            CHECK(ascii::tolower(c) == c);
+        }
+    }
+    std::setlocale(LC_CTYPE, was.c_str());
 }

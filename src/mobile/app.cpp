@@ -149,6 +149,9 @@ App::App(QObject* parent) : QObject(parent), items_(this)
             QMetaObject::invokeMethod(this, [this, state] {
                 if (state != Qt::ApplicationActive)
                     emit left();
+                // (behind other apps it may go on for long, while a PDF is read aloud)
+                if (state == Qt::ApplicationSuspended || state == Qt::ApplicationActive)
+                    sync_.rest(state == Qt::ApplicationSuspended);
                 if (signedIn() && (state == Qt::ApplicationActive || (unsent_ && !sync_.isRunning())))
                     sync_.syncNow();
             }, Qt::QueuedConnection);

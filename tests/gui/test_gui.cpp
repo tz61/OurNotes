@@ -133,6 +133,7 @@
 #include "gui/reader/translation_popup.h"
 #include "gui/update_check.h"
 #include "gui/translation.h"
+#include "gui/voice_trial.h"
 #include "sync/local_transport.h"
 
 using namespace on;
@@ -2996,19 +2997,95 @@ TEST_CASE("pdf view: a minimised window lets go of all but the page in sight, an
     const auto before = view.viewport()->grab().toImage();
     const auto bytes = view.imageBytes();
     REQUIRE(view.renderedPages() >= 1);
-    QHideEvent hide;
-    QSpontaneKeyEvent::setSpontaneous(&hide);  // (as the system tells it)
-    qApp->notify(&view, &hide);  // (sendEvent would say that it was not)
-    REQUIRE(QTest::qWaitFor([&] { return !view.isRendering(); }, 5000));
-    CHECK(view.imageBytes() < bytes);
-    CHECK(view.imageBytes() < (20 << 20));
-    CHECK(view.renderedPages() >= 1);
-    QShowEvent show;
-    QSpontaneKeyEvent::setSpontaneous(&show);
-    qApp->notify(&view, &show);
-    CHECK(view.renderedPages() >= 1);  // (something is seen at once)
-    REQUIRE(QTest::qWaitFor([&] { return view.isRendering() && view.isSharp(); }, 10000));
-    CHECK(view.viewport()->grab().toImage() == before);
+    for (const bool onWindows : {false, true}) {  // (there it is told that it is seen while it is minimised)
+        CAPTURE(onWindows);
+        if (onWindows)
+            view.setWindowState(Qt::WindowMinimized);
+        QHideEvent hide;
+        QSpontaneKeyEvent::setSpontaneous(&hide);  // (as the system tells it)
+        qApp->notify(&view, &hide);  // (sendEvent would say that it was not)
+        if (onWindows) {
+            QShowEvent show;
+            QSpontaneKeyEvent::setSpontaneous(&show);
+            qApp->notify(&view, &show);
+        }
+        REQUIRE(QTest::qWaitFor([&] { return !view.isRendering(); }, 5000));
+        CHECK(view.imageBytes() < bytes);
+        CHECK(view.imageBytes() < (20 << 20));
+        CHECK(view.renderedPages() >= 1);
+        if (onWindows) {
+            view.setWindowState(Qt::WindowNoState);
+        } else {
+            QShowEvent show;
+            QSpontaneKeyEvent::setSpontaneous(&show);
+            qApp->notify(&view, &show);
+        }
+        CHECK(view.renderedPages() >= 1);  // (something is seen at once)
+        REQUIRE(QTest::qWaitFor([&] { return view.isRendering() && view.isSharp(); }, 10000));
+        CHECK(view.viewport()->grab().toImage() == before);
+    }
+}
+
+TEST_CASE("pdf view: a page drawn in parts leaves no line between them, wherever the view is in its window")
+{
+    app();
+    Env env;
+    TempDir tmp;
+    auto file = tmp.path / "black.pdf";
+    {
+        std::string body = "0 0 0 rg 0 0 595 842 re f", pdf = "%PDF-1.4\n";
+        std::vector<size_t> at;
+        for (auto& object : {std::string("<</Type/Catalog/Pages 2 0 R>>"), std::string("<</Type/Pages/Kids[3 0 R]/Count 1>>"),
+                             std::string("<</Type/Page/Parent 2 0 R/MediaBox[0 0 595 842]/Contents 4 0 R>>"),
+                             "<</Length " + std::to_string(body.size()) + ">>stream\n" + body + "\nendstream"}) {
+            at.push_back(pdf.size());
+            pdf += std::to_string(at.size()) + " 0 obj" + object + "endobj\n";
+        }
+        const auto table = pdf.size();
+        pdf += "xref\n0 5\n0000000000 65535 f \n";
+        for (auto offset : at) {
+            char line[32];
+            std::snprintf(line, sizeof line, "%010zu 00000 n \n", offset);
+            pdf += line;
+        }
+        pdf += "trailer<</Size 5/Root 1 0 R>>\nstartxref\n" + std::to_string(table) + "\n%%EOF\n";
+        std::ofstream(file, std::ios::binary) << pdf;
+    }
+#ifndef OURNOTES_TEST_BACKING_STORE
+    MESSAGE("Qt's private headers are not there: the pixels are not compared");
+#else
+    for (const QPoint corner : {QPoint(0, 0), QPoint(1, 0), QPoint(0, 1), QPoint(2, 2), QPoint(3, 5), QPoint(4, 10)}) {
+        CAPTURE(corner.x());
+        CAPTURE(corner.y());
+        QWidget window;
+        window.resize(720, 560);
+        PdfView view(&window);
+        view.setGeometry(QRect(corner, QSize(700, 540)));
+        view.setFrameShape(QFrame::NoFrame);
+        view.open(file);
+        window.show();
+        view.setZoom(9);
+        REQUIRE(QTest::qWaitFor([&] { return view.isSharp(); }, 10000));
+        view.horizontalScrollBar()->setValue(900);
+        view.verticalScrollBar()->setValue(1100);
+        int lines = 0;
+        for (int step = 0; step < 40; ++step) {
+            view.horizontalScrollBar()->setValue(view.horizontalScrollBar()->value() + 37);
+            view.verticalScrollBar()->setValue(view.verticalScrollBar()->value() + 23);
+            REQUIRE(QTest::qWaitFor([&] { return view.isSharp(); }, 10000));
+            QCoreApplication::processEvents();
+            const auto shown = window.backingStore()->handle()->toImage().convertToFormat(QImage::Format_RGB32);
+            const double dpr = window.devicePixelRatioF();
+            const QRect in = QRectF(QPointF(view.viewport()->mapTo(&window, QPoint(2, 2))) * dpr, QSizeF(660, 500) * dpr).toRect();
+            int light = 0;
+            for (int y = in.top(); y < in.bottom(); ++y)
+                for (int x = in.left(); x < in.right(); ++x)
+                    light += qGray(shown.pixel(x, y)) > 8;
+            lines += light > 0;
+        }
+        CHECK(lines == 0);
+    }
+#endif
 }
 
 TEST_CASE("pdf view: the page colour changes while a page is zoomed in far: its paper at once, its photo stays")
@@ -10304,6 +10381,70 @@ TEST_CASE("item pane: with nothing selected, how many items there are")
     CHECK(QTest::qWaitFor([&] { return says("2 items in this view"); }));
 }
 
+TEST_CASE("reader: the list of many annotations is filled a few at a time, in order, and at once as far as it is needed")
+{
+    app();
+    Env env;
+    std::vector<Json> all;
+    for (int i = 0; i < 90; ++i) {
+        char key[9];
+        std::snprintf(key, sizeof key, "AAAAAA%02d", i);
+        all.push_back(Json{{"key", key}, {"itemType", "annotation"}, {"annotationType", "highlight"},
+                           {"annotationColor", i % 2 ? "#ff6666" : "#ffd400"}, {"annotationText", "words " + std::to_string(i)},
+                           {"annotationPageLabel", "1"}, {"annotationSortIndex", "00000|000000|00000"},
+                           {"annotationPosition", {{"pageIndex", 0}, {"rects", Json::array({Json::array({10, 10, 30, 30})})}}}});
+    }
+    AnnotationSidebar bar;
+    bar.resize(260, 500);
+    auto cards = [&] {  // as they are from the top
+        QStringList keys;
+        auto* list = bar.findChild<QScrollArea*>()->widget()->layout();
+        for (int i = 0; i < list->count(); ++i)
+            if (auto* card = qobject_cast<AnnotationCard*>(list->itemAt(i)->widget()))
+                keys << qs(jstr(card->data(), "key"));
+        return keys;
+    };
+    auto first = [&](size_t n) {
+        QStringList keys;
+        for (size_t i = 0; i < n; ++i)
+            keys << qs(jstr(all[i], "key"));
+        return keys;
+    };
+    bar.setAnnotations(all, true);
+    CHECK(cards() == first(12));
+    QTest::qWait(60);
+    CHECK(cards() == first(12));  // (not while it is not seen)
+    bar.setSelected("AAAAAA39", true);
+    CHECK(cards() == first(40));
+    bar.show();
+    CHECK(QTest::qWaitFor([&] { return cards() == first(90); }));
+    // one more, one changed, one gone, while it is filled
+    AnnotationSidebar other;
+    other.resize(260, 500);
+    other.show();
+    other.setAnnotations(all, true);
+    all.erase(all.begin() + 3);
+    all[50]["annotationComment"] = "changed";
+    auto more = all[0];
+    more["key"] = "BBBBBBBB";
+    all.insert(all.begin() + 1, more);
+    other.setAnnotations(all, true);
+    other.findChild<QLineEdit*>()->setText("words 7");
+    CHECK(QTest::qWaitFor([&] { return other.findChildren<AnnotationCard*>().size() == 90; }));
+    QStringList seen;
+    for (auto* card : other.findChildren<AnnotationCard*>())
+        if (!card->isHidden())
+            seen << qs(jstr(card->data(), "annotationText"));
+    seen.sort();
+    CHECK(seen == QStringList{"words 7", "words 70", "words 71", "words 72", "words 73", "words 74", "words 75", "words 76", "words 77", "words 78", "words 79"});
+    auto* list = other.findChild<QScrollArea*>()->widget()->layout();
+    int at = 0;
+    for (int i = 0; i < list->count(); ++i)
+        if (auto* card = qobject_cast<AnnotationCard*>(list->itemAt(i)->widget()))
+            CHECK(card->data() == all[at++]);
+    CHECK(at == 90);
+}
+
 TEST_CASE("reader: a comment's formulas are drawn in the list of annotations, its source edited")
 {
     app();
@@ -12196,6 +12337,37 @@ TEST_CASE("main window: the tab strip never shows a stray or misplaced tab")
     CHECK(QTest::qWaitFor([&] { return tabs->count() == 13; }));
     QApplication::processEvents();
     CHECK(consistent(window));
+    // Ctrl+Tab: the next one at once; one after the other, only the one where it ends, and one opened meanwhile
+    auto loaded = [&] {
+        QList<int> which;
+        for (int i = 1; i < tabs->count(); ++i)
+            if (qobject_cast<ReaderTab*>(tabs->widget(i)))
+                which << i;
+        return which;
+    };
+    QAction* next = nullptr;
+    for (auto* a : window.findChildren<QAction*>())
+        if (a->text() == "Next Tab")
+            next = a;
+    REQUIRE(next);
+    REQUIRE(tabs->currentIndex() == 5);
+    CHECK(loaded() == QList<int>{5});
+    next->trigger();
+    CHECK(loaded() == QList<int>{5, 6});
+    for (int i = 0; i < 3; ++i) {
+        next->trigger();
+        QApplication::processEvents();
+        CHECK(consistent(window));
+    }
+    CHECK(tabs->currentIndex() == 9);
+    CHECK(loaded() == QList<int>{5, 6});
+    CHECK(QTest::qWaitFor([&] { return loaded().size() > 2; }));
+    CHECK(loaded() == QList<int>{5, 6, 9});
+    CHECK(tabs->currentWidget()->findChild<PdfView*>()->hasFocus());
+    next->trigger();
+    next->trigger();
+    window.openAttachment(env.lib, keys[tabs->currentIndex() - 1]);
+    CHECK(loaded().contains(tabs->currentIndex()));
     for (int i : {8, 2, 11}) {
         tabs->setCurrentIndex(i);  // a pending tab becomes a reader
         QApplication::processEvents();
@@ -14323,6 +14495,39 @@ TEST_CASE("preferences: with which voice PDFs are read aloud, and a few words to
     CHECK(voice->isHidden());
 }
 
+TEST_CASE("preferences: closed while a voice is heard, being fetched or speaking")
+{
+    app();
+    Env env;
+    FakeSound::InTests sounds;
+    FakeVoices google;
+    GoogleSpeaker::maker = [] { return GoogleSpeaker::Access{[](int64_t) { return std::string("key"); }, [](int64_t) {}, [](auto&) { return false; }}; };
+    for (const bool speaking : {false, true}) {
+        CAPTURE(speaking);
+        google.holds = !speaking;
+        SyncController controller;
+        auto dialog = std::make_unique<PreferencesDialog>(&controller);
+        dialog->show();
+        auto* hear = dialog->findChild<QToolButton*>("readAloudTry");
+        REQUIRE(hear);
+        hear->click();
+        CHECK(hear->toolTip() == "Stop");
+        if (speaking)
+            REQUIRE(QTest::qWaitFor([&] { return FakeSound::last() && FakeSound::last()->played.size() == 1; }, 5000));
+        auto* sample = dialog->findChild<VoiceTrial*>();
+        REQUIRE(sample);
+        // (nothing of a window that is going away is told: its parts are gone by then)
+        int told = 0;
+        QObject::connect(sample, &VoiceTrial::changed, qApp, [&] { ++told; });
+        dialog->close();
+        dialog.reset();
+        CHECK(told == 0);
+        CHECK(FakeSound::last() == nullptr);
+        google.holds = false;
+        QTest::qWait(50);
+    }
+}
+
 TEST_CASE("sound: the samples of a WAV file, and files that are none")
 {
     struct Open : Sound {  // (what they share)
@@ -14469,6 +14674,58 @@ TEST_CASE("reader: a PDF is read aloud with the mouse and the keys, and the page
         bar->findChild<QToolButton*>("readAloudOn")->click();
         CHECK(QTest::qWaitFor(inSight, 2000));
         QTest::qWait(400);
+        // so far that its column does not fit: the word stays in the middle, and the page glides, never jumps
+        auto off = [&] {  // from the middle, or as near to it as the edges of the document let it be
+            const auto place = reader->word().at(0);
+            const QPointF to = view->pageToViewport(place.page, place.box.center()) - QPointF(view->viewport()->width() / 2.0, bar->y() / 2.0);
+            auto one = [](double way, QScrollBar* b) { return way > 0 ? std::min(way, double(b->maximum() - b->value())) : std::max(way, double(b->minimum() - b->value())); };
+            return std::hypot(one(to.x(), view->horizontalScrollBar()), one(to.y(), view->verticalScrollBar()));
+        };
+        const auto column = reader->column();
+        REQUIRE(column.page == 0);
+        const double wide = view->viewport()->width();
+        CHECK(column.box.width() > 150);
+        CHECK(column.box.width() < 300);  // (half the page: the paper has two)
+        while (view->pageToViewport(0, column.box.topRight()).x() - view->pageToViewport(0, column.box.topLeft()).x() < 1.5 * wide)
+            view->setZoom(view->zoom() * 1.25);
+        bar->findChild<QToolButton*>("readAloudBack")->click();
+        CHECK(QTest::qWaitFor([&] { return off() < 3; }, 3000));
+        double most = 0;
+        QPointF last(view->horizontalScrollBar()->value(), view->verticalScrollBar()->value());
+        const QPointF began = last;
+        for (int i = 0; i < 12; ++i) {
+            voice->say(1);
+            for (int k = 0; k < 6; ++k) {
+                QTest::qWait(16);
+                const QPointF now(view->horizontalScrollBar()->value(), view->verticalScrollBar()->value());
+                most = std::max(most, std::hypot(now.x() - last.x(), now.y() - last.y()));
+                last = now;
+            }
+        }
+        CHECK(QTest::qWaitFor([&] { return off() < 3; }, 3000));
+        CHECK(last != began);
+        CHECK(most < view->viewport()->width() * 0.5);
+        // moved by hand it stays for a while, and is in the middle again after that
+        view->verticalScrollBar()->setValue(view->verticalScrollBar()->value() - 60);
+        const int stays = view->verticalScrollBar()->value();
+        voice->say(1);
+        QTest::qWait(150);
+        CHECK(view->verticalScrollBar()->value() == stays);
+        QTest::qWait(2500);
+        voice->say(1);
+        CHECK(QTest::qWaitFor([&] { return off() < 3; }, 3000));
+        // a column that fits both ways is not moved while its words are said
+        const double all = std::min(wide / column.box.width(), bar->y() / column.box.height()) * 0.8;
+        view->setZoom(view->zoom() * all * column.box.width() / (view->pageToViewport(0, column.box.topRight()).x() - view->pageToViewport(0, column.box.topLeft()).x()));
+        bar->findChild<QToolButton*>("readAloudBack")->click();
+        QTest::qWait(1200);
+        CHECK(inSight());
+        const QPointF rests(view->horizontalScrollBar()->value(), view->verticalScrollBar()->value());
+        for (int i = 0; i < 6 && reader->column().box == column.box; ++i) {
+            voice->say(1);
+            QTest::qWait(60);
+            CHECK(QPointF(view->horizontalScrollBar()->value(), view->verticalScrollBar()->value()) == rests);
+        }
         view->fitWidth();
 
         // selected text: from its first word on

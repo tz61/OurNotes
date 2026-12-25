@@ -254,6 +254,10 @@ QIcon itemTypeIcon(const QString& t, const QString& contentType, const QString& 
 
 QIcon colorIcon(const QString& color, int size, bool round)
 {
+    static auto& made = *new QHash<QString, QIcon>;  // (each PDF's tab has forty; kept beyond the application)
+    QIcon& icon = made[QString("%1 %2 %3").arg(color).arg(size).arg(round)];
+    if (!icon.isNull())
+        return icon;
     QPixmap pm(size * 3, size * 3);
     pm.setDevicePixelRatio(3);
     pm.fill(Qt::transparent);
@@ -266,7 +270,8 @@ QIcon colorIcon(const QString& color, int size, bool round)
         p.drawEllipse(r);
     else
         p.drawRoundedRect(r, 2, 2);
-    return QIcon(pm);
+    p.end();
+    return icon = QIcon(pm);
 }
 
 QIcon paletteIcon(const QStringList& colors, int size)

@@ -36,6 +36,7 @@ Item {
         id: page
         anchors.fill: parent
         asynchronous: true
+        sourceSize.width: Math.ceil(cover.width)
         source: cover.source === "" || cover.width <= 0 || cover.height <= 0 ? "" : cover.source + "?" + Math.round(1000 * cover.round / Math.max(1, cover.width)) + "x"
             + Math.round(1000 * cover.height / Math.max(1, cover.width))
         fillMode: Image.PreserveAspectCrop

@@ -1,5 +1,7 @@
 #include "formats/pdf_metadata.h"
 
+#include "core/ascii.h"
+
 #include <cctype>
 #include <cmath>
 
@@ -66,7 +68,7 @@ static std::string kindLabel(const std::string& kind)
         return "arXiv";
     std::string upper = kind;
     for (auto& c : upper)
-        c = (char)std::toupper((unsigned char)c);
+        c = (char)ascii::toupper((unsigned char)c);
     return upper;
 }
 

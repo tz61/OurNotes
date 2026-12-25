@@ -5,6 +5,7 @@
 #include <cctype>
 
 #include "core/json.h"
+#include "core/ascii.h"
 #include "core/util.h"
 #include "formats/http.h"
 
@@ -251,7 +252,7 @@ Speech parseSpeech(const std::string& body)
         if (j.contains("timepoints"))
             for (auto& t : j["timepoints"]) {
                 const auto name = jstr(t, "markName");
-                if (name.empty() || name.size() > 6 || !std::all_of(name.begin(), name.end(), [](unsigned char c) { return std::isdigit(c); }))
+                if (name.empty() || name.size() > 6 || !std::all_of(name.begin(), name.end(), [](unsigned char c) { return ascii::isdigit(c); }))
                     continue;
                 // (a time of 0 is left out)
                 out.words.push_back({(size_t)std::stoul(name), t.contains("timeSeconds") ? t["timeSeconds"].get<double>() : 0.0});

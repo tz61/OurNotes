@@ -3,6 +3,7 @@
 #include <cctype>
 
 #include "core/util.h"
+#include "core/ascii.h"
 #include "formats/bibtex.h"
 #include "formats/csljson.h"
 #include "formats/ris.h"
@@ -33,7 +34,7 @@ std::string detectFormat(const std::string& text)
     if (startsWith(s, "\xEF\xBB\xBF"))
         s.remove_prefix(3);
     size_t start = 0;
-    while (start < s.size() && std::isspace((unsigned char)s[start]))
+    while (start < s.size() && ascii::isspace((unsigned char)s[start]))
         ++start;
     if (start == s.size())
         return {};
@@ -66,11 +67,11 @@ std::string detectFormat(const std::string& text)
     // BibTeX: "@type{" or "@type(" anywhere
     for (size_t at = s.find('@'); at != std::string_view::npos; at = s.find('@', at + 1)) {
         size_t i = at + 1;
-        while (i < s.size() && std::isalpha((unsigned char)s[i]))
+        while (i < s.size() && ascii::isalpha((unsigned char)s[i]))
             ++i;
         if (i == at + 1)
             continue;
-        while (i < s.size() && std::isspace((unsigned char)s[i]))
+        while (i < s.size() && ascii::isspace((unsigned char)s[i]))
             ++i;
         if (i < s.size() && (s[i] == '{' || s[i] == '('))
             return "bibtex";

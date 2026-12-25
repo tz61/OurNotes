@@ -566,3 +566,31 @@ TEST_CASE("read aloud: a word broken at the end of a line is one again")
     CHECK(pdf::joinBroken("imple\xC2\xAD", "mentation.") == "implementation.");
     CHECK(pdf::joinBroken("whole", "word") == "wholeword");
 }
+
+TEST_CASE("the column of text at a point: half a page in a paper of two columns, the whole text else")
+{
+    PageText two, one;
+    auto line = [](PageText& page, float x0, float x1, float y) {
+        TextLine l;
+        l.box = {x0, y, x1, y + 10};
+        page.lines.push_back(l);
+    };
+    line(two, 100, 500, 40);  // a title over both
+    for (int i = 0; i < 40; ++i) {
+        line(two, 50, i % 7 == 6 ? 180.0f : 295.0f, 100.0f + 14 * i);
+        line(two, 315, 560, 100.0f + 14 * i);
+        line(one, i % 9 == 0 ? 90.0f : 72.0f, 540, 80.0f + 15 * i);
+    }
+    const auto left = two.column({120, 300}), right = two.column({400, 300}), all = one.column({200, 300});
+    CHECK(std::abs(left.x0 - 50) < 5);
+    CHECK(std::abs(left.x1 - 295) < 5);
+    CHECK(left.y0 == 100);
+    CHECK(left.y1 == 100 + 14 * 39 + 10);
+    CHECK(std::abs(right.x0 - 315) < 5);
+    CHECK(std::abs(right.x1 - 560) < 5);
+    CHECK(std::abs(all.x0 - 72) < 5);
+    CHECK(all.width() > 440);
+    CHECK(all.y0 == 80);
+    CHECK(two.column({305, 300}).isEmpty() == (two.column({305, 300}).width() == 0));
+    CHECK(PageText().column({10, 10}).width() == 0);
+}

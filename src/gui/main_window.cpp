@@ -175,8 +175,18 @@ MainWindow::MainWindow()
         w->deleteLater();
         releaseFreedMemory();  // a reader tab frees tens of megabytes
     });
+    passedTabs_.setSingleShot(true);
+    passedTabs_.setInterval(180);
+    connect(&passedTabs_, &QTimer::timeout, this, [this] {
+        loadPendingTab(tabs_->currentIndex());
+        updateTabActions();
+        reading_->activity();
+    });
     connect(tabs_, &QTabWidget::currentChanged, this, [this](int i) {
-        loadPendingTab(i);
+        if (passingTabs_)
+            passedTabs_.start();
+        else
+            loadPendingTab(i);
         updateTabActions();
         reading_->activity();  // another PDF, or none
     });
@@ -416,10 +426,8 @@ void MainWindow::buildActions()
     auto* view = menuBar()->addMenu(tr("&View"));
     view->addAction(tr("Library Tab"), QKeySequence("Ctrl+1"), this, [this] { tabs_->setCurrentIndex(0); });
     auto* nextTab = view->addAction(tr("Next Tab"), QKeySequence::NextChild, this,
-                                    [this] { tabs_->setCurrentIndex((tabs_->currentIndex() + 1) % tabs_->count()); });
-    auto* previousTab = view->addAction(tr("Previous Tab"), QKeySequence::PreviousChild, this, [this] {
-        tabs_->setCurrentIndex((tabs_->currentIndex() + tabs_->count() - 1) % tabs_->count());
-    });
+                                    [this] { stepTab(1); });
+    auto* previousTab = view->addAction(tr("Previous Tab"), QKeySequence::PreviousChild, this, [this] { stepTab(-1); });
     // Ctrl+Shift+Tab comes as Backtab or as Tab, by keyboard; missed, it went to the
     // nearest tab widget and switched Info and Notes instead
     previousTab->setShortcuts(QList<QKeySequence>{Qt::CTRL | Qt::SHIFT | Qt::Key_Tab} + previousTab->shortcuts());
@@ -583,6 +591,15 @@ int MainWindow::findTab(int64_t libraryId, const QString& key) const
     return -1;
 }
 
+void MainWindow::stepTab(int by)
+{
+    // (the first at once; opening a PDF takes a tenth of a second, and is not for those only passed by)
+    passingTabs_ = steppedTab_.isValid() && steppedTab_.elapsed() < 500;
+    steppedTab_.start();
+    tabs_->setCurrentIndex((tabs_->currentIndex() + by + tabs_->count()) % tabs_->count());
+    passingTabs_ = false;
+}
+
 void MainWindow::loadPendingTab(int index)
 {
     auto* pending = dynamic_cast<PendingReaderTab*>(tabs_->widget(index));
@@ -690,6 +707,7 @@ void MainWindow::openAttachment(int64_t libraryId, const QString& key, int page,
     ReaderTab* reader = nullptr;
     if (int existing = findTab(libraryId, key); existing >= 0) {
         tabs_->setCurrentIndex(existing);  // loads a restored tab
+        loadPendingTab(existing);          // (one Ctrl+Tab has just come to)
         reader = qobject_cast<ReaderTab*>(tabs_->widget(existing));
         if (!reader)
             return;  // could not be opened; the tab says why

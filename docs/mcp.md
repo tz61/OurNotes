@@ -118,6 +118,27 @@ PDFs' text is not offered; reading a PDF is.
    Only [Anthropic's addresses](https://platform.claude.com/docs/en/api/ip-addresses) need to
    get there; every customer of theirs has the same, so the token is what counts.
 
+   Claude's apps open only links that begin with `https:`, so `ournotes://…` does nothing in
+   them (since 0.3.9 there is a way round). The service has a page that opens such a link in
+   OurNotes: pass its address on too, under any name that your phone reaches, and tell the
+   service that address with `--links` (`sudo systemctl edit ournotes-mcp`):
+
+   ```nginx
+   location = /o/ {
+       proxy_pass http://127.0.0.1:8643;
+   }
+   ```
+
+   ```ini
+   [Service]
+   ExecStart=
+   ExecStart=/usr/local/bin/ournotes-cli mcp --http 127.0.0.1:8643 --server https://127.0.0.1:8642 --insecure --links https://example.org/o/ --data-dir /var/lib/ournotes-mcp
+   ```
+
+   Links then read `https://example.org/o/#…`. What they lead to stands after the `#`, which
+   browsers keep to themselves: neither the server nor a proxy hears what you open. In notes
+   they are links of OurNotes' own again.
+
 3. A token for Claude alone: `sudo ournotesd token alice --device Claude`. `sudo ournotesd tokens
    alice` lists it, and `sudo ournotesd revoke-token alice ID` takes it back; Claude is out within a
    minute, your devices stay signed in.
@@ -149,7 +170,7 @@ Reading (always offered):
 | `list_tags`, `get_related` | tags; the items marked as related |
 | `format_citations` | a bibliography or in-text citations in a style (APA, IEEE, ...) |
 | `export_items` | BibTeX, RIS or CSL JSON |
-| `get_link` | a Markdown link that opens an item, a note or a page in OurNotes: from other apps on the phone and the tablet (since 0.3.8), on the computer from its notes |
+| `get_link` | a Markdown link that opens an item, a note or a page in OurNotes: from other apps on the phone and the tablet (since 0.3.8; from Claude's app with `--links`, see above), on the computer from its notes |
 
 An answer holds some 60,000 bytes (about 25,000 tokens, the most that Claude Code takes). What is
 longer comes in parts, always of whole entries: a list has `total` and, where there is more,

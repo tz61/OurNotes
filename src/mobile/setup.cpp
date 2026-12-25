@@ -6,6 +6,10 @@
 #include <QLocale>
 #include <QQmlEngine>
 #include <QQuickImageProvider>
+#ifdef OURNOTES_QT_PRIVATE
+#include <private/qfont_p.h>
+#include <private/qfontengine_p.h>
+#endif
 
 #include "gui/common.h"
 #include "mobile/covers.h"
@@ -89,6 +93,18 @@ void chooseFonts()
     // (a Chinese comma or stop after a word of another script is of that script)
     for (auto script : {QChar::Script_Han, QChar::Script_Latin, QChar::Script_Greek, QChar::Script_Common})
         QFontDatabase::addApplicationFallbackFontFamily(script, font);
+#endif
+}
+
+// Every size and weight of a font has a copy of its own of the tables that say how letters go
+// together, half a megabyte each and more: ten together, or twenty, on a phone
+void releaseFontTables()
+{
+#ifdef OURNOTES_QT_PRIVATE
+    for (auto& engine : std::as_const(QFontCache::instance()->engineCache)) {
+        engine.data->font_.reset();
+        engine.data->face_.reset();
+    }
 #endif
 }
 

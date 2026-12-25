@@ -403,27 +403,20 @@ PdfView::PdfView(QWidget* parent) : QAbstractScrollArea(parent)
     });
     readAloud_ = new ReadAloud(this);
     readAloudBar_ = new ReadAloudBar(readAloud_, viewport());
-    readAloudWay_ = new QVariantAnimation(this);
-    readAloudWay_->setDuration(320);
-    readAloudWay_->setStartValue(0.0);
-    readAloudWay_->setEndValue(1.0);
-    readAloudWay_->setEasingCurve(QEasingCurve::OutCubic);
-    connect(readAloudWay_, &QVariantAnimation::valueChanged, this, [this](const QVariant& v) {
-        const auto at = readAloudFrom_ + (readAloudTo_ - readAloudFrom_) * v.toDouble();
-        movedForReadAloud_ = true;
-        horizontalScrollBar()->setValue(int(std::lround(at.x())));
-        verticalScrollBar()->setValue(int(std::lround(at.y())));
-        movedForReadAloud_ = false;
+    readAloudGlide_.setTimerType(Qt::PreciseTimer);
+    readAloudGlide_.setInterval(8);
+    connect(&readAloudGlide_, &QTimer::timeout, this, &PdfView::glideForReadAloud);
+    connect(readAloudBar_, &ReadAloudBar::used, this, [this] {
+        followsReadAloud_ = true;
+        looksAround_.invalidate();
     });
-    connect(readAloudWay_, &QVariantAnimation::finished, this, &PdfView::followReadAloud);  // (another word meanwhile)
-    connect(readAloudBar_, &ReadAloudBar::used, this, [this] { followsReadAloud_ = true; });
     connect(readAloud_, &ReadAloud::stateChanged, this, [this] {
         const bool on = readAloud_->isOn();
         if (on && !readAloudBar_->isVisible())
             placeReadAloudBar();
         readAloudBar_->setVisible(on);
         if (!on)
-            readAloudWay_->stop();
+            readAloudGlide_.stop();
         viewport()->update();
     });
     connect(readAloud_, &ReadAloud::speedChanged, this, &PdfView::placeReadAloudBar);
@@ -440,7 +433,6 @@ PdfView::PdfView(QWidget* parent) : QAbstractScrollArea(parent)
     });
     lastInkTime_.invalidate();
     releaseTimer_.setSingleShot(true);
-    releaseTimer_.setInterval(20000);
     connect(&releaseTimer_, &QTimer::timeout, this, &PdfView::releaseMemory);
     // rendered pages are the bulk (megabytes each) and quick to render again
     zoomTimer_.setSingleShot(true);
@@ -551,7 +543,7 @@ void PdfView::startWorker()
 void PdfView::setReleaseDelays(int imagesMs, int allMs)
 {
     imagesTimer_.setInterval(imagesMs);
-    releaseTimer_.setInterval(allMs);
+    releaseAfter_ = allMs;
 }
 
 void PdfView::releaseMemory()
@@ -578,6 +570,18 @@ void PdfView::releaseMemory()
 void PdfView::showEvent(QShowEvent* e)
 {
     QAbstractScrollArea::showEvent(e);
+    if (window() != window_) {
+        if (window_)
+            window_->removeEventFilter(this);
+        window_ = window();
+        window_->installEventFilter(this);
+    }
+    if (!window_->isMinimized())  // (Windows says so of what is in a window right after it was minimised)
+        seenAgain();
+}
+
+void PdfView::seenAgain()
+{
     releaseTimer_.stop();
     imagesTimer_.stop();
     minimised_ = false;
@@ -600,12 +604,20 @@ void PdfView::hideEvent(QHideEvent* e)
     hideLinkPreview();
     if (!e->spontaneous()) {  // another tab was chosen (not a minimised window)
         bubble_->finish(true);
+        if (worker_)
+            worker_->setQueue({});  // (what the tab chosen draws does not wait for this one's)
         imagesTimer_.start();
-        releaseTimer_.start();
+        releaseTimer_.start(releaseAfter_);
     } else {
-        minimised_ = true;  // (or its application hidden)
-        releaseTimer_.start();
+        minimise();
     }
+}
+
+// Or its application is hidden
+void PdfView::minimise()
+{
+    minimised_ = true;
+    releaseTimer_.start(std::min(releaseAfter_, 5000));  // (what was in sight stays, and is there when it is back)
 }
 
 // --- geometry ------------------------------------------------------------------------------
@@ -873,8 +885,9 @@ void PdfView::scrollContentsBy(int, int)
         return;
     if (!movedForReadAloud_ && readAloud_->isOn()) {
         // scrolled away from what is read aloud: the view stays there; back at it, it goes with it again
-        readAloudWay_->stop();
+        readAloudGlide_.stop();
         followsReadAloud_ = readAloudInSight(false);
+        looksAround_.start();
     }
     moving_ = scrollOffset() - lastOffset_;
     const double since = scrollClock_.isValid() ? double(scrollClock_.nsecsElapsed()) / 1e9 : 1;
@@ -924,7 +937,8 @@ QRect PdfView::partInSight(int page, const QMarginsF& around) const
     const double dpr = devicePixelRatioF(), scale = shownScale();
     const QPointF corner = pageCorner(page) * dpr;
     const QRect sight = QRectF(viewport()->rect()).marginsAdded(around).toAlignedRect();
-    const QRect seen = QRectF(QPointF(sight.topLeft()) * dpr - corner, QSizeF(sight.size()) * dpr).toAlignedRect();
+    // (a pixel more: where it is painted is rounded to the window's)
+    const QRect seen = QRectF(QPointF(sight.topLeft()) * dpr - corner, QSizeF(sight.size()) * dpr).toAlignedRect().adjusted(-1, -1, 1, 1);
     const auto& size = pageSizes_[page];
     return seen & QRect(0, 0, int(std::ceil(size.width() * scale - 1e-3)), int(std::ceil(size.height() * scale - 1e-3)));
 }
@@ -1289,7 +1303,11 @@ void PdfView::paintEvent(QPaintEvent*)
             p.fillRect(over, toneVeil(darkPages_, drawn.tone, tone_));
             p.restore();
         };
-        const QPointF corner = pageCorner(i);
+        // on a pixel of the window: at 150 % the view itself may begin in the middle of one, and the parts of
+        // a page were then rounded one this way and one that way, with a line of its paper between them
+        const QTransform toPixels = p.deviceTransform();
+        const QPointF exact = toPixels.map(pageCorner(i));
+        const QPointF corner = toPixels.inverted().map(QPointF(std::floor(exact.x() + 0.499), std::floor(exact.y() + 0.499)));
         const bool parts = inParts(i);
         const QRect seen = parts ? partInSight(i) : QRect();
         if (it != cache_.end() && std::abs(it->second.scale - scale_ * dpr) < 1e-3) {
@@ -2301,6 +2319,7 @@ void PdfView::readAloudFromHere()
     if (pageRects_.empty())
         return;
     followsReadAloud_ = true;
+    looksAround_.invalidate();
     if (hasTextSelection()) {
         const auto first = selectionSpans().front();
         clearTextSelection();
@@ -2352,37 +2371,61 @@ bool PdfView::readAloudInSight(bool well) const
     return at.intersects(room);
 }
 
-void PdfView::followReadAloud()
+void PdfView::moveForReadAloud(QPointF to)
 {
-    const auto word = readAloud_->word();
-    if (!followsReadAloud_ || word.empty() || readAloudWay_->state() == QAbstractAnimation::Running || readAloudInSight(true))
-        return;
-    const QRectF at = toView(word[0].page, word[0].box);
-    const QSizeF room(viewport()->size());
-    const QPointF from = scrollOffset();
-    QPointF to(from.x(), from.y() + at.center().y() - room.height() * 0.25);
-    if (at.left() < 4 || at.right() > room.width() - 4) {
-        // zoomed in: the sentence's column, if there is room for it, else the word near the left
-        QRectF column = at;
-        for (auto& place : readAloud_->sentence())
-            if (auto line = toView(place.page, place.box); place.page == word[0].page && line.left() < at.right() && line.right() > at.left())
-                column |= line;
-        to.setX(from.x() + (column.width() < room.width() - 40 ? column.center().x() - room.width() / 2 : at.left() - room.width() * 0.12));
-    }
-    to.setX(std::clamp(to.x(), 0.0, double(horizontalScrollBar()->maximum())));
-    to.setY(std::clamp(to.y(), 0.0, double(verticalScrollBar()->maximum())));
-    if (to.toPoint() == from.toPoint())
-        return;
-    readAloudFrom_ = from;
-    readAloudTo_ = to;
-    if (isVisible() && std::abs(to.y() - from.y()) < 3 * room.height()) {
-        readAloudWay_->start();
-        return;
-    }
     movedForReadAloud_ = true;
     horizontalScrollBar()->setValue(int(std::lround(to.x())));
     verticalScrollBar()->setValue(int(std::lround(to.y())));
     movedForReadAloud_ = false;
+}
+
+void PdfView::glideForReadAloud()
+{
+    const double t = std::min(0.05, double(readAloudStep_.nsecsElapsed()) / 1e9), pull = 10, left = std::exp(-pull * t);
+    readAloudStep_.restart();
+    const QPointF off = readAloudAt_ - readAloudTo_, d = (readAloudSpeed_ + pull * off) * t;
+    readAloudSpeed_ = (readAloudSpeed_ - pull * d) * left;
+    readAloudAt_ = readAloudTo_ + (off + d) * left;
+    moveForReadAloud(readAloudAt_);
+    if (off.manhattanLength() < 0.4 && readAloudSpeed_.manhattanLength() < 4)
+        readAloudGlide_.stop();
+}
+
+// Where the column of text the word is in is higher or wider than there is room for, the word stays in the
+// middle that way, and the page glides under it; a column that fits is only brought into sight. (Half a
+// page in a paper of two columns, else the whole page's text.)
+void PdfView::followReadAloud()
+{
+    const auto word = readAloud_->word();
+    // (moved by hand: a while to look at something, as long as the word is in sight all the same)
+    if (!followsReadAloud_ || word.empty() || (looksAround_.isValid() && looksAround_.elapsed() < 2500 && readAloudInSight(true)))
+        return;
+    const QRectF at = toView(word[0].page, word[0].box);
+    const auto column = readAloud_->column();
+    const QRectF all = column.page == word[0].page ? toView(column.page, column.box) : at;
+    const double width = viewport()->width() - 8, foot = std::min(viewport()->height(), readAloudBar_->y()), height = foot - 24;
+    const QPointF from = scrollOffset();
+    QPointF to = readAloudGlide_.isActive() ? readAloudTo_ : from;
+    if (all.width() > width)
+        to.setX(from.x() + at.center().x() - viewport()->width() / 2.0);
+    else if (at.left() < 4 || at.right() > 4 + width)
+        to.setX(from.x() + all.center().x() - viewport()->width() / 2.0);
+    if (all.height() > height)
+        to.setY(from.y() + at.center().y() - foot / 2);
+    else if (at.top() < 12 || at.bottom() > 12 + height)
+        to.setY(from.y() + all.center().y() - foot / 2);
+    to.setX(std::clamp(to.x(), 0.0, double(horizontalScrollBar()->maximum())));
+    to.setY(std::clamp(to.y(), 0.0, double(verticalScrollBar()->maximum())));
+    readAloudTo_ = to;
+    if (!isVisible() || std::abs(to.y() - from.y()) > 3 * viewport()->height()) {
+        readAloudGlide_.stop();
+        moveForReadAloud(to);
+    } else if (!readAloudGlide_.isActive() && to.toPoint() != from.toPoint()) {
+        readAloudAt_ = from;
+        readAloudSpeed_ = {};
+        readAloudStep_.start();
+        readAloudGlide_.start();
+    }
 }
 
 void PdfView::placeReadAloudBar()
@@ -3049,6 +3092,7 @@ void PdfView::mouseReleaseEvent(QMouseEvent* e)
         auto* a = annotationAt(dragPage_, dragStart_);
         if (!a || a->type == "highlight" || a->type == "underline") {
             followsReadAloud_ = true;
+            looksAround_.invalidate();
             if (readAloud_->startAt(dragPage_, dragStart_))
                 pressedAnn_.clear();
         }
@@ -3273,6 +3317,7 @@ void PdfView::keyPressEvent(QKeyEvent* e)
             break;
         if (readAloud_->isOn() && !(e->modifiers() & Qt::ShiftModifier)) {
             followsReadAloud_ = true;
+            looksAround_.invalidate();
             readAloud_->toggle();
             return;
         }
@@ -3308,6 +3353,7 @@ void PdfView::contextMenuEvent(QContextMenuEvent* e)
             hidePopup();
             viewport()->update();
             followsReadAloud_ = true;
+            looksAround_.invalidate();
             readAloud_->start(page, character);
         });
         a->setObjectName("readAloudFromHere");
@@ -3403,6 +3449,12 @@ bool PdfView::viewportEvent(QEvent* e)
 
 bool PdfView::eventFilter(QObject* watched, QEvent* e)
 {
+    if (watched == window_ && e->type() == QEvent::WindowStateChange && isVisible()) {
+        if (!window_->isMinimized())
+            seenAgain();
+        else if (!minimised_)
+            minimise();
+    }
     if (textEditor_ && watched == textEditor_) {
         if (e->type() == QEvent::KeyPress) {
             auto* ke = static_cast<QKeyEvent*>(e);

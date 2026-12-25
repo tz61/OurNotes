@@ -6,6 +6,7 @@
 #include <chrono>
 #include <numeric>
 
+#include "core/ascii.h"
 #include "core/fulltext.h"
 #include "core/hash.h"
 #include "core/schema.h"
@@ -980,7 +981,7 @@ static std::string titleSignature(const std::string& title)
 {
     std::string out;
     for (char c : normalize(title))
-        if (std::isalnum((unsigned char)c) || (unsigned char)c >= 0x80)
+        if (ascii::isalnum((unsigned char)c) || (unsigned char)c >= 0x80)
             out += c;
     return out;
 }
@@ -1534,7 +1535,7 @@ fs::path Library::replaceAttachmentFile(int64_t lib, const std::string& key, con
             auto digits = std::to_string(number);
             auto name = std::string(digits.size() < 4 ? 4 - digits.size() : 0, '0') + digits + "-";
             for (char c : nowIso())
-                if (std::isalnum((unsigned char)c))
+                if (ascii::isalnum((unsigned char)c))
                     name += c;  // 0001-20260131T120000Z
             auto kept = dir / kPreviousDir / name;
             fs::create_directories(kept);
