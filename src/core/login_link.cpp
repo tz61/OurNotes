@@ -3,6 +3,7 @@
 #include <algorithm>
 #include <cctype>
 
+#include "core/ascii.h"
 #include "core/util.h"
 
 namespace on {
@@ -22,7 +23,7 @@ std::string encoded(const std::string& s)
 
 bool plain(std::string_view s, std::string_view also)
 {
-    return std::all_of(s.begin(), s.end(), [&](unsigned char c) { return (c < 0x80 && std::isalnum(c)) || also.find((char)c) != also.npos; });
+    return std::all_of(s.begin(), s.end(), [&](unsigned char c) { return (c < 0x80 && ascii::isalnum(c)) || also.find((char)c) != also.npos; });
 }
 
 } // namespace

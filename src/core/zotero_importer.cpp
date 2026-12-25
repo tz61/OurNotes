@@ -6,6 +6,7 @@
 #include <optional>
 #include <set>
 
+#include "core/ascii.h"
 #include "core/hash.h"
 #include "core/schema.h"
 #include "core/sqlite.h"
@@ -70,7 +71,7 @@ std::optional<std::string> originalDateText(const std::string& value)
 {
     auto digits = [&](size_t from, size_t n) {
         for (size_t i = from; i < from + n; ++i)
-            if (!std::isdigit((unsigned char)value[i]))
+            if (!ascii::isdigit((unsigned char)value[i]))
                 return false;
         return true;
     };
@@ -192,7 +193,7 @@ std::map<std::string, std::string> parseZoteroPrefs(const std::string& text)
             continue;
         std::string name = text.substr(pos, nameEnd - pos);
         size_t i = nameEnd + 2;
-        while (i < text.size() && std::isspace((unsigned char)text[i]))
+        while (i < text.size() && ascii::isspace((unsigned char)text[i]))
             ++i;
         std::string value;
         if (i < text.size() && text[i] == '"') {
@@ -210,7 +211,7 @@ std::map<std::string, std::string> parseZoteroPrefs(const std::string& text)
             i = end + 1;
         } else {
             size_t end = i;
-            while (end < text.size() && (std::isalnum((unsigned char)text[end]) || text[end] == '-'))
+            while (end < text.size() && (ascii::isalnum((unsigned char)text[end]) || text[end] == '-'))
                 ++end;
             value = text.substr(i, end - i);
             bool number = !value.empty() && value.find_first_not_of("0123456789", value[0] == '-') == std::string::npos &&

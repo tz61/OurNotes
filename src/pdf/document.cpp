@@ -1,5 +1,7 @@
 #include "pdf/document.h"
 
+#include "core/ascii.h"
+
 #include <cctype>
 #include <cstdlib>
 #include <algorithm>
@@ -32,7 +34,7 @@ fz_rect toFz(const Rect& r) { return fz_make_rect(r.x0, r.y0, r.x1, r.y1); }
 bool isWordChar(uint32_t c)
 {
     if (c < 0x80)
-        return std::isalnum((int)c) || c == '_' || c == '\'' || c == '-';
+        return ascii::isalnum((int)c) || c == '_' || c == '\'' || c == '-';
     return c != 0xA0 && c != 0x2013 && c != 0x2014 && c != 0x201C && c != 0x201D;
 }
 
@@ -215,7 +217,7 @@ std::string PageText::textOf(int from, int to) const
         if (i > from && chars[i].line != chars[i - 1].line) {
             uint32_t prev = chars[i - 1].c;
             uint32_t next = chars[i].c;
-            bool hyphen = (prev == '-' || prev == 0xAD) && next < 0x80 && std::islower((int)next);
+            bool hyphen = (prev == '-' || prev == 0xAD) && next < 0x80 && ascii::islower((int)next);
             if (hyphen) {
                 while (!out.empty() && (out.back() == '-'))
                     out.pop_back();
@@ -1209,7 +1211,7 @@ bool isDigit(uint32_t c) { return c >= '0' && c <= '9'; }
 // A letter or digit, of any script (not a sign: + or the like comes before a bracket too)
 bool isAlphanumeric(uint32_t c)
 {
-    return c < 0x80 ? std::isalnum((int)c) != 0 : c >= 0xC0 && c < 0x2000 && c != 0xD7 && c != 0xF7;
+    return c < 0x80 ? ascii::isalnum((int)c) != 0 : c >= 0xC0 && c < 0x2000 && c != 0xD7 && c != 0xF7;
 }
 
 // A number's digits from chars[i] on, i moved past them: 0 if there are none or too many
@@ -1229,8 +1231,8 @@ bool isReferencesHeading(const PageText& text, const TextLine& line)
         return false;
     std::string letters;
     for (int i = line.first; i < line.first + line.count; ++i)
-        if (uint32_t c = text.chars[i].c; c < 128 && std::isalpha((int)c))
-            letters += (char)std::tolower((int)c);
+        if (uint32_t c = text.chars[i].c; c < 128 && ascii::isalpha((int)c))
+            letters += (char)ascii::tolower((int)c);
     letters.erase(0, letters.find_first_not_of("ivx"));  // (a section's number)
     return letters == "references" || letters == "bibliography" || letters == "referencesandnotes" ||
            letters == "literaturecited";

@@ -6,6 +6,7 @@
 #include <set>
 
 #include "core/schema.h"
+#include "core/ascii.h"
 #include "core/util.h"
 #include "formats/common.h"
 
@@ -590,8 +591,8 @@ private:
             if (c == '{' || c == '"') {
                 if (!readDelimited(c == '{' ? '}' : '"', out))
                     return false;
-            } else if (std::isdigit((unsigned char)c)) {
-                while (i_ < s_.size() && std::isdigit((unsigned char)s_[i_]))
+            } else if (ascii::isdigit((unsigned char)c)) {
+                while (i_ < s_.size() && ascii::isdigit((unsigned char)s_[i_]))
                     out += s_[i_++];
             } else {
                 auto name = ident();

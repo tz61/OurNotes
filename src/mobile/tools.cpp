@@ -35,7 +35,7 @@ constexpr int kPaperDays = 30;  // the papers read most, of these days
 QString bytes(const Json& j, const char* key)
 {
     auto v = j.value(key, Json(0));
-    return QLocale().formattedDataSize(v.is_number() ? v.get<int64_t>() : 0, 1, QLocale::DataSizeTraditionalFormat);
+    return gui::dataSize(v.is_number() ? v.get<int64_t>() : 0);
 }
 
 int64_t number(const Json& j, const char* key)

@@ -25,6 +25,7 @@
 #include "cli/commands.h"
 #include "cli/mcp_server.h"
 #include "core/hash.h"
+#include "core/ascii.h"
 #include "core/links.h"
 #include "core/reading_log.h"
 #include "core/schema.h"
@@ -342,7 +343,7 @@ std::pair<int64_t, Json> pdfOf(Library& lib, const Args& args)
     return {id, item};
 }
 
-bool isWordChar(char c) { return std::isalnum((unsigned char)c) || c == '_'; }
+bool isWordChar(char c) { return ascii::isalnum((unsigned char)c) || c == '_'; }
 
 // The <img ...> tags of a note's HTML (with `anyCase`, <IMG too): where each begins, its
 // length. Read by hand, as the attributes in them: std::regex recurses through each character
@@ -534,7 +535,7 @@ std::string base64Decode(const std::string& in)
     std::string out;
     int bits = 0, value = 0;
     for (char c : in) {
-        if (c == '=' || std::isspace((unsigned char)c))
+        if (c == '=' || ascii::isspace((unsigned char)c))
             continue;
         auto d = c == '-' ? 62 : c == '_' ? 63 : digits.find(c);  // (URL-safe too)
         if (d == std::string::npos)
@@ -747,7 +748,7 @@ std::string dayOption(const Args& args, const char* name)
 {
     std::string digits;
     for (char c : args.option(name))
-        if (std::isdigit((unsigned char)c))
+        if (ascii::isdigit((unsigned char)c))
             digits += c;
         else if (c != '-')
             digits += "x";
@@ -1160,7 +1161,7 @@ void requireYes(const Args& args, const std::string& what)
 int64_t findLibrary(Library& lib, const std::string& spec)
 {
     auto libs = lib.libraries();
-    bool numeric = !spec.empty() && std::all_of(spec.begin(), spec.end(), [](char c) { return std::isdigit((unsigned char)c); });
+    bool numeric = !spec.empty() && std::all_of(spec.begin(), spec.end(), [](char c) { return ascii::isdigit((unsigned char)c); });
     for (auto& l : libs)
         if ((numeric && std::to_string(l.id) == spec) || l.name == spec)
             return l.id;

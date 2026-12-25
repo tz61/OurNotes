@@ -6,6 +6,7 @@
 #include <cstdio>
 
 #include "core/schema.h"
+#include "core/ascii.h"
 #include "core/util.h"
 #include "formats/common.h"
 
@@ -208,7 +209,7 @@ std::string initials(const std::string& given, const std::string& dot, const std
             auto& piece = pieces[k];
             size_t start = 0;  // skip ASCII punctuation such as "("
             while (start < piece.size() && (unsigned char)piece[start] < 0x80 &&
-                   !std::isalpha((unsigned char)piece[start]))
+                   !ascii::isalpha((unsigned char)piece[start]))
                 ++start;
             if (start >= piece.size())
                 continue;

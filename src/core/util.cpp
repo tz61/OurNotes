@@ -1,4 +1,5 @@
 #include "core/util.h"
+#include "core/ascii.h"
 
 #include <cctype>
 #include <cstdlib>
@@ -13,6 +14,10 @@
 #include <regex>
 #include <sstream>
 
+#ifdef __APPLE__
+#include <CoreFoundation/CoreFoundation.h>
+#endif
+
 namespace on {
 
 static const char kKeyAlphabet[] = "23456789ABCDEFGHIJKLMNPQRSTUVWXYZ";
@@ -23,6 +28,22 @@ Json diskSpace(const fs::path& path)
     auto space = fs::space(path, ec);
     if (ec)
         return nullptr;
+#ifdef __APPLE__
+    // What the system would make room for as well, of what it keeps only as long as nothing else needs
+    // the space, as its own settings count it: an iPhone with 102 GB free had 7 by the numbers above
+    const auto name = path.string();
+    if (auto url = CFURLCreateFromFileSystemRepresentation(nullptr, reinterpret_cast<const UInt8*>(name.data()), (CFIndex)name.size(), true)) {
+        CFNumberRef number = nullptr;
+        int64_t bytes = 0;
+        if (CFURLCopyResourcePropertyForKey(url, kCFURLVolumeAvailableCapacityForImportantUsageKey, &number, nullptr) && number) {
+            CFNumberGetValue(number, kCFNumberSInt64Type, &bytes);
+            CFRelease(number);
+        }
+        CFRelease(url);
+        if (bytes > (int64_t)space.available)
+            space.available = space.free = (std::uintmax_t)std::min<int64_t>(bytes, (int64_t)space.capacity);
+    }
+#endif
     return Json{{"capacity", (int64_t)space.capacity}, {"free", (int64_t)space.free}, {"available", (int64_t)space.available}};
 }
 
@@ -138,9 +159,9 @@ std::string yearOf(const std::string& date)
     for (size_t i = 0; i + 4 <= date.size(); ++i) {
         bool digits = true;
         for (size_t j = 0; j < 4; ++j)
-            digits = digits && std::isdigit((unsigned char)date[i + j]);
-        bool leftOk = i == 0 || !std::isdigit((unsigned char)date[i - 1]);
-        bool rightOk = i + 4 == date.size() || !std::isdigit((unsigned char)date[i + 4]);
+            digits = digits && ascii::isdigit((unsigned char)date[i + j]);
+        bool leftOk = i == 0 || !ascii::isdigit((unsigned char)date[i - 1]);
+        bool rightOk = i + 4 == date.size() || !ascii::isdigit((unsigned char)date[i + 4]);
         if (digits && leftOk && rightOk)
             return date.substr(i, 4);
     }
@@ -244,9 +265,9 @@ std::string normalize(std::string_view text)
 std::string trim(std::string_view s)
 {
     size_t b = 0, e = s.size();
-    while (b < e && std::isspace((unsigned char)s[b]))
+    while (b < e && ascii::isspace((unsigned char)s[b]))
         ++b;
-    while (e > b && std::isspace((unsigned char)s[e - 1]))
+    while (e > b && ascii::isspace((unsigned char)s[e - 1]))
         --e;
     return std::string(s.substr(b, e - b));
 }
@@ -255,7 +276,7 @@ std::string toLower(std::string_view s)
 {
     std::string out(s);
     for (auto& c : out)
-        c = (char)std::tolower((unsigned char)c);
+        c = (char)ascii::tolower((unsigned char)c);
     return out;
 }
 
@@ -265,7 +286,7 @@ bool endsWith(std::string_view s, std::string_view p) { return s.size() >= p.siz
 bool iequals(std::string_view a, std::string_view b)
 {
     return a.size() == b.size() && std::equal(a.begin(), a.end(), b.begin(), [](char x, char y) {
-               return std::tolower((unsigned char)x) == std::tolower((unsigned char)y);
+               return ascii::tolower((unsigned char)x) == ascii::tolower((unsigned char)y);
            });
 }
 
@@ -320,7 +341,7 @@ std::vector<std::string> searchTokens(std::string_view q, bool fold)
                 add(cur);
             cur.clear();
             quoted = !quoted;
-        } else if (!quoted && std::isspace((unsigned char)c)) {
+        } else if (!quoted && ascii::isspace((unsigned char)c)) {
             if (!cur.empty())
                 add(cur);
             cur.clear();
@@ -419,7 +440,7 @@ std::string htmlToText(std::string_view html)
             if (!tag.empty() && tag[0] == '/')
                 tag.remove_prefix(1);
             size_t nameEnd = 0;
-            while (nameEnd < tag.size() && std::isalnum((unsigned char)tag[nameEnd]))
+            while (nameEnd < tag.size() && ascii::isalnum((unsigned char)tag[nameEnd]))
                 ++nameEnd;
             std::string name = toLower(tag.substr(0, nameEnd));
             if ((name == "td" || name == "th") && html[i + 1] == '/')
@@ -485,9 +506,9 @@ std::string inlineMarkdown(std::string_view line);
 bool isCssColor(std::string_view v)
 {
     if (v.size() == 4 || v.size() == 7)
-        if (v[0] == '#' && std::all_of(v.begin() + 1, v.end(), [](char c) { return std::isxdigit((unsigned char)c); }))
+        if (v[0] == '#' && std::all_of(v.begin() + 1, v.end(), [](char c) { return ascii::isxdigit((unsigned char)c); }))
             return true;
-    return !v.empty() && v.size() <= 20 && std::all_of(v.begin(), v.end(), [](char c) { return std::isalpha((unsigned char)c); });
+    return !v.empty() && v.size() <= 20 && std::all_of(v.begin(), v.end(), [](char c) { return ascii::isalpha((unsigned char)c); });
 }
 
 // `<span style="color: …; background-color: …">` as the app writes it: the style kept (only
@@ -605,7 +626,7 @@ std::string inlineMarkdown(std::string_view line)
         }
         // (an _ inside a word, as in snake_case, is not emphasis; nor is nothing: the ** of n**2)
         if ((c == '*' || c == '_') && i + 1 < line.size() && line[i + 1] != ' ' &&
-            (c == '*' || i == 0 || !std::isalnum((unsigned char)line[i - 1]))) {
+            (c == '*' || i == 0 || !ascii::isalnum((unsigned char)line[i - 1]))) {
             auto end = line.find(c, i + 1);
             if (end != npos && end > i + 1 && line[end - 1] != ' ') {
                 out += "<em>" + inlineMarkdown(line.substr(i + 1, end - i - 1)) + "</em>";
@@ -645,7 +666,7 @@ std::pair<std::string, size_t> listItem(std::string_view t)
     if (t.size() > 1 && (t[0] == '-' || t[0] == '*' || t[0] == '+') && t[1] == ' ')
         return {"ul", 2};
     size_t d = 0;
-    while (d < t.size() && std::isdigit((unsigned char)t[d]))
+    while (d < t.size() && ascii::isdigit((unsigned char)t[d]))
         ++d;
     if (d > 0 && d + 1 < t.size() && (t[d] == '.' || t[d] == ')') && t[d + 1] == ' ')
         return {"ol", d + 2};
@@ -859,7 +880,7 @@ std::string urlEncode(std::string_view s)
     static const char hex[] = "0123456789ABCDEF";
     std::string out;
     for (unsigned char c : s) {
-        if (std::isalnum(c) || c == '-' || c == '_' || c == '.' || c == '~') {
+        if (ascii::isalnum(c) || c == '-' || c == '_' || c == '.' || c == '~') {
             out += (char)c;
         } else {
             out += '%';
@@ -874,8 +895,8 @@ std::string urlDecode(std::string_view s)
 {
     std::string out;
     for (size_t i = 0; i < s.size(); ++i) {
-        if (s[i] == '%' && i + 2 < s.size() && std::isxdigit((unsigned char)s[i + 1]) &&
-            std::isxdigit((unsigned char)s[i + 2])) {
+        if (s[i] == '%' && i + 2 < s.size() && ascii::isxdigit((unsigned char)s[i + 1]) &&
+            ascii::isxdigit((unsigned char)s[i + 2])) {
             out += (char)std::stoi(std::string(s.substr(i + 1, 2)), nullptr, 16);
             i += 2;
         } else if (s[i] == '+') {

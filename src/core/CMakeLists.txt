@@ -24,4 +24,6 @@ target_include_directories(ournotes_core PUBLIC
 target_link_libraries(ournotes_core PUBLIC on_json on_sqlite3 Threads::Threads)
 if(WIN32)
     target_link_libraries(ournotes_core PUBLIC bcrypt)
+elseif(APPLE)
+    target_link_libraries(ournotes_core PUBLIC "-framework CoreFoundation")
 endif()

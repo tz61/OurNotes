@@ -5,6 +5,7 @@
 #include <cstdio>
 
 #include "core/schema.h"
+#include "core/ascii.h"
 #include "core/util.h"
 
 namespace on::formats {
@@ -382,7 +383,7 @@ std::string collapseWhitespace(std::string_view s)
     out.reserve(s.size());
     bool space = false;
     for (char c : s) {
-        if (std::isspace((unsigned char)c)) {
+        if (ascii::isspace((unsigned char)c)) {
             space = !out.empty();
         } else {
             if (space)

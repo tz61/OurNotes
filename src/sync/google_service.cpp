@@ -6,6 +6,7 @@
 #include <cctype>
 
 #include "core/hash.h"
+#include "core/ascii.h"
 #include "core/net.h"
 
 namespace on::sync {
@@ -253,7 +254,7 @@ GoogleService::Answer GoogleService::translate(const std::string& text, const st
     if (trim(text).empty() || n > kMaxCharacters)
         throw SyncError("a text of 1 to " + std::to_string(kMaxCharacters) + " characters is needed", 400);
     if (target.empty() || target.size() > 16 ||
-        !std::all_of(target.begin(), target.end(), [](unsigned char c) { return std::isalnum(c) || c == '-'; }))
+        !std::all_of(target.begin(), target.end(), [](unsigned char c) { return ascii::isalnum(c) || c == '-'; }))
         throw SyncError("invalid language '" + target.substr(0, 16) + "'", 400);
     count(GoogleUse::Translate, n);  // (before: two at a time do not go over the limit together)
     try {

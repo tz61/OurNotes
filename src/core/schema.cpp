@@ -6,6 +6,7 @@
 #include <mutex>
 #include <set>
 
+#include "core/ascii.h"
 #include "core/util.h"
 
 extern const unsigned char on_schema_json[];
@@ -65,9 +66,9 @@ std::string humanize(const std::string& name)
     std::string out;
     for (size_t i = 0; i < name.size(); ++i) {
         char c = name[i];
-        if (i && std::isupper((unsigned char)c) && std::islower((unsigned char)name[i - 1]))
+        if (i && ascii::isupper((unsigned char)c) && ascii::islower((unsigned char)name[i - 1]))
             out += ' ';
-        out += i == 0 ? (char)std::toupper((unsigned char)c) : c;
+        out += i == 0 ? (char)ascii::toupper((unsigned char)c) : c;
     }
     return out;
 }

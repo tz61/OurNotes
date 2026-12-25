@@ -30,6 +30,11 @@
 
 **Mended**
 
+- iPhone, iPad and Mac: some Chinese, Japanese and accented letters were cut in two at the end of a note's
+  title and in other places where spaces are taken off
+- iPhone, iPad and Mac: *Storage* said that hardly any space was free where the system still had plenty that it
+  uses for caches meanwhile (7 GB of an iPhone's 102). Sizes are counted there, and on Android, as the
+  system's settings count them
 - Computer: Preferences closed while a voice was being tried ended the program
 - Phone and tablet: *Settings* opened late, half a second on an older Android phone
 
