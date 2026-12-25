@@ -73,6 +73,7 @@ ournotes-cli annotations ABCD2345 --json   # highlights and comments in its PDFs
 ournotes-cli export ABCD2345 --format csljson         # or bibtex, ris
 ournotes-cli cite --collection "FA26/CS8803" --style apa
 ournotes-cli items --tag exam --json       # also --unfiled (in no collection), --trash
+ournotes-cli reading --days 30 --json      # how long PDFs were read: in all, by paper, by day
 ournotes-cli tags --json                   # tags, how many items have each, their colours
 ournotes-cli types book --json             # a type's fields and kinds of authors
 ournotes-cli related ABCD2345              # also: duplicates (items that look the same)

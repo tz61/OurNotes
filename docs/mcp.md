@@ -145,6 +145,7 @@ Reading (always offered):
 | `read_text` | a PDF's text, 20 pages at a time from any page, or a note's |
 | `view_page` | a PDF's page, or a part of it, as a picture with its annotations: figures, tables, scanned pages |
 | `get_annotations` | your highlights, underlines, notes and drawings in an item's PDFs |
+| `reading_time` | how long you read PDFs on your devices, by day and by paper |
 | `list_tags`, `get_related` | tags; the items marked as related |
 | `format_citations` | a bibliography or in-text citations in a style (APA, IEEE, ...) |
 | `export_items` | BibTeX, RIS or CSL JSON |

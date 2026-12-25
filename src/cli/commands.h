@@ -44,7 +44,7 @@ struct Args {
             "--type",     "--page",    "--quote",   "--at",     "--rect",       "--ink",       "--color",
             "--comment",  "--tags",    "--font-size", "--zoom", "--limit",      "--name",      "--width",
             "--dpi",      "--margin",  "--height",  "--caption", "--from",      "--http",      "--server",
-            "--fit",      "--most"};
+            "--fit",      "--most",   "--days"};
         bool text = false;  // after --
         for (int i = 1; i < argc; ++i) {
             std::string a = argv[i];

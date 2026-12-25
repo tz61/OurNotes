@@ -58,6 +58,9 @@ Reading:
   annotations KEY [--json]          the highlights and comments in an item's PDFs
   types [TYPE] [--json]             item types; a type's fields and kinds of authors
   tags [--library L] [--json]       tags, how many items have each, their colours
+  reading [KEY] [--days N | --from DATE --to DATE] [--json]
+                                    how long PDFs were read, by day and paper (the last 7 days;
+                                    of one paper, all the time)
   related KEY [--json]              the items related to an item
   link KEY [--page N] [--quote TEXT] [--markdown | --html | --json]
                                     a link that opens an item, a note, a PDF at a page or an

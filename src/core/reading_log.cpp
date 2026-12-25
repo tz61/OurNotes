@@ -100,10 +100,10 @@ void recordReadingSession(Library& lib, int64_t libraryId, const std::string& da
     lib.setSetting(libraryId, key, record);
 }
 
-std::vector<ReadingSession> readingSessions(Library& lib, int64_t libraryId, const std::string& firstDay,
-                                            const std::string& lastDay)
+std::vector<std::pair<std::string, std::vector<ReadingSession>>> readingByDay(Library& lib, int64_t libraryId,
+                                                                              const std::string& firstDay, const std::string& lastDay)
 {
-    std::vector<ReadingSession> out;
+    std::map<std::string, std::vector<ReadingSession>> days;
     // the names of a day's records are readingLog_<day>_<device>, and '~' comes after '_'
     for (auto& [key, record] : lib.settingsBetween(libraryId, kReadingLogPrefix + firstDay,
                                                    kReadingLogPrefix + lastDay + "~")) {
@@ -113,9 +113,21 @@ std::vector<ReadingSession> readingSessions(Library& lib, int64_t libraryId, con
         for (auto& j : record["sessions"])
             if (auto s = readingSessionFromJson(j)) {
                 s->device = device;
-                out.push_back(std::move(*s));
+                days[key.substr(std::char_traits<char>::length(kReadingLogPrefix), 8)].push_back(std::move(*s));
             }
     }
+    for (auto& [day, sessions] : days)
+        std::stable_sort(sessions.begin(), sessions.end(),
+                         [](const ReadingSession& a, const ReadingSession& b) { return a.start < b.start; });
+    return {days.begin(), days.end()};
+}
+
+std::vector<ReadingSession> readingSessions(Library& lib, int64_t libraryId, const std::string& firstDay,
+                                            const std::string& lastDay)
+{
+    std::vector<ReadingSession> out;
+    for (auto& [day, sessions] : readingByDay(lib, libraryId, firstDay, lastDay))
+        out.insert(out.end(), sessions.begin(), sessions.end());
     std::stable_sort(out.begin(), out.end(),
                      [](const ReadingSession& a, const ReadingSession& b) { return a.start < b.start; });
     return out;

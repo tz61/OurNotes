@@ -1,39 +1,35 @@
 ## What's new
 
-**Your library in Claude, on the web and the phone**
+**Dark and gray pages**
 
-- `ournotes-cli mcp --http` beside your own `ournotesd` server is a custom connector for Claude on
-  claude.ai and in the phone apps. It finds papers and adds them with their PDFs (arXiv IDs, DOIs),
-  reads PDFs and looks at their pages, writes notes, marks passages and figures, and files and tags
-- It changes notes, items' fields and annotations too. What was there before is kept on the server
-  (the last 200 changes), and Claude puts it back when you ask. It cannot delete, trash or replace
-  items and PDFs
-- Claude signs in with a token of its own. `ournotesd tokens` lists the devices signed in, and
-  `ournotesd revoke-token` signs one of them out without the others. See `docs/mcp.md`
+- Colours are adjusted to the paper, whatever gray the slider gives it. Headings, links and figures
+  keep their hues and get as light, or as dark, as reads well there: pure blue on black was hardly
+  seen. The ink is a little softer on black and lighter on gray. *Preferences → PDFs* turns it off
+- Charts, formulas and diagrams that are pictures lose their white boxes: their white becomes the
+  paper and their black the ink. Photos, renderings and heat maps keep their colours, also those
+  inside a chart, and their whites glare less
+- The same on the phone, where the pages follow the brightness as it moves
 
-**Claude on the computer**
+**Links in PDFs**
 
-- It sees the pages of a PDF, with figures, tables and scanned text; marks an area of a page; puts
-  a figure into a note as a picture; and changes an annotation's comment and colour
+- The letters of a link are drawn in a quiet blue where they are black or gray; no longer bold, and
+  without the gray remains and double edges there were, as in arXiv's line up the side of a page.
+  Links with colours of their own are left alone
+- The link under the pointer is lit, with its other lines
 
-**Text boxes on a PDF's page**
+**Annotations**
 
-- A word longer than its box is broken into lines. On the phone it went on beside the box, on the
-  computer it was cut off. A box is as high as its text at least
-- A box that reaches beside the page is taken hold of there too, and boxes no longer leave the page
-
-**Phone and tablet app**
-
-- The card of a tapped annotation shows the formulas in its comment, not their source, and a long
+- A comment has the same sign on the computer as on the phone, in the same place: past the end of
+  the line, over no words
+- Phone and tablet: the card of a tapped annotation shows the formulas in its comment, and a long
   comment scrolls there instead of being cut off
 
-**Command line**
+**Command line and Claude**
 
-- `render` writes JPEG files too (`-o page.jpg`, `--fit`, `--most`), and `--json` tells what part of
-  the page it is. In a note's Markdown `![caption](pdf:KEY?page=3&area=x0,y0,x1,y1)` is a picture of
-  that place
+- `ournotes-cli reading`, and the tool `reading_time` for Claude: how long PDFs were read, by day
+  and by paper, on all your devices
 
-The server is to be updated for the token commands; sync itself works with 0.2.4 and later.
+The server is to be updated only for Claude on the web and the phone to see the reading time.
 
 ## Downloads
 

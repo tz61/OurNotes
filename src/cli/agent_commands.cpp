@@ -4,8 +4,11 @@
 
 #include <cctype>
 #include <cmath>
+#include <cstdio>
+#include <ctime>
 #include <iostream>
 #include <iterator>
+#include <limits>
 #include <optional>
 #include <set>
 
@@ -23,6 +26,7 @@
 #include "cli/mcp_server.h"
 #include "core/hash.h"
 #include "core/links.h"
+#include "core/reading_log.h"
 #include "core/schema.h"
 #include "formats/metadata.h"
 #include "ournotes/version.h"
@@ -729,6 +733,111 @@ int cmdAddNote(Library& lib, Args& args)
     return 0;
 }
 
+// "2026-12-24" (or without the dashes) as YYYYMMDD
+std::string dayOption(const Args& args, const char* name)
+{
+    std::string digits;
+    for (char c : args.option(name))
+        if (std::isdigit((unsigned char)c))
+            digits += c;
+        else if (c != '-')
+            digits += "x";
+    if (digits.empty())
+        return {};
+    if (digits.size() != 8 || digits.find('x') != std::string::npos)
+        throw Error(std::string(name) + " is a date: YYYY-MM-DD");
+    return digits;
+}
+
+std::string dayFromNow(int days)
+{
+    std::time_t now = std::time(nullptr);
+    std::tm tm{};
+#ifdef _WIN32
+    localtime_s(&tm, &now);
+#else
+    localtime_r(&now, &tm);
+#endif
+    tm.tm_mday += days;
+    tm.tm_hour = 12;  // (no day is skipped where the clocks change)
+    tm.tm_isdst = -1;
+    std::mktime(&tm);
+    char out[16];
+    std::strftime(out, sizeof out, "%Y%m%d", &tm);
+    return out;
+}
+
+std::string duration(int64_t seconds)
+{
+    const int64_t minutes = (seconds + 30) / 60;
+    char out[32];
+    if (seconds < 60) {
+        std::snprintf(out, sizeof out, "   %3llds", (long long)seconds);
+        return out;
+    }
+    std::snprintf(out, sizeof out, "%2lldh %02lldm", (long long)(minutes / 60), (long long)(minutes % 60));
+    return out;
+}
+
+// What was read when, and how long, as the app counted it (core/reading_log.h)
+int cmdReading(Library& lib, Args& args)
+{
+    requirePositionals(args, 1);
+    auto log = readingLogLibrary(lib);  // (none, without a library of one's own: nothing is counted)
+    const auto key = args.positional(0);
+    // (dates are those where it was read: a day ahead of a server's far away, or a day behind)
+    std::string from = dayOption(args, "--from"), to = dayOption(args, "--to");
+    if (to.empty())
+        to = dayFromNow(1);
+    if (from.empty())
+        from = !key.empty() && args.option("--days").empty() ? std::string("00000101") : dayFromNow((confined() ? 0 : 1) - (int)numberOption(args, "--days", 7, 1, 36500));
+    constexpr int64_t always = std::numeric_limits<int64_t>::max();
+    auto paper = [&](const PaperRead& p) {
+        auto title = p.latest.title;
+        if (auto l = lib.libraryByUid(p.latest.library))
+            if (auto item = lib.item(l->id, p.latest.item); item && !jstr(*item, "title").empty())
+                title = jstr(*item, "title");  // (as it is called now)
+        return Json{{"key", p.latest.item}, {"title", title}, {"seconds", p.seconds}, {"sessions", p.sessions}, {"last", epochToIso(p.last)}};
+    };
+    std::vector<ReadingSession> all;
+    Json days = Json::array();
+    auto kept = log ? readingByDay(lib, *log, from, to) : std::vector<std::pair<std::string, std::vector<ReadingSession>>>();
+    for (auto& [day, sessions] : kept) {
+        if (!key.empty())
+            sessions.erase(std::remove_if(sessions.begin(), sessions.end(), [&](auto& s) { return s.item != key && s.attachment != key; }), sessions.end());
+        if (sessions.empty())
+            continue;
+        Json papers = Json::array(), spans = Json::array();
+        for (auto& p : papersRead(sessions, 0, always))
+            papers.push_back(paper(p));
+        for (auto& s : sessions)
+            spans.push_back(Json{{"start", epochToIso(s.start)}, {"end", epochToIso(s.end)}, {"key", s.item}, {"device", s.device}});
+        days.push_back(Json{{"date", day.substr(0, 4) + "-" + day.substr(4, 2) + "-" + day.substr(6, 2)},
+                            {"seconds", readingSeconds(sessions, 0, always)}, {"papers", papers}, {"sessions", spans}});
+        all.insert(all.end(), sessions.begin(), sessions.end());
+    }
+    const auto total = readingSeconds(all, 0, always);
+    auto papers = papersRead(all, 0, always);
+    if (args.flag("--json")) {
+        Json list = Json::array();
+        for (auto& p : papers)
+            list.push_back(paper(p));
+        std::cout << Json{{"seconds", total}, {"papers", list}, {"days", days}}.dump(2, ' ', false, Json::error_handler_t::replace) << "\n";
+        return 0;
+    }
+    if (all.empty()) {
+        std::cout << "nothing read" << (key.empty() ? "" : " of it") << " in that time\n";
+        return 0;
+    }
+    for (auto& d : days) {
+        std::cout << jstr(d, "date") << "  " << duration(jint(d, "seconds")) << "\n";
+        for (auto& p : d["papers"])
+            std::cout << "    " << duration(jint(p, "seconds")) << "  " << jstr(p, "key") << "  " << jstr(p, "title") << "\n";
+    }
+    std::cout << "in all      " << duration(total) << ", " << papers.size() << (papers.size() == 1 ? " paper" : " papers") << "\n";
+    return 0;
+}
+
 constexpr size_t kReadWhole = 120000;  // (a chat elsewhere gets 140000 characters of an answer)
 
 int cmdEditNote(Library& lib, Args& args)
@@ -1118,6 +1227,7 @@ void registerAgentCommands(CommandMap& commands, Config& config)
     commands["text"] = cmdText;
     commands["annotations"] = cmdAnnotations;
     commands["set"] = cmdSet;
+    commands["reading"] = cmdReading;
     commands["tag"] = cmdTag;
     commands["add-note"] = cmdAddNote;
     commands["edit-note"] = cmdEditNote;
