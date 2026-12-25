@@ -1,10 +1,13 @@
 #include "gui/reader/render_worker.h"
 
 #include <algorithm>
+#include <atomic>
 #include <cmath>
+#include <cstring>
 #include <map>
 #include <memory>
 #include <set>
+#include <thread>
 #include <utility>
 
 #include "gui/theme.h"
@@ -99,29 +102,78 @@ bool nearEdge(const Photos& photos, const pdf::Rect& part, float far)
     });
 }
 
+// How many threads draw a part: what is seen of a page zoomed in far is millions of pixels, and is to
+// be there before the eye misses it. (Not all: the interface and other programs have theirs.)
+int drawers()
+{
+    static const int n = std::clamp(int(std::thread::hardware_concurrency()) / 3, 2, 6);
+    return n;
+}
+
 // A part of a page as it is shown. Where a photo ends there, what is around it is drawn as well: its
-// edges are looked for in that, and are where the next part has them.
-QImage renderPart(pdf::Document& doc, const RenderWorker::Request& r, const Photos* photos, QList<QRectF>* kept)
+// edges are looked for in that, and are where the next part has them. `pictures`: imageRects().
+QImage renderPart(pdf::Document& doc, const RenderWorker::Request& r, const Photos* photos, const std::vector<pdf::Rect>& pictures, QList<QRectF>* kept)
 {
     const auto size = doc.pageSize(r.page);
     const QRect page(0, 0, int(std::ceil(size.width * r.scale - 1e-3)), int(std::ceil(size.height * r.scale - 1e-3)));
-    QRect box = r.part & page;
-    if (photos) {
-        constexpr float far = 14;  // points
-        const pdf::Rect place{float(box.left() / r.scale), float(box.top() / r.scale), float((box.right() + 1) / r.scale), float((box.bottom() + 1) / r.scale)};
-        const int about = nearEdge(*photos, place, far) ? int(std::ceil(far * r.scale)) : photos->cut.empty() ? 0 : int(std::ceil(r.scale));
-        box = box.adjusted(-about, -about, about, about) & page;
-    }
-    QImage image = toQImage(doc.renderPart(r.page, (float)r.scale, box.left(), box.top(), box.right() + 1, box.bottom() + 1, r.look.links,
-                                           r.look.changesPage() && r.look.adapt));
-    if (photos) {
-        const auto pictures = doc.imageRects(r.page);
-        const auto edges = showPage(image, r.look, *photos, pictures, r.scale, size, {float(box.left() / r.scale), float(box.top() / r.scale)});
-        for (auto& part : keptParts(r.look, edges, pictures, size))
-            kept->push_back(part);
-    }
     const QRect wanted = r.part & page;
-    return box == wanted ? image : image.copy(wanted.translated(-box.topLeft()));
+    const bool darken = r.look.changesPage() && r.look.adapt;
+    // (told all about them, a part needs only what is right beside their edges)
+    const bool told = photos && (photos->boxes.empty() || !photos->about.empty());
+    float far = 14;  // points
+    if (told) {
+        far = 4;
+        for (auto& a : photos->about)
+            for (int k = 0; k < 4; ++k)
+                far = std::max({far, a.bands[size_t(k)] + 2, a.soft[size_t(k)] + 4});
+    }
+    auto one = [&](const QRect& part, bool prepared, QList<QRectF>* keeps) {
+        QRect box = part;
+        if (photos) {
+            const pdf::Rect place{float(box.left() / r.scale), float(box.top() / r.scale), float((box.right() + 1) / r.scale), float((box.bottom() + 1) / r.scale)};
+            const int about = nearEdge(*photos, place, far) ? int(std::ceil(far * r.scale)) : photos->cut.empty() ? 0 : int(std::ceil(r.scale));
+            box = box.adjusted(-about, -about, about, about) & page;
+        }
+        auto draw = [&](auto& from, auto how) {
+            return toQImage((from.*how)(r.page, (float)r.scale, box.left(), box.top(), box.right() + 1, box.bottom() + 1, r.look.links, darken));
+        };
+        QImage image = prepared ? draw(std::as_const(doc), &pdf::Document::renderPrepared) : draw(doc, &pdf::Document::renderPart);
+        if (photos) {
+            const auto edges = showPage(image, r.look, *photos, pictures, r.scale, size, {float(box.left() / r.scale), float(box.top() / r.scale)});
+            if (keeps)
+                for (auto& rect : keptParts(r.look, edges, pictures, size))
+                    keeps->push_back(rect);
+        }
+        return std::pair(image, part.topLeft() - box.topLeft());
+    };
+    const int stripes = std::min(drawers(), int(double(wanted.width()) * wanted.height() / 2.5e5));
+    if (stripes < 2 || (photos && !told) || !doc.prepareParts(r.page, r.look.links)) {
+        auto [image, at] = one(wanted, false, kept);
+        return image.size() == wanted.size() ? image : image.copy(QRect(at, wanted.size()));
+    }
+    QImage all(wanted.size(), QImage::Format_RGB888);
+    uchar* bits = all.bits();
+    const qsizetype line = all.bytesPerLine();
+    std::vector<std::thread> threads;
+    std::atomic<bool> failed{false};
+    auto stripe = [&](int k) {
+        const int from = wanted.height() * k / stripes, to = wanted.height() * (k + 1) / stripes;
+        try {
+            const auto [image, at] = one({wanted.left(), wanted.top() + from, wanted.width(), to - from}, true, k == 0 ? kept : nullptr);
+            for (int y = from; y < to; ++y)
+                std::memcpy(bits + y * line, image.constScanLine(at.y() + y - from) + at.x() * 3, size_t(wanted.width()) * 3);
+        } catch (const std::exception&) {
+            failed = true;
+        }
+    };
+    for (int k = 1; k < stripes; ++k)
+        threads.emplace_back(stripe, k);
+    stripe(0);
+    for (auto& t : threads)
+        t.join();
+    if (failed)
+        throw Error("cannot render page");
+    return all;
 }
 
 } // namespace
@@ -138,6 +190,13 @@ void RenderWorker::run()
         bool dark = false;  // (the bands about them are looked for on dark pages only)
     };
     std::map<int, Exact> exact;
+    std::map<int, std::vector<pdf::Rect>> pictures_;  // (each page is run through for them)
+    auto picturesOf = [&](int page) -> const std::vector<pdf::Rect>& {
+        auto it = pictures_.find(page);
+        if (it == pictures_.end())
+            it = pictures_.emplace(page, doc->imageRects(page)).first;
+        return it->second;
+    };
     try {
         doc = pdf::Document::open(path_);
     } catch (const std::exception&) {
@@ -170,12 +229,12 @@ void RenderWorker::run()
                     found = it != exact.end() && it->second.dark == req.look.dark ? &it->second.photos : &photos.of(*doc, req.page);
                 }
                 QList<QRectF> kept;
-                const auto image = renderPart(*doc, req, found, &kept);
+                const auto image = renderPart(*doc, req, found, picturesOf(req.page), &kept);
                 emit partRendered(req.page, req.scale, req.part, req.look, image, kept);
                 continue;
             }
             QImage image = toQImage(doc->render(req.page, (float)req.scale, req.look.links, req.look.changesPage() && req.look.adapt));
-            const auto pictures = doc->imageRects(req.page);
+            const auto& pictures = picturesOf(req.page);
             const auto size = doc->pageSize(req.page);
             QList<QRectF> kept;
             auto keep = [&](const std::vector<pdf::Rect>& edges) {

@@ -404,6 +404,12 @@ PdfView::PdfView(QWidget* parent) : QAbstractScrollArea(parent)
     releaseTimer_.setInterval(20000);
     connect(&releaseTimer_, &QTimer::timeout, this, &PdfView::releaseMemory);
     // rendered pages are the bulk (megabytes each) and quick to render again
+    zoomTimer_.setSingleShot(true);
+    zoomTimer_.setInterval(90);
+    connect(&zoomTimer_, &QTimer::timeout, this, [this] {
+        if (std::exchange(passing_, false))
+            requestRenders();
+    });
     imagesTimer_.setSingleShot(true);
     imagesTimer_.setInterval(3000);
     connect(&imagesTimer_, &QTimer::timeout, this, [this] {
@@ -684,6 +690,12 @@ void PdfView::setZoom(double zoom, QPointF anchor)
     fit_ = Fit::None;
     scale_ = zoom * kBaseScale;
     ++generation_;
+    // (the next step soon after the last: another will follow. What is there is stretched until it
+    // rests, but drawn anew now and then on the way)
+    passing_ = zoomClock_.isValid() && zoomClock_.elapsed() < 120 && drawnClock_.isValid() && drawnClock_.elapsed() < 260;
+    zoomClock_.restart();
+    zoomTimer_.start();
+    speed_ = {};
     ++settling_;  // see relayout
     relayout(page < 0);
     if (page >= 0) {
@@ -803,6 +815,9 @@ void PdfView::scrollContentsBy(int, int)
     if (settling_ != 0)
         return;
     moving_ = scrollOffset() - lastOffset_;
+    const double since = scrollClock_.isValid() ? double(scrollClock_.nsecsElapsed()) / 1e9 : 1;
+    scrollClock_.restart();
+    speed_ = since > 0.12 ? QPointF() : (speed_ + moving_ / std::max(since, 0.004)) / 2;
     scrolled();
 }
 
@@ -880,12 +895,31 @@ void PdfView::requestRenders()
     std::sort(pages.begin(), pages.end(), [&](int a, int b) {
         return std::abs(pageRects_[a].center().y() - centerY) < std::abs(pageRects_[b].center().y() - centerY);
     });
+    if (passing_) {
+        std::deque<RenderWorker::Request> bare;  // (a page that has just come into sight is not blank)
+        for (int p : pages)
+            if (p >= firstSeen && p <= lastSeen && !cache_.count(p))
+                bare.push_back({p, wholeScale(p), generation_, false, now});
+        worker_->setQueue(std::move(bare));
+        trimImages();
+        return;
+    }
+    drawnClock_.restart();
     // what is in sight first, then what may be there next: parts around it, and the pages beside
     std::deque<RenderWorker::Request> q, under, ahead, beside;
     const auto away = worker_->onTheWay();
     const double across = std::max(kPartsAhead / dpr, viewport()->width() / 4.0), along = std::max(kPartsAhead / dpr, viewport()->height() / 2.0);
-    const QMarginsF around(across * (moving_.x() < 0 ? 2 : 1), along * (moving_.y() < 0 ? 2 : 1), across * (moving_.x() > 0 ? 2 : 1),
-                           along * (moving_.y() > 0 ? 2 : 1));
+    // (thrown: as far as it goes in the next quarter of a second; and first what will be in sight when it
+    // has been drawn, not what will have passed by then)
+    auto reach = [](double usual, double way, double speed, double most) {
+        return way > 0 ? std::min(most, std::max(2 * usual, speed * 0.25)) : usual;
+    };
+    const double farX = 2.0 * viewport()->width(), farY = 2.5 * viewport()->height();
+    const QMarginsF around(reach(across, -moving_.x(), -speed_.x(), farX), reach(along, -moving_.y(), -speed_.y(), farY),
+                           reach(across, moving_.x(), speed_.x(), farX), reach(along, moving_.y(), speed_.y(), farY));
+    const QPointF lead = speed_ * 0.07;
+    const bool thrown = std::abs(lead.x()) > viewport()->width() / 5.0 || std::abs(lead.y()) > viewport()->height() / 5.0;
+    const QMarginsF soon(-lead.x(), -lead.y(), lead.x(), lead.y());
     for (int p : pages) {
         const bool seen = p >= firstSeen && p <= lastSeen, parts = inParts(p);
         const double whole = wholeScale(p);
@@ -926,6 +960,8 @@ void PdfView::requestRenders()
                 add(missing);
             have += grid;
         };
+        if (thrown)
+            ask(partInSight(p, soon), q);
         if (seen)
             ask(partInSight(p), q);
         ask(partInSight(p, around), ahead);
@@ -1014,9 +1050,17 @@ void PdfView::trimImages()
                 freed += part.image.sizeInBytes();
         parts_.erase(std::remove_if(parts_.begin(), parts_.end(), which), parts_.end());
     };
-    // another zoom's (or colours') until this one's are all there
-    if (isSharp())
+    // another zoom's (or colours') until this one's are all there; of those before, the last two
+    if (isSharp()) {
         gone([&](const Part& part) { return !inParts(part.page) || !isExact(part); });
+    } else {
+        std::vector<double> others;
+        for (auto part = parts_.rbegin(); part != parts_.rend(); ++part)
+            if (!isExact(*part) && std::find(others.begin(), others.end(), part->scale) == others.end())
+                others.push_back(part->scale);
+        if (others.size() > 2)
+            gone([&](const Part& part) { return !isExact(part) && std::find(others.begin(), others.begin() + 2, part.scale) == others.begin() + 2; });
+    }
     const double dpr = devicePixelRatioF();
     const qint64 most = std::max<qint64>(32 << 20, qint64(4 * 3 * dpr * dpr * viewport()->width() * viewport()->height()));
     qint64 bytes = 0;

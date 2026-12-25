@@ -775,23 +775,74 @@ Image Document::renderClip(int n, float scale, const Rect& clip, bool markLinks,
     fz_var(box);
     fz_try(ctx) { box = fz_round_rect(fz_transform_rect(clip.isEmpty() ? fz_bound_page(ctx, page) : toFz(clip), fz_scale(scale, scale))); }
     fz_catch(ctx) { d_->fail("cannot render page " + std::to_string(n + 1)); }
-    return draw(n, scale, {box.x0, box.y0, box.x1, box.y1}, nullptr, markLinks, darkenText);
+    LinkText* links = markLinks ? linkText(n) : nullptr;
+    loadPage(n);  // (kept, as draw() needs it)
+    return draw(ctx, *d_, n, scale, {box.x0, box.y0, box.x1, box.y1}, nullptr, links, darkenText);
 }
+
+namespace {
+
+// A picture on a page that is drawn in parts is decoded whole, once, and MuPDF's store has it for the
+// next part: for a part it decodes only what is in that (of a PNG, all that is before it) and keeps
+// only that, 60 ms each time for a large one.
+thread_local void (*t_fillImage)(fz_context*, fz_device*, fz_image*, fz_matrix, float, fz_color_params) = nullptr;
+
+void fillWholeImage(fz_context* ctx, fz_device* dev, fz_image* image, fz_matrix ctm, float alpha, fz_color_params params)
+{
+    if (!image->scalable && !image->decoded && double(image->w) * image->h * (image->n + 1) < (96 << 20)) {
+        static std::mutex one;  // (the threads that draw the page's parts: the first decodes it)
+        std::lock_guard lock(one);
+        fz_matrix size = ctm;
+        fz_pixmap* whole = nullptr;
+        fz_var(whole);
+        fz_try(ctx) { whole = fz_get_pixmap_from_image(ctx, image, nullptr, &size, nullptr, nullptr); }
+        fz_always(ctx) { fz_drop_pixmap(ctx, whole); }
+        fz_catch(ctx) { fz_report_error(ctx); }  // (then as it does it)
+    }
+    t_fillImage(ctx, dev, image, ctm, alpha, params);
+}
+
+} // namespace
 
 Image Document::renderPart(int n, float scale, int x0, int y0, int x1, int y1, bool markLinks, bool darkenText)
 {
-    return draw(n, scale, {x0, y0, x1, y1}, drawingOf(n), markLinks, darkenText);
+    auto* drawing = drawingOf(n);
+    return draw(d_->ctx, *d_, n, scale, {x0, y0, x1, y1}, drawing, markLinks ? linkText(n) : nullptr, darkenText);
 }
 
-Image Document::draw(int n, float scale, const int (&box)[4], void* drawing, bool markLinks, bool darkenText)
+bool Document::prepareParts(int n, bool markLinks)
+{
+    if (markLinks)
+        linkText(n);
+    return drawingOf(n) != nullptr;
+}
+
+Image Document::renderPrepared(int n, float scale, int x0, int y0, int x1, int y1, bool markLinks, bool darkenText) const
+{
+    auto& im = *d_;
+    if (im.drawings.empty() || im.drawings.front().first != n)
+        throw Error("page not prepared");
+    LinkText* links = nullptr;
+    if (markLinks)
+        if (auto it = im.linkTexts.find(n); it != im.linkTexts.end())
+            links = &it->second;
+    // (a context of its own; what it shares with the document's is behind g_mupdfLocks)
+    struct Context {
+        fz_context* ctx;
+        ~Context() { fz_drop_context(ctx); }
+    } own{fz_clone_context(im.ctx)};
+    if (!own.ctx)
+        throw Error("cannot initialise MuPDF");
+    return draw(own.ctx, im, n, scale, {x0, y0, x1, y1}, im.drawings.front().second, links, darkenText);
+}
+
+Image Document::draw(void* context, Impl& im, int n, float scale, const int (&box)[4], void* drawing, LinkText* links, bool darkenText)
 {
     LinkPainter painter;
-    if (markLinks)
-        if (auto* found = linkText(n); !found->links.empty())
-            painter.text = found;
+    if (links && !links->links.empty())
+        painter.text = links;
     painter.scale = scale;
-    auto* page = (fz_page*)loadPage(n);
-    auto ctx = d_->ctx;
+    auto ctx = (fz_context*)context;
     fz_pixmap* pix = nullptr;
     fz_device* dev = nullptr;
     bool failed = false;
@@ -814,8 +865,11 @@ Image Document::draw(int n, float scale, const int (&box)[4], void* drawing, boo
             t_links = &painter;
         }
         if (drawing) {
+            t_fillImage = dev->fill_image;
+            dev->fill_image = fillWholeImage;
             fz_run_display_list(ctx, (fz_display_list*)drawing, dev, ctm, fz_rect_from_irect(bbox), nullptr);
         } else {
+            auto* page = im.pages.at(n);
             fz_run_page_contents(ctx, page, dev, ctm, nullptr);
             fz_run_page_widgets(ctx, page, dev, ctm, nullptr);
         }
@@ -829,7 +883,7 @@ Image Document::draw(int n, float scale, const int (&box)[4], void* drawing, boo
     fz_catch(ctx) { failed = true; }
     if (failed) {
         fz_drop_pixmap(ctx, pix);
-        d_->fail("cannot render page " + std::to_string(n + 1));
+        throw Error("cannot render page " + std::to_string(n + 1) + ": " + fz_caught_message(ctx));
     }
     auto img = toImage(ctx, pix);
     fz_drop_pixmap(ctx, pix);

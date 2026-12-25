@@ -1,3 +1,4 @@
+#include <utility>
 #include <doctest.h>
 
 #include <cmath>
@@ -455,4 +456,42 @@ TEST_CASE("a picture on a page is drawn and exported whole, in its place, uprigh
     auto anns = Document::open(out)->embeddedAnnotations();
     REQUIRE(anns.size() == 1);
     CHECK(anns[0]["annotationType"] == "image");
+}
+
+TEST_CASE("a page drawn in parts by several threads at once is the page as it is drawn whole")
+{
+    TempDir tmp;
+    auto file = tmp.path / "pictures.pdf";
+    writePicturesPdf(file);
+    auto doc = pdf::Document::open(file);
+    const float scale = 5;
+    const auto whole = doc->render(0, scale);
+    REQUIRE(doc->prepareParts(0));
+    constexpr int kThreads = 6, kRounds = 4;
+    std::atomic<int> other{0}, failed{0};
+    std::vector<std::thread> threads;
+    for (int t = 0; t < kThreads; ++t)
+        threads.emplace_back([&, t] {
+            for (int round = 0; round < kRounds; ++round)
+                try {
+                    const int from = whole.height * t / kThreads, to = whole.height * (t + 1) / kThreads;
+                    const auto part = std::as_const(*doc).renderPrepared(0, scale, 0, from, whole.width, to);
+                    if (part.width != whole.width || part.height != to - from) {
+                        ++failed;
+                        continue;
+                    }
+                    for (int y = 0; y < part.height; ++y) {
+                        auto *a = part.pixels.data() + size_t(y) * part.stride, *b = whole.pixels.data() + size_t(from + y) * whole.stride;
+                        for (int x = 0; x < part.width * 3; ++x)  // (a picture is laid on the pixels a little otherwise)
+                            other += std::abs(a[x] - b[x]) > 24;
+                    }
+                } catch (const std::exception&) {
+                    ++failed;
+                }
+        });
+    for (auto& t : threads)
+        t.join();
+    CHECK(failed == 0);
+    CHECK(other < whole.width * whole.height * 3 * kRounds / 200);
+    CHECK_THROWS(doc->renderPrepared(1, scale, 0, 0, 10, 10));  // (not prepared)
 }

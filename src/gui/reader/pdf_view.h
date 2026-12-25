@@ -331,6 +331,12 @@ private:
     std::map<int, Cached> cache_;
     std::vector<Part> parts_;  // the last that came at the end
     QPointF moving_;           // the way of the last scroll: parts are drawn farther ahead that way
+    QPointF speed_;            // of it, pixels a second; none once it rests
+    QElapsedTimer scrollClock_;
+    // Zooming on and on: not each size on the way is drawn
+    QElapsedTimer zoomClock_, drawnClock_;
+    QTimer zoomTimer_;
+    bool passing_ = false;
     QPointF lastOffset_;
     int lastPage_ = -1;
 
