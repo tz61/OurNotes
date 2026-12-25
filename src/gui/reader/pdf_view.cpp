@@ -463,7 +463,7 @@ PdfView::PdfView(QWidget* parent) : QAbstractScrollArea(parent)
 
 PdfView::~PdfView()
 {
-    readAloud_->disconnect(this);
+    readAloud_->blockSignals(true);  // (those it would tell may be gone)
     readAloud_->setDocument(nullptr);
     worker_.reset();
     doc_.reset();

@@ -40,6 +40,8 @@ QString asTheSystem(const QString& language, const QString& common)
 
 } // namespace
 
+int ReadAloud::patience = 8000;
+
 ReadAloud::ReadAloud(QObject* parent) : QObject(parent)
 {
     respeak_.setSingleShot(true);
@@ -47,6 +49,17 @@ ReadAloud::ReadAloud(QObject* parent) : QObject(parent)
     connect(&respeak_, &QTimer::timeout, this, [this] {
         if (state_ == Reading)
             say(spot_);
+    });
+    stuck_.setSingleShot(true);
+    connect(&stuck_, &QTimer::timeout, this, [this] {
+        if (state_ != Reading)
+            return;
+        if (asked_) {
+            onFailed(tr("The voice does not answer."));
+            return;
+        }
+        say(spot_);
+        asked_ = true;
     });
     readyTimer_.setSingleShot(true);
     readyTimer_.setInterval(400);
@@ -365,6 +378,7 @@ void ReadAloud::setState(State state)
     state_ = state;
     if (state != Reading) {
         readyTimer_.stop();
+        stuck_.stop();
         gettingReady_ = false;
     }
     speaker_->setAwake(state == Reading);
@@ -393,6 +407,8 @@ void ReadAloud::hush()
 {
     respeak_.stop();
     guess_.stop();
+    stuck_.stop();
+    asked_ = false;
     held_ = false;
     said_.clear();
     if (speaker_)
@@ -411,6 +427,7 @@ void ReadAloud::say(const Spot& from)
         if (!gettingReady_)
             readyTimer_.start();
         speaker_->say(g_id, sentence->text.mid(offset), sentence->language, speed());
+        await();
         fill();
     }
     emit moved();
@@ -436,6 +453,15 @@ void ReadAloud::fill()
     }
 }
 
+void ReadAloud::await()
+{
+    double ms = patience;
+    if (!tells_ && !said_.empty() && since_.isValid())  // (one that does not tell its words has a whole sentence to say)
+        if (auto* s = at(said_.front().from))
+            ms += double(s->text.size() - said_.front().offset) * 150 / speed();
+    stuck_.start((int)ms);
+}
+
 void ReadAloud::onStarted(int id)
 {
     auto it = std::find_if(said_.begin(), said_.end(), [&](auto& s) { return s.id == id; });
@@ -444,8 +470,10 @@ void ReadAloud::onStarted(int id)
     said_.erase(said_.begin(), it);
     since_.start();
     tells_ = false;
+    asked_ = false;
     guess_.start();
     sentences(said_.front().from.page);
+    await();
     setGettingReady(false);
     put(said_.front().from);
     fill();
@@ -457,6 +485,7 @@ void ReadAloud::onWord(int id, int offset, int length)
         return;
     tells_ = true;
     guess_.stop();
+    await();
     auto& now = said_.front();
     sentences(now.from.page);
     auto* sentence = at(now.from);
@@ -490,6 +519,7 @@ void ReadAloud::onFinished(int id)
     }
     guess_.stop();
     said_.erase(said_.begin(), it + 1);
+    await();
     if (said_.empty())
         stop();  // the end of the document
     else if (!gettingReady_)
@@ -554,6 +584,7 @@ void ReadAloud::resume()
     if (held_) {
         held_ = false;
         speaker_->resume();
+        await();
     } else {
         say(spot_);
     }

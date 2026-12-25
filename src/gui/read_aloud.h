@@ -79,6 +79,7 @@ public:
     static QString languageOf(const QString& text, bool english, bool japanese);
 
     static constexpr int kMostBytes = 2000;  // of a text given to the voice (services take up to 5,000)
+    static int patience;  // milliseconds without a word from the voice, until it is asked once more
 
 signals:
     void stateChanged();  // isGettingReady() as well
@@ -127,6 +128,7 @@ private:
     void onFinished(int id);
     void onFailed(const QString& message);
     void guess();
+    void await();  // something of the voice, or it has got stuck
 
     pdf::Document* doc_ = nullptr;
     QString title_;
@@ -144,6 +146,8 @@ private:
     bool held_ = false;  // paused by the speaker's own means: it can go on within the word
     std::optional<double> own_;
     QTimer respeak_;  // after the speed was changed
+    QTimer stuck_;
+    bool asked_ = false;  // once more, and it has said nothing since
 
     // A voice that does not tell its words: where it is by the time that has gone by
     QTimer guess_;

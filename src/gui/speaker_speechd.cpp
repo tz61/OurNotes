@@ -73,7 +73,7 @@ struct Library {
 
 QString missing(const QString& what)
 {
-    return Speaker::tr("%1 On Debian and Ubuntu: sudo apt install speech-dispatcher speech-dispatcher-espeak-ng").arg(what);
+    return Speaker::tr("%1\n\nOn Debian and Ubuntu, this installs it:\nsudo apt install speech-dispatcher speech-dispatcher-espeak-ng").arg(what);
 }
 
 // -100 … 100, as eSpeak has it: 100 is about three times as fast, -100 half as fast
@@ -207,7 +207,9 @@ void talk(std::shared_ptr<Line> line)
         char* error = nullptr;
         to = lib.open("ournotes", "reader", nullptr, kThreaded, nullptr, 1, &error);
         if (!to) {
-            fail(missing(Speaker::tr("Speech Dispatcher, which reads aloud, does not answer%1.").arg(error ? ": " + QString::fromUtf8(error).trimmed() : QString())));
+            // (what it says is long: "Error: Can't connect to unix socket ...: No such file. Autospawn: ...")
+            qWarning("Speech Dispatcher: %s", error ? error : "no connection");
+            fail(missing(Speaker::tr("Speech Dispatcher, which reads aloud, does not answer.")));
             return false;
         }
         modules.clear();
@@ -288,7 +290,7 @@ void talk(std::shared_ptr<Line> line)
             }
             to = nullptr;  // the service was ended meanwhile: once more
             if (!again)
-                fail(missing(Speaker::tr("Speech Dispatcher, which reads aloud, does not answer%1.").arg(QString())));
+                fail(missing(Speaker::tr("Speech Dispatcher, which reads aloud, does not answer.")));
         }
     }
     if (to)

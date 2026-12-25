@@ -234,6 +234,7 @@ ReaderTab::~ReaderTab()
         savePosition();
     if (restored_)
         saveViewState();
+    view_->readAloud()->stop();
     view_->finishComment();
     noteEditor_->flush();
 }

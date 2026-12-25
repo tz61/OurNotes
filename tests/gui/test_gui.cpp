@@ -13955,6 +13955,7 @@ TEST_CASE("read aloud: a voice that does not tell its words, one that is late, o
     {
         ReadAloud reader;
         reader.setDocument(doc.get());
+        QObject::connect(&reader, &ReadAloud::failed, [&](const QString& message) { failure = message; });
         REQUIRE(reader.startAt(0, QPointF(80, 191)));
         auto* voice = FakeSpeaker::last();
         // it has not begun: after a moment that is shown
@@ -13978,8 +13979,22 @@ TEST_CASE("read aloud: a voice that does not tell its words, one that is late, o
         emit voice->finished(next.id);
         CHECK(reader.text() == "Its");
 
+        // it says nothing any more: asked once more, and then it is told
+        ReadAloud::patience = 150;
+        const int stops = voice->stops;
+        voice->say(1);
+        CHECK(QTest::qWaitFor([&] { return voice->stops > stops; }, 1500));
+        CHECK(reader.isOn());
+        REQUIRE(!voice->texts.empty());
+        CHECK(voice->texts[0].text.startsWith("Its last"));
+        voice->say(2);  // (it goes on)
+        CHECK(reader.text() == "last");
+        CHECK(QTest::qWaitFor([&] { return !reader.isOn(); }, 3000));
+        ReadAloud::patience = 8000;
+        CHECK(failure == "The voice does not answer.");
+        REQUIRE(reader.startAt(0, QPointF(80, 191)));
+
         // the system's voice fails: it is told, and that is all
-        QObject::connect(&reader, &ReadAloud::failed, [&](const QString& message) { failure = message; });
         emit voice->failed("no voice");
         CHECK(failure == "no voice");
         CHECK(!reader.isOn());
