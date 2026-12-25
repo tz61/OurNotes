@@ -5,4 +5,5 @@ on_add_test(test_formats
     test_citation.cpp
     test_network.cpp
     test_translate.cpp
-    LIBS ournotes_formats)
+    test_speech.cpp
+    LIBS ournotes_formats on_httplib)

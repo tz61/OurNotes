@@ -21,8 +21,13 @@
 #include "gui/page_colors.h"
 #include "core/json.h"
 #include "gui/reader/picture_source.h"
+#include "mobile/page_images.h"
 #include "mobile/page_renderer.h"
 #include "pdf/document.h"
+
+namespace on::gui {
+class ReadAloud;
+}
 
 namespace on::mobile {
 
@@ -62,6 +67,8 @@ class Reader : public QObject {
     Q_PROPERTY(qreal contentWidth READ contentWidth NOTIFY opened)
     Q_PROPERTY(qreal contentHeight READ contentHeight NOTIFY opened)
     Q_PROPERTY(QAbstractItemModel* pages READ pages CONSTANT)
+    Q_PROPERTY(QAbstractItemModel* glancePages READ glancePages CONSTANT)  // as showGlance() has them
+    Q_PROPERTY(bool inSight READ inSight WRITE setInSight NOTIFY inSightChanged)  // false: under another page of the app
     Q_PROPERTY(bool editable READ editable NOTIFY opened)
     Q_PROPERTY(bool dark READ dark WRITE setDark NOTIFY darkChanged)
     Q_PROPERTY(Tool tool READ tool WRITE setTool NOTIFY toolChanged)
@@ -80,10 +87,18 @@ class Reader : public QObject {
     Q_PROPERTY(QRectF dragFrame READ dragFrame NOTIFY dragChanged)
     Q_PROPERTY(QRectF foundPlace READ foundPlace NOTIFY findChanged)
     Q_PROPERTY(QString findStatus READ findStatus NOTIFY findChanged)
+    // Read aloud (gui/read_aloud.h): the boxes of the word that is said, and of its sentence
+    Q_PROPERTY(Voice voice READ voice NOTIFY voiceChanged)
+    Q_PROPERTY(QVariantList spokenWord READ spokenWord NOTIFY spokenChanged)
+    Q_PROPERTY(QVariantList spokenSentence READ spokenSentence NOTIFY spokenSentenceChanged)
+    Q_PROPERTY(qreal speed READ speed WRITE setSpeed NOTIFY speedChanged)  // for every PDF, or this one's own
+    Q_PROPERTY(bool ownSpeed READ ownSpeed WRITE setOwnSpeed NOTIFY speedChanged)
 
 public:
     enum Tool { Select, Highlight, Underline, Ink, Eraser, Text, Note, Picture };
     Q_ENUM(Tool)
+    enum Voice { Silent, GettingReady, Speaking, Paused };
+    Q_ENUM(Voice)
 
     explicit Reader(QObject* parent = nullptr);
     ~Reader() override;
@@ -101,6 +116,10 @@ public:
     qreal contentWidth() const { return size_.width(); }
     qreal contentHeight() const { return size_.height(); }
     QAbstractItemModel* pages() { return &model_; }
+    QAbstractItemModel* glancePages() { return &glanceModel_; }
+    bool inSight() const { return inSight_; }
+    void setInSight(bool on);
+    bool away() const { return away_; }  // out of sight for a while: no textures are needed
     bool editable() const { return editable_; }
     bool dark() const { return dark_; }
     void setDark(bool dark);
@@ -128,18 +147,21 @@ public:
     Q_INVOKABLE QRectF textSpan() const;
     Q_INVOKABLE QString pageLabel(int page) const;
     Q_INVOKABLE int pageOf(const QString& label) const;  // or number; -1: none
+    bool isRendered(int page) const { return main_.has(page); }
     QImage pageImage(int page);     // with its annotations; null: not rendered yet
-    QImage detailImage(int page, QRectF* place);  // a part of it, sharper; place in page points
+    QImage detailImage(int page, QRectF* place, bool glance = false);  // a part of it, sharper; place in page points
     const std::vector<QRectF>& places() const { return places_; }
     // Pages small, for an overview: those shown there, `width` device pixels wide.
     Q_INVOKABLE void showSmall(int first, int last, int width);
+    Q_INVOKABLE void hideSmall();  // they are let go after a while
     QImage smallImage(int page);  // with its annotations; null: not rendered yet
     std::vector<QRectF> photosOf(int page) const;  // where its photos are, as far as is known (page points)
     int toneOf(int page, bool small, bool detail) const;  // the page colour its image was rendered for
 
-    // A glance at where a link leads: that page and the next one, at `scale` device pixels per
-    // point. -1: no more, what was drawn for it is let go.
-    Q_INVOKABLE void showGlance(int page, qreal scale);
+    // A glance at where a link leads: a second view of the document, small (see show). hideGlance():
+    // no more, what was drawn for it is let go.
+    Q_INVOKABLE void showGlance(const QRectF& view, qreal scale, bool settled);
+    Q_INVOKABLE void hideGlance();
     QImage glanceImage(int page);  // with its annotations; null: not rendered yet
 
     // --- a finger or pen on the document -----------------------------------------------------
@@ -196,6 +218,24 @@ public:
     Q_INVOKABLE void clearFind();
     QRectF foundPlace() const { return foundPlace_; }
     QString findStatus() const { return findStatus_; }
+
+    // --- reading aloud -----------------------------------------------------------------------
+    Voice voice() const;
+    QVariantList spokenWord() const { return spokenWord_; }
+    QVariantList spokenSentence() const { return spokenSentence_; }
+    qreal speed() const;
+    void setSpeed(qreal speed);
+    bool ownSpeed() const;
+    void setOwnSpeed(bool own);
+    // From where it was ended, or the first sentence, in what is seen of a page
+    Q_INVOKABLE void readAloud(const QRectF& seen);
+    Q_INVOKABLE bool readAloudAt(qreal x, qreal y);  // the word there; false: none
+    Q_INVOKABLE void readSelectionAloud();           // from its first word on
+    Q_INVOKABLE void pauseReading();                 // or go on
+    Q_INVOKABLE void stepReading(int by);            // sentences
+    Q_INVOKABLE void endReading();
+    gui::ReadAloud* reading() const { return readAloud_; }
+    qint64 imageBytes() const;  // held for the pages, not counting the textures (PageItem::textureBytes)
     // The page's text, to be read out or tested
     pdf::Document* document() const { return doc_.get(); }
 
@@ -212,11 +252,16 @@ signals:
     void dragChanged();
     void strokeChanged();
     void findChanged();
+    void voiceChanged();
+    void spokenChanged();
+    void spokenSentenceChanged();
+    void speedChanged();
     void pageChanged(int page);  // its image; -1: all
     void smallChanged(int page);  // -1: all
     void goTo(qreal y);
     void linkTapped(const QVariantMap& link);  // as linkAt() tells it
     void glanceChanged(int page);
+    void inSightChanged();
     void textWanted(qreal x, qreal y);
     void noteWanted(qreal x, qreal y);
     void pictureWanted(qreal x, qreal y);
@@ -241,17 +286,9 @@ private:
         std::string picture, pictureName;  // of one with a picture: its file
         int group = 0;  // edits of one gesture are undone together
     };
-    struct Page {
-        QImage image, drawn;  // as rendered; with the annotations
-        qreal scale = 0;
-        QImage detail, detailDrawn;
-        QRectF detailPlace;
-        qreal detailScale = 0;
-        gui::PageLook look, detailLook;  // as they were rendered
-        std::vector<QRectF> photos;
-    };
     struct Small {
-        QImage image;
+        HeldImage image;
+        int width = 0;
         gui::PageLook look;
     };
     struct Selection {
@@ -272,7 +309,7 @@ private:
     void redraw(int page);  // -1: all
     void paint(QPainter& p, int page, qreal scale);
     bool marked(int page) const;
-    void requestPages();
+    QImage annotated(QImage image, int page, const QRectF& part = {});
     gui::PageLook lookNow() const;
     void eraseAt(QPointF at);
     void sharePlace();
@@ -289,8 +326,8 @@ private:
     int opening_ = 0;
     bool editable_ = false, dark_ = false;
     std::unique_ptr<pdf::Document> doc_;
-    std::unique_ptr<PageRenderer> renderer_, smallRenderer_, glanceRenderer_;
-    std::map<int, Small> small_, glance_;
+    std::unique_ptr<PageRenderer> smallRenderer_;
+    std::map<int, Small> small_;
     struct {
         int first = 0, last = 0, width = 0;
     } smallShown_;  // as last asked for
@@ -299,10 +336,10 @@ private:
     std::vector<QRectF> places_;
     QSizeF size_;
     PageModel model_;
-    std::map<int, Page> images_;
-    QRectF view_;
-    qreal scale_ = 1;
-    bool settled_ = false;
+    PageImages main_, glance_;
+    PageModel glanceModel_;
+    bool inSight_ = true, away_ = false;
+    QTimer awayTimer_, smallTimer_, glanceTimer_;
 
     std::vector<Ann> anns_;
     mutable std::map<QString, QRectF> badges_;  // by key, as they are drawn
@@ -337,6 +374,10 @@ private:
     QElapsedTimer findSince_;
     void sayFound();
     QRectF foundPlace_;
+
+    void spoken();  // another word
+    gui::ReadAloud* readAloud_;
+    QVariantList spokenWord_, spokenSentence_;
 };
 
 } // namespace on::mobile

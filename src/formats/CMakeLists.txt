@@ -8,6 +8,7 @@ add_library(ournotes_formats STATIC
     metadata.cpp
     pdf_metadata.cpp
     ris.cpp
+    speech.cpp
     translate.cpp
     updates.cpp
 )

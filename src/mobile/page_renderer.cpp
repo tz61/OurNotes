@@ -1,14 +1,23 @@
 #include "mobile/page_renderer.h"
 
 #include <algorithm>
+#include <cmath>
+#include <set>
 #include <utility>
 
+#include "gui/page_painter.h"
 #include "gui/theme.h"
 #include "pdf/document.h"
 
 namespace on::mobile {
 
-PageRenderer::PageRenderer(const fs::path& path, QObject* parent) : QObject(parent), path_(path)
+namespace {
+
+constexpr size_t kPhotosKept = 12;  // of so many pages it is remembered where the photos are
+
+} // namespace
+
+PageRenderer::PageRenderer(const fs::path& path, size_t cache, QObject* parent) : QObject(parent), path_(path), cache_(cache)
 {
     qRegisterMetaType<Request>();
     thread_ = std::thread([this] { run(); });
@@ -35,11 +44,12 @@ void PageRenderer::setQueue(std::deque<Request> requests)
     wake_.notify_all();
 }
 
-void PageRenderer::releaseMemory()
+void PageRenderer::releaseMemory(bool all)
 {
     {
         std::lock_guard lock(mutex_);
         release_ = true;
+        releaseAll_ = releaseAll_ || all;
     }
     wake_.notify_all();
 }
@@ -47,12 +57,13 @@ void PageRenderer::releaseMemory()
 void PageRenderer::run()
 {
     std::unique_ptr<pdf::Document> doc;
-    gui::PagePhotos photos;
+    std::set<int> looked;  // for photos
     try {
-        doc = pdf::Document::open(path_);
+        doc = pdf::Document::open(path_, cache_);
     } catch (const std::exception&) {
         return;
     }
+    gui::PagePainter painter(*doc, QImage::Format_RGB32);
     for (;;) {
         Request r;
         {
@@ -62,8 +73,13 @@ void PageRenderer::run()
             if (stop_)
                 return;
             if (std::exchange(release_, false)) {
+                const bool all = std::exchange(releaseAll_, false);
                 lock.unlock();
                 doc->releaseMemory();
+                if (all) {
+                    painter.forget();
+                    looked.clear();
+                }
                 continue;
             }
             r = queue_.front();
@@ -75,23 +91,21 @@ void PageRenderer::run()
             continue;
         QImage image;
         try {
-            auto size = doc->pageSize(r.page);
-            const bool readable = r.look.changesPage() && r.look.adapt;
-            auto img = r.clip.isNull()
-                           ? doc->render(r.page, (float)r.scale, r.look.links, readable)
-                           : doc->renderClip(r.page, (float)r.scale,
-                                             pdf::Rect{(float)r.clip.left(), (float)r.clip.top(), (float)r.clip.right(),
-                                                       (float)r.clip.bottom()},
-                                             r.look.links, readable);
-            image = QImage(img.pixels.data(), img.width, img.height, img.stride, QImage::Format_RGB888).copy();
-            if (r.look.changesPage()) {
-                // (the photos on it are found from all of the page: this image, if it is that)
-                auto& found = r.clip.isNull() ? photos.of(*doc, r.page, image, r.scale) : photos.of(*doc, r.page);
-                const auto pictures = doc->imageRects(r.page);
-                const auto edges = gui::showPage(image, r.look, found, pictures, r.scale, size, {(float)r.clip.left(), (float)r.clip.top()});
-                r.photos = gui::keptParts(r.look, edges, pictures, size);
+            if (looked.insert(r.page).second && looked.size() > kPhotosKept) {
+                painter.forget();
+                looked = {r.page};
             }
-            image = std::move(image).convertToFormat(QImage::Format_RGB32);
+            QList<QRectF> kept;
+            if (r.clip.isNull()) {
+                image = painter.whole(r.page, r.scale, r.look, &kept);
+            } else {  // (whole pixels)
+                auto from = [&](double v) { return int(std::floor(v * r.scale + 0.001)); };
+                auto to = [&](double v) { return int(std::ceil(v * r.scale - 0.001)); };
+                image = painter.part(r.page, r.scale, QRect(QPoint(from(r.clip.left()), from(r.clip.top())), QPoint(to(r.clip.right()) - 1, to(r.clip.bottom()) - 1)),
+                                     r.look, &kept);
+            }
+            r.photos.assign(kept.begin(), kept.end());
+            r.packed = PackedImage(image);
         } catch (const std::exception&) {  // a damaged page: blank
             image = QImage(1, 1, QImage::Format_RGB32);
             image.fill(gui::pageToneColor(r.look.dark, r.look.tone));

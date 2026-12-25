@@ -2,8 +2,10 @@
 
 #include <QTimer>
 
-#ifdef __GLIBC__
+#if defined(__GLIBC__) || defined(__ANDROID__)
 #include <malloc.h>
+#elif defined(__APPLE__)
+#include <malloc/malloc.h>
 #endif
 
 namespace on::gui {
@@ -27,6 +29,10 @@ void releaseFreedMemory()
         return t;
     }();
     timer->start();
+#elif defined(__ANDROID__) && defined(M_PURGE)
+    mallopt(M_PURGE, 0);  // (at once: an app that is left does not run on)
+#elif defined(__APPLE__)
+    malloc_zone_pressure_relief(nullptr, 0);
 #endif
 }
 

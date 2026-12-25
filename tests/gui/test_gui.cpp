@@ -78,6 +78,9 @@
 #endif
 
 #include "../core/test_helpers.h"
+#include "../fake_google.h"
+#include "../sync/served.h"
+#include "../fake_speaker.h"
 #include "../pdf/sample_pdf.h"
 #include "core/config.h"
 #include "core/library.h"
@@ -119,9 +122,13 @@
 #include "gui/theme.h"
 #include "gui/ui_scale.h"
 #include "gui/wrap_toolbar.h"
+#include "gui/read_aloud.h"
+#include "gui/sound.h"
+#include "gui/speaker_google.h"
 #include "gui/reader/annotation_sidebar.h"
 #include "gui/reader/comment_bubble.h"
 #include "gui/reader/pdf_view.h"
+#include "gui/reader/read_aloud_bar.h"
 #include "gui/reader/reader_tab.h"
 #include "gui/reader/translation_popup.h"
 #include "gui/update_check.h"
@@ -2350,6 +2357,21 @@ TEST_CASE("pdf view: a link rested on shows where it leads; followed, Ctrl+Left 
     QTest::keyRelease(&view, Qt::Key_Control);
     CHECK(preview->isVisible());
     CHECK(view.linkPreviewArea().width() < wide - 1);
+    // a touchpad's pinch (macOS, Wayland) zooms it alone, not the page under it
+    auto pinch = [&](QWidget* on, Qt::NativeGestureType type, double by) {
+        QPointF at(30, 30);
+        QNativeGestureEvent e(type, QPointingDevice::primaryPointingDevice(), 2, at, at, on->mapToGlobal(at), by, {});
+        QApplication::sendEvent(on, &e);
+    };
+    wide = view.linkPreviewArea().width();
+    const double zoom = view.zoom();
+    pinch(preview, Qt::BeginNativeGesture, 0);
+    pinch(preview, Qt::ZoomNativeGesture, 0.2);
+    pinch(preview, Qt::EndNativeGesture, 0);
+    CHECK(preview->isVisible());
+    CHECK(view.linkPreviewArea().width() == doctest::Approx(wide / 1.2).epsilon(0.01));
+    CHECK(view.zoom() == zoom);
+    CHECK(bar->value() == 0);
     // out of it: gone; shown again, as it began
     QTest::mouseMove(view.viewport(), onLink + QPoint(200, 300));
     CHECK(!preview->isVisible());
@@ -2655,6 +2677,93 @@ TEST_CASE("page colours: a photo has no light line about it on dark paper, at an
     CHECK(keptParts(look, edges, pictures, doc->pageSize(0)).empty());
 }
 
+TEST_CASE("page colours: a thin light frame or a soft shadow about a photo is no gray band on dark paper; its light rim stays")
+{
+    app();
+    // a light photo, a wall with dark things before it, in a frame of light gray; a dark one that throws
+    // a shadow all around; on white, `scale` pixels a point
+    for (int scale : {2, 4}) {
+        CAPTURE(scale);
+        const int k = scale / 2;
+        QImage page(1200 * k, 700 * k, QImage::Format_RGB888);
+        page.fill(Qt::white);
+        std::mt19937 random(7);
+        const QRect light(100 * k, 100 * k, 480 * k, 300 * k), dark(700 * k, 100 * k, 360 * k, 300 * k);
+        {
+            QPainter p(&page);
+            p.setPen(Qt::NoPen);
+            p.fillRect(light.adjusted(-3 * k, -3 * k, 3 * k, 3 * k), QColor(211, 211, 211));
+            for (int n = 12 * k; n > 0; --n) {
+                p.setBrush(QColor(0, 0, 0, std::max(1, 9 / k)));
+                p.drawRoundedRect(dark.adjusted(-n, -n, n, n), n, n);
+            }
+        }
+        for (int y = light.top(); y <= light.bottom(); ++y)
+            for (int x = light.left(); x <= light.right(); ++x) {
+                const int grain = int(random() % 11), u = (x - light.left()) / k, v = (y - light.top()) / k;
+                QColor c(230 + grain, 228 + grain - v / 60, 224 + grain - v / 40);
+                if (u % 80 > 30 && u % 80 < 58 && v > 3 + (u / 80) * 2 && v < 250)  // (each begins a little lower than the last)
+                    c = QColor(40 + grain * 4 + v / 6, 44 + grain * 3, 60 + grain * 5 + u / 12);
+                page.setPixelColor(x, y, c);
+            }
+        for (int y = dark.top(); y <= dark.bottom(); ++y)
+            for (int x = dark.left(); x <= dark.right(); ++x) {
+                const int grain = int(random() % 9), u = (x - dark.left()) / k, v = (y - dark.top()) / k;
+                page.setPixelColor(x, y, QColor(50 + u / 5 + grain, 40 + v / 6 + grain, 80 + (u + v) / 9 + grain));
+            }
+        const std::vector<pdf::Rect> pictures{{40, 40, 560, 220}};
+        const pdf::Size size{600, 350};
+        QImage small = scale == 2 ? page : page.scaled(1200, 700, Qt::IgnoreAspectRatio, Qt::SmoothTransformation).convertToFormat(QImage::Format_RGB888);
+        auto found = findPhotos(small, 2, pictures, size);
+        REQUIRE(found.boxes.size() == 2);
+        auto shown = page;
+        PageLook look{true, 0};
+        const auto boxes = showPage(shown, look, found, pictures, scale, size);
+        const int paper = pageToneColor(true, 0).red();
+        for (const QRect& photo : {light, dark}) {
+            int most = 0, at = 0;
+            for (int n = 2; n < 14 * k; ++n)  // (a pixel may be mixed)
+                for (int m = 20; m < 100; m += 7) {
+                    const int x = photo.left() + photo.width() * m / 120, y = photo.top() + photo.height() * m / 120;
+                    for (QPoint q : {QPoint(photo.left() - n, y), QPoint(photo.right() + n, y), QPoint(x, photo.top() - n), QPoint(x, photo.bottom() + n)})
+                        if (qGray(shown.pixel(q)) > most) {
+                            most = qGray(shown.pixel(q));
+                            at = n;
+                        }
+                }
+            CAPTURE(at);
+            CHECK(most <= paper + 8);  // (the last of the shadow)
+        }
+        // the wall is as light at its rim as farther in
+        const int inside = qGray(shown.pixel(light.left() + 10 * k, light.top() + 20 * k));
+        CHECK(inside > 170);
+        for (int n = 1; n < 12 * k; ++n) {
+            CAPTURE(n);
+            CHECK(std::abs(qGray(shown.pixel(light.left() + 10 * k, light.top() + n)) - inside) < 14);
+            CHECK(std::abs(qGray(shown.pixel(light.left() + n, light.top() + 20 * k)) - inside) < 14);
+        }
+        // parts of the page, with what was told of the whole of it, are as the whole is
+        Photos exact;
+        auto whole = page;
+        showPage(whole, look, found, pictures, scale, size, {}, &exact);
+        REQUIRE(exact.about.size() == 2);
+        for (QRect part : {QRect(90 * k, 90 * k, 60 * k, 40 * k), QRect(560 * k, 380 * k, 200 * k, 40 * k), QRect(300 * k, 85 * k, 90 * k, 200 * k)}) {
+            auto one = page.copy(part);
+            showPage(one, look, exact, pictures, scale, size, {float(part.x()) / scale, float(part.y()) / scale});
+            int off = 0;
+            for (int y = 0; y < one.height(); ++y)
+                for (int x = 0; x < one.width(); ++x)
+                    off += std::abs(qGray(one.pixel(x, y)) - qGray(whole.pixel(part.x() + x, part.y() + y))) > 12;
+            CHECK(off <= one.width() * one.height() / 200);
+        }
+        // on gray light paper a frame is a frame
+        shown = page;
+        look = {false, 40};
+        showPage(shown, look, found, pictures, scale, size);
+        CHECK(qGray(shown.pixel(light.left() - 2 * k, light.center().y())) < qGray(shown.pixel(20 * k, 20 * k)) - 15);
+    }
+}
+
 TEST_CASE("page colours: photos side by side, framed, with a shadow, round corners, and words under them")
 {
     app();
@@ -2769,6 +2878,185 @@ TEST_CASE("pdf view: while the slider moves, a picture's white is the paper, and
     CHECK(std::abs(shownAt(180, 200).red() - pageToneColor(false, 60).red()) <= 2);
     CHECK(shownAt(300, 200) == lit);
     setPageTone(false, 0);
+}
+
+TEST_CASE("pdf view: zoomed in far, a page is drawn in parts: few bytes, never blank, and pixel for pixel as all of it")
+{
+    app();
+    Env env;
+    TempDir tmp;
+    auto file = tmp.path / "lines.pdf";
+    std::vector<std::vector<PdfTextLine>> pages(4);
+    for (auto& page : pages)
+        for (int i = 0; i < 48; ++i)
+            page.push_back({40, 20 + i * 15.5, std::to_string(i) + " words enough to go from one side of the page to the other, or nearly so, " + std::to_string(i)});
+    writeTextPdf(file, pages);
+    auto doc = pdf::Document::open(file);
+    PdfView view;
+    view.resize(900, 700);
+    for (bool dark : {false, true}) {
+        CAPTURE(dark);
+        view.setDarkPages(dark);
+        setPageTone(dark, 0);
+        view.open(file);
+        view.show();
+        view.setZoom(1);
+        REQUIRE(QTest::qWaitFor([&] { return view.isSharp(); }, 10000));
+        const auto usual = view.imageBytes();
+        // (all of a page at 800 %, as it was kept before: 165 MB)
+        const float scale = float(8 * 96 / 72.0 * view.devicePixelRatioF());
+        auto all = doc->render(0, scale, true, dark);
+        QImage whole = QImage(all.pixels.data(), all.width, all.height, all.stride, QImage::Format_RGB888).copy();
+        all = {};
+        if (dark)
+            showPage(whole, {true, 0, true, true}, {}, {}, scale, {612, 792});
+        auto shown = [&] { return view.viewport()->grab().toImage().convertToFormat(QImage::Format_RGB888); };
+        // how much of what is shown is not as the whole page has it there, and how much ink is on it
+        struct Seen {
+            int other = 0, ink = 0, inkThere = 0, asked = 0;
+        };
+        auto compare = [&](const QImage& image) {
+            Seen seen;
+            const double dpr = view.devicePixelRatioF();
+            const QPointF at = view.pageToViewport(0, {0, 0}) * dpr;
+            const QPoint corner(int(std::lround(at.x())), int(std::lround(at.y())));
+            const QColor paper = pageToneColor(dark, 0);
+            for (int y = 0; y < image.height(); y += 3)
+                for (int x = 0; x < image.width(); x += 3) {
+                    const QPoint on = QPoint(x, y) - corner;
+                    if (!whole.rect().contains(on))
+                        continue;
+                    const QColor is = image.pixelColor(x, y), should = whole.pixelColor(on);
+                    ++seen.asked;
+                    seen.other += is != should;
+                    seen.ink += std::abs(is.lightness() - paper.lightness()) > 60;
+                    seen.inkThere += std::abs(should.lightness() - paper.lightness()) > 60;
+                }
+            return seen;
+        };
+        qint64 most = 0;
+        // in, a step at a time: something is always there
+        for (double zoom = 1; zoom < 8; zoom = std::min(8.0, zoom * 1.35)) {
+            view.setZoom(zoom, {300, 200});
+            const auto image = shown();
+            const int paper = pageToneColor(dark, 0).lightness();
+            int ink = 0;
+            for (int y = 0; y < image.height(); y += 2)
+                for (int x = 0; x < image.width(); x += 2)
+                    ink += std::abs(image.pixelColor(x, y).lightness() - paper) > 60 && view.pageToViewport(0, {0, 0}).x() < x;
+            CHECK(ink > 300);
+            QTest::qWait(15);
+            most = std::max(most, view.imageBytes());
+        }
+        view.setZoom(8, {300, 200});
+        auto seen = compare(shown());
+        CHECK(seen.asked > 10000);
+        CHECK(seen.ink > seen.inkThere * 0.6);
+        REQUIRE(QTest::qWaitFor([&] { return view.isSharp(); }, 10000));
+        seen = compare(shown());
+        CHECK(seen.inkThere > 500);
+        CHECK(seen.other == 0);
+        // moved about: as much as there should be, and right again as soon as it rests
+        for (int k = 0; k < 90; ++k) {
+            auto* bar = k % 45 < 22 ? view.verticalScrollBar() : view.horizontalScrollBar();
+            bar->setValue(bar->value() + (k < 45 ? 70 : -55));
+            seen = compare(shown());
+            CHECK(seen.ink >= seen.inkThere * 0.6);
+            QTest::qWait(5);
+            most = std::max(most, view.imageBytes());
+        }
+        REQUIRE(QTest::qWaitFor([&] { return view.isSharp(); }, 10000));
+        CHECK(compare(shown()).other == 0);
+        QTest::qWait(300);  // (what is asked for ahead is there as well)
+        most = std::max(most, view.imageBytes());
+        CHECK(most < (100 << 20));
+        CHECK(compare(shown()).other == 0);
+        // and out again
+        view.setZoom(1, {300, 200});
+        CHECK(QTest::qWaitFor([&] { return view.isSharp() && view.imageBytes() < 2 * usual + (24 << 20); }, 10000));
+    }
+    setPageTone(true, 0);
+}
+
+TEST_CASE("pdf view: a minimised window lets go of all but the page in sight, and is right again when it is back")
+{
+    app();
+    Env env;
+    TempDir tmp;
+    auto file = tmp.path / "pages.pdf";
+    writeManyPagesPdf(file, 12);
+    PdfView view;
+    view.resize(900, 700);
+    view.setReleaseDelays(30, 60);
+    view.open(file);
+    view.show();
+    view.setZoom(8);
+    REQUIRE(QTest::qWaitFor([&] { return view.isSharp(); }, 10000));
+    QTest::qWait(300);
+    const auto before = view.viewport()->grab().toImage();
+    const auto bytes = view.imageBytes();
+    REQUIRE(view.renderedPages() >= 1);
+    QHideEvent hide;
+    QSpontaneKeyEvent::setSpontaneous(&hide);  // (as the system tells it)
+    qApp->notify(&view, &hide);  // (sendEvent would say that it was not)
+    REQUIRE(QTest::qWaitFor([&] { return !view.isRendering(); }, 5000));
+    CHECK(view.imageBytes() < bytes);
+    CHECK(view.imageBytes() < (20 << 20));
+    CHECK(view.renderedPages() >= 1);
+    QShowEvent show;
+    QSpontaneKeyEvent::setSpontaneous(&show);
+    qApp->notify(&view, &show);
+    CHECK(view.renderedPages() >= 1);  // (something is seen at once)
+    REQUIRE(QTest::qWaitFor([&] { return view.isRendering() && view.isSharp(); }, 10000));
+    CHECK(view.viewport()->grab().toImage() == before);
+}
+
+TEST_CASE("pdf view: the page colour changes while a page is zoomed in far: its paper at once, its photo stays")
+{
+    app();
+    Env env;
+    TempDir tmp;
+    auto file = tmp.path / "pictures.pdf";
+    writePicturesPdf(file);
+    setPageTone(true, 0);
+    PdfView view;
+    view.resize(900, 700);
+    view.open(file);
+    view.setDarkPages(true);
+    view.show();
+    view.setZoom(6);
+    // in sight: the drawing's white (180, 200) and its photo (300, 200)
+    auto place = [&] {
+        view.horizontalScrollBar()->setValue(int(view.horizontalScrollBar()->value() + view.pageToViewport(0, {200, 0}).x()));
+        view.verticalScrollBar()->setValue(int(view.verticalScrollBar()->value() + view.pageToViewport(0, {0, 160}).y()));
+    };
+    place();
+    auto shownAt = [&](double x, double y) {
+        auto img = view.viewport()->grab().toImage();
+        const QPoint at = (view.pageToViewport(0, {x, y}) * img.devicePixelRatio()).toPoint();
+        REQUIRE(img.rect().contains(at));
+        return img.pixelColor(at);
+    };
+    REQUIRE(QTest::qWaitFor([&] { return view.isSharp() && shownAt(215, 200) == pageToneColor(true, 0); }, 10000));
+    QTest::qWait(300);
+    const auto photo = shownAt(262, 200);
+    CHECK(photo != pageToneColor(true, 0));
+    for (int tone : {70, 20}) {
+        setPageTone(true, tone);
+        emit env.context.pageToneChanged();
+        for (bool drawnAnew : {false, true}) {
+            CAPTURE(tone);
+            CAPTURE(drawnAnew);
+            if (drawnAnew) {
+                CHECK(QTest::qWaitFor([&] { return view.isSharp(); }, 10000));
+                QTest::qWait(100);
+            }
+            CHECK(std::abs(shownAt(215, 200).red() - pageToneColor(true, tone).red()) <= 2);
+            const auto now = shownAt(262, 200);
+            CHECK(std::abs(now.red() - photo.red()) + std::abs(now.green() - photo.green()) + std::abs(now.blue() - photo.blue()) <= 6);
+        }
+    }
+    setPageTone(true, 0);
 }
 
 TEST_CASE("pdf view: a link up the side whose box cuts its letters is blue all over, and lit under the pointer")
@@ -13462,4 +13750,829 @@ TEST_CASE("updates: a newer release is told at each start until reminders are tu
         CHECK(box->informativeText().contains("no network") == v.empty());
         close(box, nullptr);
     }
+}
+
+// --- reading aloud ----------------------------------------------------------------------------------
+
+TEST_CASE("read aloud: from a word on, sentence by sentence, over the ends of the pages, and the word that is said")
+{
+    app();
+    Env env;
+    FakeSpeaker::InTests fake;
+    TempDir tmp;
+    auto file = tmp.path / "paper.pdf";
+    writePaperPdf(file);
+    auto doc = pdf::Document::open(file);
+    ReadAloud reader;
+    reader.setDocument(doc.get());
+    CHECK(reader.state() == ReadAloud::Off);
+    CHECK(!FakeSpeaker::last());  // (no voice is fetched before it is needed)
+
+    auto characterOf = [&](int page, const char* word) {
+        auto& text = doc->text(page);
+        std::string all;
+        for (auto& c : text.chars)
+            all += c.c < 0x80 ? (char)c.c : '?';
+        return (int)all.find(word);
+    };
+    REQUIRE(reader.start(0, characterOf(0, "column is read")));
+    CHECK(reader.state() == ReadAloud::Reading);
+    auto* voice = FakeSpeaker::last();
+    REQUIRE(voice);
+    CHECK(voice->awake);
+    // what comes next is with the voice already; the first from the word on alone
+    REQUIRE(voice->texts.size() >= 2);
+    CHECK(voice->texts[0].text == "column is read before that of the next one, which goes on up there.");
+    CHECK(voice->texts[0].language.startsWith("en"));
+    CHECK(voice->texts[0].rate == 1);
+    CHECK(voice->texts[1].text == "The second column comes after the first, as one reads it; see for more.");
+    CHECK(reader.text() == "column");
+
+    voice->say(3);
+    CHECK(reader.text() == "read");
+    REQUIRE(reader.word().size() == 1);
+    CHECK(reader.word()[0].page == 0);
+    CHECK(std::abs(reader.word()[0].box.center().y() - 191) < 6);
+    CHECK(reader.sentence().size() == 2);  // its lines
+    voice->say(12);
+    CHECK(reader.text() == "The");
+    CHECK(reader.word()[0].box.left() > 315);  // in the next column
+
+    // the sentence broken by the page's end is said whole, with words on both pages
+    while (reader.text() != "next")
+        REQUIRE(voice->next());
+    CHECK(voice->texts[0].text == "Its last sentence is not yet at its end here, since it goes on and on over to the next page of this paper, where it ends at last.");
+    CHECK(reader.word()[0].page == 1);
+    std::set<int> pages;
+    for (auto& place : reader.sentence())
+        pages.insert(place.page);
+    CHECK(pages == std::set<int>{0, 1});
+
+    // a word broken at a line's end has two places
+    REQUIRE(reader.startAt(0, QPointF(80, 167)));  // "ken word"
+    CHECK(reader.text() == "spoken");
+    CHECK(reader.word().size() == 2);
+
+    // to the end of the document, once each
+    REQUIRE(reader.start(0, 0));
+    voice->all = voice->texts;
+    voice->say(1000);
+    CHECK(reader.state() == ReadAloud::Off);
+    CHECK(!voice->awake);
+    CHECK(voice->texts.empty());
+    CHECK(reader.word().empty());
+    CHECK(reader.sentence().empty());
+    CHECK(voice->all.size() >= 10);
+    CHECK(voice->all.back().text == "This is the end of a very short paper, in one sentence that is as long as others.");
+
+    // a page without text after it: what is next is read; none at all: it is said
+    QString failure;
+    QObject::connect(&reader, &ReadAloud::failed, [&](const QString& message) { failure = message; });
+    auto blank = tmp.path / "blank.pdf";
+    writeTextPdf(blank, {{}, {}});
+    auto none = pdf::Document::open(blank);
+    reader.setDocument(none.get());
+    CHECK(!reader.start(0, 0));
+    CHECK(!failure.isEmpty());
+    CHECK(!reader.isOn());
+    reader.setDocument(nullptr);
+    CHECK(!reader.start(0, 0));
+}
+
+TEST_CASE("read aloud: pause, on by sentences, and how fast")
+{
+    app();
+    Env env;
+    FakeSpeaker::InTests fake;
+    TempDir tmp;
+    auto file = tmp.path / "paper.pdf";
+    writePaperPdf(file);
+    auto doc = pdf::Document::open(file);
+    ReadAloud reader;
+    reader.setDocument(doc.get());
+    REQUIRE(reader.startAt(0, QPointF(80, 191)));  // "All the text"
+    auto* voice = FakeSpeaker::last();
+    voice->say(6);
+    CHECK(reader.text() == "column");
+
+    // a voice that cannot wait within a word: said again from the word on
+    reader.pause();
+    CHECK(reader.state() == ReadAloud::Paused);
+    CHECK(voice->texts.empty());
+    CHECK(!voice->awake);
+    CHECK(reader.text() == "column");
+    reader.toggle();
+    CHECK(reader.state() == ReadAloud::Reading);
+    REQUIRE(!voice->texts.empty());
+    CHECK(voice->texts[0].text.startsWith("column is read"));
+    // one that can
+    voice->say(2);
+    voice->pauses = true;
+    const int stops = voice->stops;
+    reader.pause();
+    CHECK(voice->paused);
+    CHECK(voice->stops == stops);
+    reader.resume();
+    CHECK(!voice->paused);
+    voice->say(1);
+    CHECK(reader.text() == "read");
+    CHECK(voice->stops == stops);
+
+    // sentences: on; back: this one again, or the one before when it has just begun
+    reader.step(1);
+    CHECK(reader.text() == "The");
+    CHECK(voice->texts[0].text.startsWith("The second column"));
+    voice->say(7);
+    reader.step(-1);
+    CHECK(voice->texts[0].text.startsWith("The second column"));
+    reader.step(-1);
+    CHECK(voice->texts[0].text.startsWith("All the text"));
+    reader.step(-1);
+    CHECK(voice->texts[0].text.startsWith("Each spoken word"));
+    // also while it is paused; then it goes on from there
+    voice->say(1);
+    reader.pause();
+    reader.step(1);
+    CHECK(reader.state() == ReadAloud::Paused);
+    CHECK(reader.text() == "All");
+    reader.resume();
+    CHECK(voice->texts[0].text.startsWith("All the text"));
+    // the first and the last
+    REQUIRE(reader.start(0, 0));
+    reader.step(-1);
+    CHECK(reader.text() == "A");
+    REQUIRE(reader.start(2, 0));
+    reader.step(5);
+    reader.step(1);
+    CHECK(reader.isOn());
+
+    // the speed: for every PDF, or this one's own
+    REQUIRE(reader.startAt(0, QPointF(80, 191)));
+    voice->say(3);
+    int told = 0;
+    QObject::connect(&reader, &ReadAloud::speedChanged, [&] { ++told; });
+    reader.setSpeed(1.5);
+    CHECK(told == 1);
+    CHECK(ReadAloud::defaultSpeed() == 1.5);
+    CHECK(env.config.get("/readAloud/speed", 0.0) == 1.5);
+    REQUIRE(QTest::qWaitFor([&] { return !voice->texts.empty() && voice->texts[0].rate == 1.5; }, 2000));
+    CHECK(voice->texts[0].text.startsWith("text of a column"));  // on from the word
+    reader.setOwnSpeed(2);
+    CHECK(reader.speed() == 2);
+    ReadAloud::setDefaultSpeed(1.25);
+    CHECK(reader.speed() == 2);
+    reader.setSpeed(0.75);
+    CHECK(ReadAloud::defaultSpeed() == 1.25);
+    CHECK(reader.ownSpeed() == 0.75);
+    reader.setOwnSpeed(std::nullopt);
+    CHECK(reader.speed() == 1.25);
+    reader.setSpeed(20);
+    CHECK(reader.speed() == 3);
+    CHECK(ReadAloud::speedName(1.25) == QString("1.25") + QChar(0xD7));
+    CHECK(ReadAloud::speedName(2) == QString("2") + QChar(0xD7));
+
+    // another PDF that is read ends this one
+    auto second = pdf::Document::open(file);
+    ReadAloud other;
+    other.setDocument(second.get());
+    REQUIRE(other.start(0, 0));
+    CHECK(reader.state() == ReadAloud::Off);
+    CHECK(other.state() == ReadAloud::Reading);
+    voice->say(1);
+    CHECK(other.text() == "A");
+    // its document goes away
+    other.setDocument(nullptr);
+    CHECK(!other.isOn());
+    CHECK(voice->texts.empty());
+}
+
+TEST_CASE("read aloud: a voice that does not tell its words, one that is late, one that fails")
+{
+    app();
+    Env env;
+    TempDir tmp;
+    auto file = tmp.path / "paper.pdf";
+    writePaperPdf(file);
+    auto doc = pdf::Document::open(file);
+    FakeSpeaker::InTests fake;
+    QString failure;
+    {
+        ReadAloud reader;
+        reader.setDocument(doc.get());
+        QObject::connect(&reader, &ReadAloud::failed, [&](const QString& message) { failure = message; });
+        REQUIRE(reader.startAt(0, QPointF(80, 191)));
+        auto* voice = FakeSpeaker::last();
+        // it has not begun: after a moment that is shown
+        CHECK(!reader.isGettingReady());
+        CHECK(QTest::qWaitFor([&] { return reader.isGettingReady(); }, 2000));
+        CHECK(reader.state() == ReadAloud::Reading);
+        const int id = voice->texts[0].id;
+        emit voice->started(id);
+        CHECK(!reader.isGettingReady());
+        // no word is told: the word is where it must be by now
+        CHECK(reader.text() == "All");
+        CHECK(QTest::qWaitFor([&] { return reader.text() != "All"; }, 4000));
+        const auto next = voice->texts[1];
+        emit voice->finished(id);
+        emit voice->started(next.id);
+        CHECK(reader.text() == "The");
+        CHECK(reader.sentence().size() == 3);
+        // what is told of a text that is no longer wanted does nothing
+        reader.step(1);
+        emit voice->word(next.id, 4, 6);
+        emit voice->finished(next.id);
+        CHECK(reader.text() == "Its");
+
+        // it says nothing any more: asked once more, and then it is told
+        ReadAloud::patience = 150;
+        const int stops = voice->stops;
+        voice->say(1);
+        CHECK(QTest::qWaitFor([&] { return voice->stops > stops; }, 1500));
+        CHECK(reader.isOn());
+        REQUIRE(!voice->texts.empty());
+        CHECK(voice->texts[0].text.startsWith("Its last"));
+        voice->say(2);  // (it goes on)
+        CHECK(reader.text() == "last");
+        CHECK(QTest::qWaitFor([&] { return !reader.isOn(); }, 3000));
+        ReadAloud::patience = 8000;
+        CHECK(failure == "The voice does not answer.");
+        REQUIRE(reader.startAt(0, QPointF(80, 191)));
+
+        // the system's voice fails: it is told, and that is all
+        emit voice->failed("no voice");
+        CHECK(failure == "no voice");
+        CHECK(!reader.isOn());
+    }
+
+    // another voice than the system's (over the network) fails: the system's goes on from the word
+    failure.clear();
+    Speaker::maker = [] {
+        auto other = std::make_unique<FakeSpeaker>();
+        other->systems = false;
+        return other;
+    };
+    ReadAloud second;
+    second.setDocument(doc.get());
+    QObject::connect(&second, &ReadAloud::failed, [&](const QString& message) { failure = message; });
+    REQUIRE(second.startAt(0, QPointF(80, 191)));
+    auto* online = FakeSpeaker::last();
+    REQUIRE(!online->systems);
+    online->say(3);
+    CHECK(second.text() == "text");
+    emit online->failed("the network is gone");
+    CHECK(failure.isEmpty());
+    CHECK(second.state() == ReadAloud::Reading);
+    auto* own = FakeSpeaker::last();
+    REQUIRE(own->systems);
+    REQUIRE(!own->texts.empty());
+    CHECK(own->texts[0].text.startsWith("text of a column"));
+    own->say(2);
+    CHECK(second.text() == "of");
+}
+
+TEST_CASE("read aloud: the language is told by the letters, and Chinese is said by a few of them")
+{
+    CHECK(ReadAloud::languageOf("The policy is learned.", true, false).startsWith("en"));
+    CHECK(ReadAloud::languageOf(QString::fromUtf8("我们提出了 Transformer 模型。"), false, false).startsWith("zh"));
+    CHECK(ReadAloud::languageOf(QString::fromUtf8("これは論文です。"), false, false) == "ja-JP");
+    CHECK(ReadAloud::languageOf(QString::fromUtf8("결과는 다음과 같다."), false, false) == "ko-KR");
+    const auto text = QString::fromUtf8("我们提出了模型，它 works 很好。");
+    const auto words = Speaker::words(text);
+    REQUIRE(words.size() > 4);
+    int end = 0;
+    for (auto [offset, length] : words) {
+        CHECK(offset >= end);
+        CHECK(length > 0);
+        CHECK(length <= 6);
+        end = offset + length;
+    }
+    CHECK(end == text.size());
+    CHECK(Speaker::words("one two  three.").size() == 3);
+}
+
+TEST_CASE("google's voice: sentences are fetched ahead, their words told by the sound's time, and a step back asks nothing")
+{
+    app();
+    Env env;
+    FakeSound::InTests sounds;
+    FakeVoices google;
+    std::atomic<int64_t> counted{0};
+    GoogleSpeaker::maker = [&] { return GoogleSpeaker::Access{[&](int64_t n) { counted += n; return std::string("key"); }, [&](int64_t n) { counted -= n; }, [](auto&) { return false; }}; };
+    GoogleSpeaker speaker;
+    auto* sound = FakeSound::last();
+    REQUIRE(sound);
+    QStringList told;
+    QObject::connect(&speaker, &Speaker::started, [&](int id) { told << QString("started %1").arg(id); });
+    QObject::connect(&speaker, &Speaker::word, [&](int id, int offset, int length) { told << QString("%1:%2+%3").arg(id).arg(offset).arg(length); });
+    QObject::connect(&speaker, &Speaker::finished, [&](int id) { told << QString("finished %1").arg(id); });
+    QObject::connect(&speaker, &Speaker::failed, [&](const QString& m) { told << "failed " + m; });
+    auto comes = [&](const QString& what) { return QTest::qWaitFor([&] { return told.contains(what); }, 5000); };
+
+    speaker.say(1, QString::fromUtf8("Caf\xC3\xA9s & bars."), "en-US", 1.25);
+    speaker.say(2, "Two more.", "en-US", 1.25);
+    CHECK(told.isEmpty());  // (not at once)
+    REQUIRE(comes("1:0+5"));
+    CHECK(told == QStringList{"started 1", "1:0+5"});
+    REQUIRE(QTest::qWaitFor([&] { return google.count() == 2; }, 5000));
+    CHECK(sound->played.size() == 1);
+    sound->at = 1.2;
+    REQUIRE(comes("1:6+1"));
+    sound->at = 2.0;
+    REQUIRE(comes("1:8+5"));
+    // Paused, the time goes on for nobody
+    CHECK(speaker.pause());
+    CHECK(sound->paused);
+    QTest::qWait(60);
+    speaker.resume();
+    CHECK_FALSE(sound->paused);
+    sound->now = Sound::Over;
+    REQUIRE(comes("2:0+3"));
+    CHECK(told.mid(4) == QStringList{"finished 1", "started 2", "2:0+3"});
+    CHECK(google.bodies[0]["voice"]["name"] == "en-US-Wavenet-F");
+    CHECK(google.bodies[0]["audioConfig"]["speakingRate"] == 1.25);
+    CHECK(counted == 13 + 4 + 15 + 9 + 15);
+
+    // Back to the first: it is there
+    speaker.stop();
+    CHECK(sound->now == Sound::Over);
+    told.clear();
+    speaker.say(3, QString::fromUtf8("Caf\xC3\xA9s & bars."), "en-US", 1.25);
+    REQUIRE(comes("started 3"));
+    CHECK(google.count() == 2);
+    // At another speed it is another sound
+    speaker.stop();
+    speaker.say(4, "Two more.", "en-US", 2);
+    REQUIRE(comes("started 4"));
+    CHECK(google.count() == 3);
+    // Nothing is told of what was stopped, though it comes
+    google.holds = true;
+    speaker.stop();
+    told.clear();
+    speaker.say(5, "Never heard.", "en-US", 1);
+    QTest::qWait(60);
+    speaker.stop();
+    google.holds = false;
+    QTest::qWait(150);
+    CHECK(told.isEmpty());
+}
+
+TEST_CASE("google's voice: a key that is not good any more is asked for anew, once; a limit that is reached is told")
+{
+    app();
+    Env env;
+    FakeSound::InTests sounds;
+    FakeVoices google;
+    google.good = "new";
+    std::atomic<int> anew{0};
+    std::atomic<int64_t> counted{0};
+    std::atomic<bool> full{false};
+    GoogleSpeaker::maker = [&] {
+        return GoogleSpeaker::Access{[&](int64_t n) {
+                                         if (full)
+                                             throw Error("Used up for this month.");
+                                         counted += n;
+                                         return std::string(anew > 0 ? "new" : "old");
+                                     },
+                                     [&](int64_t n) { counted -= n; },
+                                     [&](const std::string& key) {
+                                         ++anew;
+                                         return key == "old";
+                                     }};
+    };
+    GoogleSpeaker speaker;
+    int began = 0;
+    QString failure;
+    QObject::connect(&speaker, &Speaker::started, [&](int id) { began = id; });
+    QObject::connect(&speaker, &Speaker::failed, [&](const QString& m) { failure = m; });
+    speaker.say(1, "One.", "en-US", 1);
+    REQUIRE(QTest::qWaitFor([&] { return began == 1; }, 5000));
+    CHECK(anew == 1);
+    CHECK(counted == 4 + 15);  // (once: what Google refused is given back)
+    speaker.stop();
+    speaker.say(2, "Two.", "en-US", 1);
+    REQUIRE(QTest::qWaitFor([&] { return began == 2; }, 5000));
+    CHECK(anew == 1);  // (the new one is remembered)
+    speaker.stop();
+    google.good = "other";
+    speaker.say(3, "Three.", "en-US", 1);
+    REQUIRE(QTest::qWaitFor([&] { return !failure.isEmpty(); }, 5000));
+    CHECK(failure.contains("API key not valid"));
+    CHECK_FALSE(failure.contains("new\""));
+    failure.clear();
+    full = true;
+    speaker.say(4, "Four.", "en-US", 1);
+    REQUIRE(QTest::qWaitFor([&] { return !failure.isEmpty(); }, 5000));
+    CHECK(failure == "Used up for this month.");
+    failure.clear();
+    speaker.say(5, "Salve.", "la", 1);
+    REQUIRE(QTest::qWaitFor([&] { return !failure.isEmpty(); }, 5000));
+    CHECK(failure.contains("no voice"));
+}
+
+TEST_CASE("google's voice: read with if there is a key and the settings want it, and the voices that were chosen")
+{
+    app();
+    Env env;
+    FakeSound::InTests sounds;
+    Speaker::systemsMaker = [] { return std::make_unique<FakeSpeaker>(); };
+    CHECK(Speaker::shared()->isSystems());  // (no server)
+    CHECK_FALSE(GoogleSpeaker::isAvailable());
+    GoogleSpeaker::maker = [] { return GoogleSpeaker::Access{}; };
+    CHECK_FALSE(Speaker::shared()->isSystems());
+    GoogleSpeaker::setWanted(false);
+    CHECK(Speaker::shared()->isSystems());
+    GoogleSpeaker::setWanted(true);
+    CHECK_FALSE(Speaker::shared()->isSystems());
+    CHECK(GoogleSpeaker::voiceFor("en-US") == "en-US-Wavenet-F");
+    GoogleSpeaker::setVoiceFor("en-US", "en-US-Wavenet-D");
+    CHECK(GoogleSpeaker::voiceFor("en-NZ") == "en-US-Wavenet-D");
+    CHECK(GoogleSpeaker::voiceFor("zh-CN") == "cmn-CN-Wavenet-A");
+    GoogleSpeaker::setVoiceFor("en-US", {});
+    CHECK(GoogleSpeaker::voiceFor("en-US") == "en-US-Wavenet-F");
+    CHECK(GoogleSpeaker::voiceFor("la").isEmpty());
+    // One for English of whatever country
+    GoogleSpeaker::setVoiceFor("en", "en-GB-Wavenet-B");
+    CHECK(GoogleSpeaker::voiceFor("en-US") == "en-GB-Wavenet-B");
+    GoogleSpeaker::setVoiceFor("en", "de-DE-Wavenet-H");  // (written by hand: not one of that language)
+    CHECK(GoogleSpeaker::voiceFor("en-US") == "en-US-Wavenet-F");
+    const auto languages = GoogleSpeaker::languages();
+    CHECK(languages.size() > 35);
+    CHECK(languages[0].name == "English");
+    CHECK(languages[1].name == "Chinese");
+    for (auto& l : languages) {
+        CHECK_FALSE(l.name.isEmpty());
+        CHECK_FALSE(GoogleSpeaker::voices(l.code).empty());
+        CHECK_FALSE(GoogleSpeaker::sampleOf(l.code).isEmpty());
+    }
+    CHECK(GoogleSpeaker::voices("en")[0].name == "US A, male");
+    CHECK(GoogleSpeaker::voices("it")[0].name == "E, female");
+    CHECK(GoogleSpeaker::voices("cmn").size() == 7);
+    GoogleSpeaker::maker = nullptr;
+    Speaker::systemsMaker = nullptr;
+}
+
+TEST_CASE("google's voice: with the key of the server that is synced with, which counts for all its devices")
+{
+    app();
+    Env env;
+    TempDir dir;
+    FakeSound::InTests sounds;
+    Speaker::systemsMaker = [] { return std::make_unique<FakeSpeaker>(); };
+    test::Ournotesd server(dir.path);
+    FakeVoices google;
+    auto& config = AppContext::get().config();
+    config.upsertTarget(server.target());
+    config.setActiveTarget("t");
+    int told = 0;
+    QObject guard;
+    QObject::connect(&AppContext::get(), &AppContext::googleVoicesChanged, &guard, [&] { ++told; });
+
+    GoogleSpeaker::look();
+    REQUIRE(QTest::qWaitFor([&] { return told == 1; }, 5000));
+    CHECK_FALSE(GoogleSpeaker::isAvailable());
+    CHECK(Speaker::shared()->isSystems());
+    server.google->setKey("key");
+    GoogleSpeaker::look();
+    REQUIRE(QTest::qWaitFor([&] { return told == 2; }, 5000));
+    CHECK(GoogleSpeaker::isAvailable());
+
+    auto speaker = Speaker::shared();
+    REQUIRE_FALSE(speaker->isSystems());
+    int began = 0;
+    QString failure;
+    QObject::connect(speaker.get(), &Speaker::started, &guard, [&](int id) { began = id; });
+    QObject::connect(speaker.get(), &Speaker::failed, &guard, [&](const QString& m) { failure = m; });
+    auto reads = [&](int id, const QString& text) {
+        failure.clear();
+        speaker->stop();
+        speaker->say(id, text, "en-US", 1);
+        REQUIRE(QTest::qWaitFor([&] { return began == id || !failure.isEmpty(); }, 5000));
+        return began == id;
+    };
+    CHECK(reads(1, "One."));
+    CHECK(server.google->used(sync::GoogleUse::Speech) == 4 + 15);
+    CHECK(server.google->used(sync::GoogleUse::Translate) == 0);
+    // Another key, given to the server by another device: this one goes on with it by itself
+    google.good = "another";
+    server.google->setKey("another");
+    CHECK(reads(2, "Two."));
+    CHECK(google.keys.back() == "another");
+    CHECK(server.google->used(sync::GoogleUse::Speech) == 2 * (4 + 15));
+    // The month's are used up
+    server.google->setLimit(sync::GoogleUse::Speech, 40);
+    CHECK_FALSE(reads(3, "Three."));
+    CHECK(failure.contains("40"));
+    CHECK(server.google->used(sync::GoogleUse::Speech) == 2 * (4 + 15));
+    server.google->setLimit(sync::GoogleUse::Speech, 4000);
+    // One that Google does not take is not counted
+    google.good = "yet another";
+    CHECK_FALSE(reads(4, "Four."));
+    CHECK(failure.contains("API key not valid"));
+    CHECK(server.google->used(sync::GoogleUse::Speech) == 2 * (4 + 15));
+    // None any more
+    server.google->setKey("");
+    CHECK_FALSE(reads(5, "Five."));
+    CHECK(failure.contains("no key"));
+    REQUIRE(QTest::qWaitFor([&] { return told == 3; }, 5000));
+    CHECK_FALSE(GoogleSpeaker::isAvailable());
+    // Signed out: nothing is asked of that server any more
+    CHECK_FALSE(speaker->isStale());
+    config.removeTarget("t");
+    CHECK(speaker->isStale());
+    CHECK_FALSE(GoogleSpeaker::isAvailable());
+    Speaker::systemsMaker = nullptr;
+}
+
+TEST_CASE("preferences: with which voice PDFs are read aloud, and a few words to hear it by")
+{
+    app();
+    Env env;
+    FakeSound::InTests sounds;
+    {
+        PreferencesDialog none(nullptr);
+        auto* with = none.findChild<QComboBox*>("readAloudVoice");
+        REQUIRE(with);
+        CHECK(with->currentIndex() == 0);
+        CHECK(with->itemText(1).contains("once your server has a key"));
+        CHECK(none.findChild<QComboBox*>("readAloudVoices")->isHidden());
+    }
+    FakeVoices google;
+    GoogleSpeaker::maker = [] { return GoogleSpeaker::Access{[](int64_t) { return std::string("key"); }, [](int64_t) {}, [](auto&) { return false; }}; };
+    PreferencesDialog dialog(nullptr);
+    auto* with = dialog.findChild<QComboBox*>("readAloudVoice");
+    auto* language = dialog.findChild<QComboBox*>("readAloudLanguage");
+    auto* voice = dialog.findChild<QComboBox*>("readAloudVoices");
+    auto* hear = dialog.findChild<QToolButton*>("readAloudTry");
+    REQUIRE((with && language && voice && hear));
+    CHECK(with->currentIndex() == 1);
+    CHECK_FALSE(voice->isHidden());
+    CHECK(voice->currentText() == "US F, female");
+    voice->setCurrentIndex(voice->findText("UK B, male"));
+    emit voice->activated(voice->currentIndex());
+    CHECK(GoogleSpeaker::voiceFor("en-US") == "en-GB-Wavenet-B");
+    REQUIRE(QTest::qWaitFor([&] { return FakeSound::last() && FakeSound::last()->played.size() == 1; }, 5000));
+    CHECK(google.bodies.back()["voice"]["name"] == "en-GB-Wavenet-B");
+    CHECK(hear->toolTip() == "Stop");
+    FakeSound::last()->now = Sound::Over;
+    REQUIRE(QTest::qWaitFor([&] { return hear->toolTip() == "Hear this voice"; }, 5000));
+    language->setCurrentIndex(language->findText("Chinese"));
+    CHECK(voice->count() == 7);
+    CHECK(voice->currentText() == "Mainland A, female");
+    with->setCurrentIndex(0);
+    CHECK_FALSE(GoogleSpeaker::isWanted());
+    CHECK(voice->isHidden());
+}
+
+TEST_CASE("sound: the samples of a WAV file, and files that are none")
+{
+    struct Open : Sound {  // (what they share)
+        using Sound::samplesOf;
+        using Sound::Samples;
+    };
+    auto number = [](uint32_t n, int bytes) {
+        std::string s;
+        for (; bytes > 0; --bytes, n >>= 8)
+            s += (char)(n & 0xFF);
+        return s;
+    };
+    auto wav = [&](int channels, int bits, const std::string& data) {
+        const auto format = number(1, 2) + number((uint32_t)channels, 2) + number(24000, 4) + number(24000u * (uint32_t)channels * 2, 4) + number((uint32_t)channels * 2, 2) + number((uint32_t)bits, 2);
+        return "RIFF" + number(0, 4) + "WAVE" + "LIST" + number(3, 4) + "abc" + '\0' + "fmt " + number(16, 4) + format + "data" + number((uint32_t)data.size(), 4) + data;
+    };
+    auto one = Open::samplesOf(wav(1, 16, number(5, 2) + number(0xFFFF, 2)));
+    CHECK(one.rate == 24000);
+    CHECK(one.values == std::vector<int16_t>{5, -1});
+    CHECK(Open::samplesOf(wav(2, 16, number(5, 2) + number(7, 2) + number(6, 2) + number(8, 2))).values == std::vector<int16_t>{5, 6});
+    CHECK(Open::samplesOf(wav(1, 8, "abcd")).values.empty());
+    CHECK(Open::samplesOf(wav(1, 16, "")).rate == 0);
+    CHECK(Open::samplesOf("RIFFxxxxWAVEdata\xFF\xFF\xFF\x7F").values.empty());
+    CHECK(Open::samplesOf("").values.empty());
+}
+
+TEST_CASE("reader: a PDF is read aloud with the mouse and the keys, and the page goes along")
+{
+    app();
+    Env env;
+    FakeSpeaker::InTests fake;
+    TempDir tmp;
+    auto file = tmp.path / "paper.pdf";
+    writePaperPdf(file);
+    auto parent = env.library.createItem(env.lib, Json{{"itemType", "journalArticle"}, {"title", "A Paper to Be Read Aloud"}});
+    auto key = qs(jstr(env.library.importAttachment(env.lib, file, jstr(parent, "key")), "key"));
+    const auto snapshots = qEnvironmentVariable("OURNOTES_TEST_SNAPSHOT_DIR");
+    {
+        ReaderTab tab(env.lib, key);
+        tab.resize(1500, 700);
+        tab.show();
+        QTest::qWait(50);
+        auto* view = tab.view();
+        auto* reader = view->readAloud();
+        auto* bar = tab.findChild<ReadAloudBar*>("readAloudBar");
+        REQUIRE(bar);
+        CHECK(!bar->isVisible());
+        auto* button = tab.findChild<QAction*>("readAloud");
+        REQUIRE(button);
+        int along = 0;
+        QObject::connect(&tab, &ReaderTab::readAlong, [&] { ++along; });
+
+        // the button in the toolbar: from the first sentence in sight on
+        view->goToPage(0);
+        button->trigger();
+        CHECK(button->isChecked());
+        CHECK(reader->state() == ReadAloud::Reading);
+        CHECK(bar->isVisible());
+        CHECK(view->viewport()->rect().contains(bar->geometry()));
+        CHECK(reader->text() == "A");
+        auto* voice = FakeSpeaker::last();
+        REQUIRE(voice);
+        voice->say(15);
+        CHECK(along > 0);
+        QTest::qWait(30);
+        if (!snapshots.isEmpty()) {
+            view->grab().save(snapshots + "/read-aloud.png");
+            tab.grab().save(snapshots + "/read-aloud-tab.png");
+        }
+        // the word is marked: the page there is another colour than without
+        const auto word = view->pageToViewport(0, reader->word()[0].box.center()).toPoint();
+        auto around = [&] {
+            const auto image = view->viewport()->grab(QRect(word - QPoint(3, 3), QSize(7, 7))).toImage();
+            int blue = 0;
+            for (int y = 0; y < image.height(); ++y)
+                for (int x = 0; x < image.width(); ++x)
+                    blue += qBlue(image.pixel(x, y)) - qRed(image.pixel(x, y)) > 25;
+            return blue;
+        };
+        CHECK(around() > 10);
+
+        // Space pauses and goes on; it does not turn the page meanwhile
+        view->setFocus();
+        const int at = view->verticalScrollBar()->value();
+        QTest::keyClick(view, Qt::Key_Space);
+        CHECK(reader->state() == ReadAloud::Paused);
+        CHECK(view->verticalScrollBar()->value() == at);
+        auto* play = bar->findChild<QToolButton*>("readAloudPlay");
+        play->click();
+        CHECK(reader->state() == ReadAloud::Reading);
+        bar->findChild<QToolButton*>("readAloudOn")->click();
+        CHECK(reader->state() == ReadAloud::Reading);
+
+        // a click on a word: on from there; also when it was paused, and on a highlight
+        auto click = [&](int page, QPointF where) { QTest::mouseClick(view->viewport(), Qt::LeftButton, {}, view->pageToViewport(page, where).toPoint()); };
+        QTest::keyClick(view, Qt::Key_Space);
+        click(0, {330, 159});  // "for more."
+        CHECK(reader->text() == "for");
+        CHECK(reader->state() == ReadAloud::Reading);
+        env.library.createItem(env.lib, Json{{"itemType", "annotation"},
+                                             {"parentItem", ss(key)},
+                                             {"annotationType", "highlight"},
+                                             {"annotationText", "All the text"},
+                                             {"annotationColor", "#ffd400"},
+                                             {"annotationSortIndex", "00000|000200|00186"},
+                                             {"annotationPosition", {{"pageIndex", 0}, {"rects", Json::array({{72, 595, 280, 608}})}}}});
+        CHECK(QTest::qWaitFor([&] {  // (until the reader has it)
+            click(0, {80, 191});
+            return !view->selectedAnnotation().isEmpty();
+        }));
+        CHECK(reader->text() == "All");
+        click(0, {80, 191});
+        CHECK(!view->commentBubble()->isEditing());
+        // on the margin: nothing
+        click(0, {30, 500});
+        CHECK(reader->text() == "All");
+
+        // the page goes along with the voice, until it is scrolled away from it
+        while (reader->word().empty() || reader->word()[0].page != 1)
+            REQUIRE(voice->next());
+        auto inSight = [&] {
+            const auto place = reader->word().at(0);
+            return QRectF(view->viewport()->rect()).contains(view->pageToViewport(place.page, place.box.center()));
+        };
+        CHECK(QTest::qWaitFor(inSight, 2000));
+        QTest::qWait(400);
+        view->verticalScrollBar()->setValue(0);
+        CHECK(!inSight());
+        voice->say(3);
+        QTest::qWait(100);
+        CHECK(view->verticalScrollBar()->value() == 0);
+        // the bar's buttons bring it back
+        bar->findChild<QToolButton*>("readAloudOn")->click();
+        CHECK(QTest::qWaitFor(inSight, 2000));
+        QTest::qWait(400);
+
+        // zoomed in, a word at the side comes into sight as well
+        view->setZoom(4);
+        click(0, {-1, -1});
+        REQUIRE(reader->startAt(0, {330, 135}));
+        view->verticalScrollBar()->setValue(0);
+        view->horizontalScrollBar()->setValue(0);
+        bar->findChild<QToolButton*>("readAloudBack")->click();
+        bar->findChild<QToolButton*>("readAloudOn")->click();
+        CHECK(QTest::qWaitFor(inSight, 2000));
+        QTest::qWait(400);
+        view->fitWidth();
+
+        // selected text: from its first word on
+        reader->stop();
+        CHECK(!bar->isVisible());
+        CHECK(!button->isChecked());
+        view->goToPage(0);
+        drag(view->viewport(), view->pageToViewport(0, {106, 179}), view->pageToViewport(0, {200, 179}));
+        REQUIRE(view->hasTextSelection());
+        QTest::keyClick(view, Qt::Key_R);
+        CHECK(reader->isOn());
+        CHECK(!view->hasTextSelection());
+        CHECK(voice->texts[0].text.startsWith("while"));  // (the citation is not read)
+        // Esc ends it, and a click is a click again
+        QTest::keyClick(view, Qt::Key_Escape);
+        CHECK(!reader->isOn());
+        click(0, {330, 159});
+        CHECK(!reader->isOn());
+        // on where it was ended
+        QTest::keyClick(view, Qt::Key_R);
+        CHECK(reader->text() == "while");
+        QTest::keyClick(view, Qt::Key_R);
+        CHECK(!reader->isOn());
+
+        // the page's menu
+        QString chosen;
+        QTimer::singleShot(100, [&] {
+            if (auto* menu = qobject_cast<QMenu*>(QApplication::activePopupWidget()))
+                for (auto* a : menu->actions())
+                    if (a->objectName() == "readAloudFromHere") {
+                        chosen = a->text();
+                        a->trigger();
+                    }
+            while (auto* popup = QApplication::activePopupWidget())
+                popup->close();
+        });
+        const auto place = view->pageToViewport(0, {330, 135}).toPoint();
+        QContextMenuEvent menu(QContextMenuEvent::Mouse, place, view->viewport()->mapToGlobal(place));
+        QApplication::sendEvent(view->viewport(), &menu);
+        CHECK(chosen == "Read Aloud from Here");
+        CHECK(reader->text() == "The");
+        CHECK(reader->isOn());
+
+        // the speed of this PDF, in the bar's menu
+        auto* speeds = bar->findChild<QToolButton*>("readAloudSpeed")->menu();
+        emit speeds->aboutToShow();
+        auto entry = [&](const QString& text) -> QAction* {
+            for (auto* a : speeds->actions())
+                if (a->text() == text)
+                    return a;
+            return nullptr;
+        };
+        REQUIRE(entry("For This PDF Only"));
+        CHECK(entry(ReadAloud::speedName(1))->isChecked());
+        entry("For This PDF Only")->trigger();
+        entry(ReadAloud::speedName(2))->trigger();
+        CHECK(reader->speed() == 2);
+        CHECK(ReadAloud::defaultSpeed() == 1);
+        CHECK(bar->findChild<QToolButton*>("readAloudSpeed")->text() == ReadAloud::speedName(2));
+    }  // (closed while it reads)
+    CHECK(!FakeSpeaker::last());
+    {
+        ReaderTab tab(env.lib, key);
+        CHECK(tab.view()->readAloud()->ownSpeed() == 2);
+        // the file is replaced meanwhile
+        tab.resize(1000, 700);
+        tab.show();
+        QTest::qWait(50);
+        REQUIRE(tab.view()->readAloud()->start(0, 0));
+        tab.view()->reopen(file);
+        CHECK(!tab.view()->readAloud()->isOn());
+        REQUIRE(tab.view()->readAloud()->start(0, 0));
+        CHECK_THROWS(tab.view()->reopen(tmp.path / "none.pdf"));
+        CHECK(tab.view()->readAloud()->start(0, 0));
+        // dark pages
+        tab.view()->setDarkPages(true);
+        FakeSpeaker::last()->say(12);
+        QTest::qWaitFor([&] { return tab.view()->isSharp(); }, 3000);
+        QTest::qWait(400);
+        if (!snapshots.isEmpty())
+            tab.view()->grab().save(snapshots + "/read-aloud-dark.png");
+        // no voice: said in a window, with what to do about it
+        emit FakeSpeaker::last()->failed("There is no voice. sudo apt install one");
+        auto* box = tab.findChild<QMessageBox*>();
+        REQUIRE(box);
+        CHECK(box->text().contains("apt install"));
+        CHECK(!tab.view()->readAloud()->isOn());
+        box->close();
+    }
+}
+
+TEST_CASE("preferences: how fast PDFs are read aloud")
+{
+    app();
+    Env env;
+    SyncController sync;
+    PreferencesDialog preferences(&sync);
+    auto* box = preferences.findChild<QComboBox*>("readAloudSpeed");
+    REQUIRE(box);
+    CHECK(box->currentText() == ReadAloud::speedName(1));
+    ReadAloud reader;
+    int told = 0;
+    QObject::connect(&reader, &ReadAloud::speedChanged, [&] { ++told; });
+    box->setCurrentText(ReadAloud::speedName(1.5));
+    CHECK(reader.speed() == 1.5);
+    CHECK(told == 1);
 }

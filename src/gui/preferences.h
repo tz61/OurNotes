@@ -2,6 +2,10 @@
 
 #include <QDialog>
 
+#include <optional>
+
+#include "core/config.h"
+
 class QCheckBox;
 class QComboBox;
 class QLabel;
@@ -35,6 +39,7 @@ private:
     QWidget* formulaColorRow(QWidget* page);
     void reloadTargets();
     void addServer();
+    std::optional<SyncTarget> chosenServer() const;  // the one selected in the list; none: a folder, or nothing
     void addFolder();
     void save();
 

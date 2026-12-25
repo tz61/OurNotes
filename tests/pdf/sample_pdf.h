@@ -125,6 +125,7 @@ inline void writeLinkedPdf(const on::fs::path& path)
 struct PdfTextLine {
     double x = 72, y = 0;
     std::string text;
+    double size = 12;
 };
 struct PdfTextLink {
     int page = 0;
@@ -149,7 +150,7 @@ inline void writeTextPdf(const on::fs::path& path, const std::vector<std::vector
                     text += '\\';
                 text += c;
             }
-            content += "BT /F1 12 Tf " + std::to_string(line.x) + " " + top(line.y + 10) + " Td (" + text + ") Tj ET\n";
+            content += "BT /F1 " + std::to_string(line.size) + " Tf " + std::to_string(line.x) + " " + top(line.y + 10) + " Td (" + text + ") Tj ET\n";
         }
         for (size_t k = 0; k < links.size(); ++k)
             if (links[k].page == i)
@@ -175,6 +176,36 @@ inline void writeTextPdf(const on::fs::path& path, const std::vector<std::vector
                       "trailer << /Size " + std::to_string(firstLink + (int)links.size()) +
                       " /Root 1 0 R >>\nstartxref\n0\n%%EOF\n";
     std::ofstream(path, std::ios::binary) << pdf;
+}
+
+// A paper of three pages, the first in two columns, with what is not read aloud (heads, page
+// numbers, citations, an address), a word broken at a line's end, a caption and a sentence that goes
+// on over the page's end.
+inline void writePaperPdf(const on::fs::path& path)
+{
+    const double left = 72, right = 320, s = 10;
+    writeTextPdf(path, {{{72, 36, "Journal of Tests, Volume 3", 8},
+                         {150, 70, "A Paper to Be Read Aloud", 17},
+                         {left, 130, "1 Introduction", 12},
+                         {left, 150, "Papers can be read aloud [12, 13]. Each spo-", s},
+                         {left, 162, "ken word is marked where it stands on this", s},
+                         {left, 174, "page (Smith et al., 2020), while it is heard.", s},
+                         {left, 186, "All the text of a column is read before that", s},
+                         {left, 198, "of the next one, which goes on up there.", s},
+                         {right, 130, "The second column comes after the first, as", s},
+                         {right, 142, "one reads it; see https://example.org/a/b.html", s},
+                         {right, 154, "for more. Its last sentence is not yet at its", s},
+                         {right, 166, "end here, since it goes on and on over to the", s},
+                         {303, 750, "1", 9}},
+                        {{72, 36, "Journal of Tests, Volume 3", 8},
+                         {left, 100, "Figure 1: What a caption says is read after the sentence it is in the middle of.", 8},
+                         {left, 130, "next page of this paper, where it ends at last. Then comes another one which says that x = 5 here.", s},
+                         {left, 142, "The last words of the second page are these.", s},
+                         {303, 750, "2", 9}},
+                        {{72, 36, "Journal of Tests, Volume 3", 8},
+                         {left, 100, "2 Conclusion", 12},
+                         {left, 130, "This is the end of a very short paper, in one sentence that is as long as others.", s},
+                         {303, 750, "3", 9}}});
 }
 
 // Two pages, a sentence broken between them: page 1 ends "... However, the" (then its number),

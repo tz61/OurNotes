@@ -4,14 +4,16 @@
 find_package(Qt6 6.9 REQUIRED COMPONENTS Quick QuickControls2 Svg Widgets)
 qt_standard_project_setup(REQUIRES 6.9)
 include(MicroTeX)
+include(Speaker)
 
 # From the desktop's interface: what draws or syncs without its windows
-set(_shared app_context colors comment_sign fulltext_indexer icons look math_render math_text new_items note_html note_text page_colors reading_timer rich_text_images sync_controller sync_texts theme
+set(_shared app_context colors comment_sign fulltext_indexer icons look math_render math_text memory new_items note_html note_text page_colors page_painter read_aloud reading_timer rich_text_images signing_in sound speaker speaker_google voice_trial sync_controller sync_texts theme
     translation reader/picture_source)
 list(TRANSFORM _shared PREPEND "${PROJECT_SOURCE_DIR}/src/gui/")
 list(TRANSFORM _shared APPEND ".cpp")
 add_library(ournotes_mobile_shared STATIC ${_shared})
 set_target_properties(ournotes_mobile_shared PROPERTIES AUTOMOC ON)
+on_add_speaker(ournotes_mobile_shared)
 target_link_libraries(ournotes_mobile_shared PUBLIC ournotes_core ournotes_sync ournotes_pdf ournotes_formats Qt6::Widgets Qt6::Svg
     PRIVATE on_microtex)
 
@@ -26,6 +28,7 @@ qt_add_qml_module(ournotes_mobile
         adder.cpp adder.h
         app.cpp app.h
         beside.cpp beside.h
+        code_scanner.cpp code_scanner.h
         covers.cpp covers.h
         formula_text.cpp formula_text.h
         glyphs.cpp glyphs.h
@@ -34,9 +37,12 @@ qt_add_qml_module(ournotes_mobile
         keyboard.cpp keyboard.h
         link_inbox.cpp link_inbox.h
         note_editing.cpp note_editing.h
+        packed_image.cpp packed_image.h
+        page_images.cpp page_images.h
         page_items.cpp page_items.h
         page_renderer.cpp page_renderer.h
         reader.cpp reader.h
+        server_side.cpp server_side.h
         session.cpp session.h
         share.cpp share.h
         setup.cpp setup.h
@@ -44,9 +50,11 @@ qt_add_qml_module(ournotes_mobile
         tools.cpp tools.h
         touch_area.cpp touch_area.h
         translator.cpp translator.h
+        voices.cpp voices.h
     QML_FILES
         qml/Main.qml
         qml/LanguageSheet.qml
+        qml/VoiceSheet.qml
         qml/LibraryPage.qml
         qml/LibraryPanel.qml
         qml/LinkCard.qml
@@ -57,6 +65,7 @@ qt_add_qml_module(ournotes_mobile
         qml/ReaderPage.qml
         qml/ReaderLists.qml
         qml/SettingsPage.qml
+        qml/CodePage.qml
         qml/ConflictsPage.qml
         qml/DuplicatesPage.qml
         qml/HistoryPage.qml
@@ -80,6 +89,7 @@ qt_add_qml_module(ournotes_mobile
         qml/Icon.qml
         qml/IconButton.qml
         qml/ListRow.qml
+        qml/Paces.qml
         qml/PartRow.qml
         qml/PillButton.qml
         qml/PopMenu.qml
@@ -93,9 +103,9 @@ qt_add_qml_module(ournotes_mobile
         qml/TranslationCard.qml
         qml/TopBar.qml)
 if(IOS)
-    target_sources(ournotes_mobile PRIVATE ios/home_line.mm ios/keyboard.mm ios/photo_picker.mm ios/screen_rate.mm ios/share.mm ios/system_translation.mm ios/top_controller.h photo_picker.h)
-    set_source_files_properties(ios/home_line.mm ios/keyboard.mm ios/photo_picker.mm ios/screen_rate.mm ios/share.mm ios/system_translation.mm PROPERTIES COMPILE_OPTIONS "-fobjc-arc" SKIP_PRECOMPILE_HEADERS ON)
-    target_link_libraries(ournotes_mobile PUBLIC "-framework PhotosUI" "-framework UniformTypeIdentifiers" "-framework UIKit")
+    target_sources(ournotes_mobile PRIVATE ios/code_scanner.mm ios/home_line.mm ios/keyboard.mm ios/photo_picker.mm ios/screen_buffers.mm ios/screen_rate.mm ios/share.mm ios/system_translation.mm ios/top_controller.h photo_picker.h)
+    set_source_files_properties(ios/code_scanner.mm ios/home_line.mm ios/keyboard.mm ios/photo_picker.mm ios/screen_buffers.mm ios/screen_rate.mm ios/share.mm ios/system_translation.mm PROPERTIES COMPILE_OPTIONS "-fobjc-arc" SKIP_PRECOMPILE_HEADERS ON)
+    target_link_libraries(ournotes_mobile PUBLIC "-framework AVFoundation" "-framework PhotosUI" "-framework UniformTypeIdentifiers" "-framework UIKit")
     # The system's translation is for Swift only; a library of its own, that Qt's tools leave alone
     enable_language(Swift)
     add_library(ournotes_system_translation STATIC ios/translate.swift)

@@ -25,10 +25,12 @@
 #endif
 
 #include "core/config.h"
+#include "core/login_link.h"
+#include "core/qr_code.h"
 #include "ournotes/version.h"
+#include "sync/google_service.h"
 #include "sync/server_api.h"
 #include "sync/store.h"
-#include "sync/translation_service.h"
 
 using namespace on;
 using namespace on::sync;
@@ -311,7 +313,7 @@ int cmdServe(const Args& a)
         opts.maxUploadBytes = parseInt(a.get("max-upload-mb"), "upload limit", 1, 1 << 24) << 20;
 
     Store store(dir);
-    opts.translation = std::make_shared<TranslationService>(dir);
+    opts.google = std::make_shared<GoogleService>(dir);
     std::unique_ptr<httplib::Server> svr;
     if (!cert.empty()) {
 #ifdef CPPHTTPLIB_SSL_ENABLED
@@ -495,37 +497,97 @@ int cmdUnshare(const Args& a)
     return 0;
 }
 
-int cmdTranslateKey(const Args& a)
+int cmdGoogleKey(const Args& a)
 {
-    TranslationService service(dataDir(a));
+    GoogleService service(dataDir(a));
     auto state = [&] {
-        std::printf("%lld of %lld characters used this month\n", (long long)service.used(), (long long)service.limit());
+        for (auto use : {GoogleUse::Translate, GoogleUse::Speech})
+            std::printf("%-15s %lld of %lld characters used this month\n", use == GoogleUse::Speech ? "reading aloud:" : "translations:",
+                        (long long)service.used(use), (long long)service.limit(use));
     };
     if (a.has("remove")) {
-        service.setKey({}, 0);
-        std::printf("the key is removed; this server does not translate any more\n");
+        service.setKey({});
+        std::printf("the key is removed; nobody signed in here can use Google with it any more\n");
         return 0;
     }
     if (a.has("status")) {
-        std::printf(service.configured() ? "there is a key\n" : "there is no key\n");
+        const auto since = service.since();
+        std::printf("%s\n", !service.configured() ? "there is no key" : since.empty() ? "there is a key" : ("there is a key, since " + since).c_str());
         state();
         return 0;
     }
-    int64_t limit = a.has("limit") ? parseInt(a.get("limit"), "limit", 0, 1000000000) : TranslationService::kMonthlyLimit;
+    bool limits = false;
+    for (auto [option, use] : {std::pair{"limit", GoogleUse::Translate}, {"speech-limit", GoogleUse::Speech}})
+        if (a.has(option)) {
+            service.setLimit(use, parseInt(a.get(option), "limit", 0, 1000000000));
+            limits = true;
+        }
     if (stdinIsTerminal())
-        std::cerr << "Google Cloud API key (it is not shown): " << std::flush;
-    auto key = trim(readSecretLine());
-    if (key.empty() || key.find_first_of(" \t\"'") != std::string::npos)
-        throw UsageError("that is not a key");
-    service.setKey(key, limit);
-    std::printf("the key is kept in the data directory, for this account alone; at most %lld characters a month\n", (long long)limit);
+        std::cerr << "Google Cloud API key (it is not shown" << (limits ? "; Enter alone: the limits only" : "") << "): " << std::flush;
+    std::string key;
     try {
-        auto answer = service.translate("Good morning", "zh-CN");
-        std::printf("it works: Good morning -> %s\n", answer.text.c_str());
-    } catch (const SyncError& e) {
-        std::printf("but it does not work yet: %s\n", e.what());
+        key = trim(readSecretLine());
+    } catch (const UsageError&) {
+        if (!limits)
+            throw;
+    }
+    if (key.empty() && limits) {
+        state();
+        return 0;
+    }
+    if (!GoogleService::canBeKey(key))
+        throw UsageError("that is not a key");
+    auto check = service.check(key);
+    if (check.unknownKey()) {
+        std::fprintf(stderr, "ournotesd: %s\nNothing was changed.\n", check.translate.why.c_str());
         return 1;
     }
+    service.setKey(key);
+    std::printf("the key is kept in the data directory; every device signed in to this server uses it\n");
+    std::printf("translations:   %s\n", check.translate.works ? "it works" : check.translate.why.c_str());
+    std::printf("reading aloud:  %s\n", check.speech.works ? "it works" : check.speech.why.c_str());
+    state();
+    return check.translate.works || check.speech.works ? 0 : 1;
+}
+
+// The address by which devices reach this server, in <data>/address.json once it was told
+int cmdLoginCode(const Args& a)
+{
+    const auto dir = dataDir(a);
+    const auto file = dir / "address.json";
+    auto& name = a.positional[0];
+    LoginLink link;
+    std::error_code ec;
+    if (a.has("url")) {
+        auto address = serverAddress(a.get("url"));
+        if (!address)
+            throw UsageError("invalid address '" + a.get("url") + "'");
+        link.server = *address;
+        link.verifyTls = !a.has("insecure");
+    } else if (fs::exists(file, ec)) {
+        auto j = Json::parse(readFile(file), nullptr, false);
+        if (j.is_object())
+            if (auto address = serverAddress(jstr(j, "url"))) {
+                link.server = *address;
+                link.verifyTls = jbool(j, "verifyTls", true) && !a.has("insecure");
+            }
+    }
+    if (link.server.empty())
+        throw UsageError("the address by which the devices reach this server is needed once:\n"
+                         "  ournotesd login-code " + name + " --url https://example.org:8642\n"
+                         "(and --insecure, if its certificate is one of its own making)");
+    Store store(dir);
+    link.user = name;
+    link.code = store.createLoginCode(name);
+    if (a.has("url"))
+        writeFileAtomic(file, Json{{"url", link.server}, {"verifyTls", link.verifyTls}}.dump(2) + "\n");
+    const auto url = loginLinkUrl(link);
+    std::printf("%s\n%s\n\nScan it with the phone, or paste the link into OurNotes where one signs in.\n"
+                "It signs one device in to %s as %s, within %d minutes. Whoever has it can: do not pass it on.\n",
+                qr::terminalText(qr::encode(url), qr::terminalTakesColors()).c_str(), url.c_str(), link.server.c_str(), name.c_str(),
+                kLoginCodeSeconds / 60);
+    if (isThisComputer(link.server))
+        std::printf("Note: no other device reaches %s; give the address they use with --url.\n", link.server.c_str());
     return 0;
 }
 
@@ -570,12 +632,22 @@ const std::vector<Command>& commands()
         {"share", "share UID USER [--role read|write]", "Give a user access to a library (default role: write).",
          {"role"}, {}, 2, 2, cmdShare},
         {"unshare", "unshare UID USER", "Remove a user's access to a library.", {}, {}, 2, 2, cmdUnshare},
-        {"translate-key", "translate-key [--limit N | --status | --remove]",
-         "Give the server a key of Google's Cloud Translation API, with which it translates for\n"
-         "those signed in to it. The key is asked for (or one line is read from stdin when it is\n"
-         "not a terminal), kept in the data directory and tried once. --limit: at most N characters\n"
-         "a month (default 480000; Google gives 500000 for nothing). No restart is needed.",
-         {"limit"}, {"status", "remove"}, 0, 0, cmdTranslateKey},
+        {"login-code", "login-code NAME [--url URL [--insecure]]",
+         "Print a QR code, and the link in it, that signs one more device in as the user, without\n"
+         "the password, within 10 minutes. --url: the address by which devices reach this server\n"
+         "(remembered); --insecure: its certificate is one of its own making.",
+         {"url"}, {"insecure"}, 1, 1, cmdLoginCode},
+        {"google-key", "google-key [--limit N] [--speech-limit N] | --status | --remove",
+         "Give the server a key of Google Cloud, for its Translation and its Text-to-Speech API:\n"
+         "those signed in translate with it and have papers read aloud. One key for both; the one\n"
+         "given last is the only one (the apps can give one, too). It is asked for (or one line is\n"
+         "read from stdin when it is not a terminal), kept in the data directory and tried once.\n"
+         "--limit, --speech-limit: at most N characters a month are translated (default 400000;\n"
+         "Google gives 500000 for nothing) and spoken (default 3200000, of 4000000). No restart\n"
+         "is needed.",
+         {"limit", "speech-limit"}, {"status", "remove"}, 0, 0, cmdGoogleKey},
+        {"translate-key", "translate-key ...", "Another name for google-key: what it was called before 0.3.8.",
+         {"limit", "speech-limit"}, {"status", "remove"}, 0, 0, cmdGoogleKey},
         {"version", "version", "Print the version.", {}, {}, 0, 0, cmdVersion},
     };
     return cmds;

@@ -93,7 +93,38 @@ ApplicationWindow {
         else if (/^(https?|mailto):/i.test(url))
             Qt.openUrlExternally(url)
     }
+    // One that signs this device in to a server: nothing is done with it before it is agreed to
+    function askToSignIn(link) {
+        const asked = App.signInLink(link)
+        if (asked.error !== undefined) {
+            say(asked.error)
+            return false
+        }
+        if (asked.title === undefined)
+            return false
+        signInQuestion.link = link
+        signInQuestion.title = asked.title
+        signInQuestion.words = asked.words
+        signInQuestion.open()
+        return true
+    }
+    AskDialog {
+        id: signInQuestion
+        objectName: "askSignIn"
+        property string link: ""
+        yes: qsTr("Sign In")
+        onAccepted: { App.signInWith(link); link = "" }
+        onRejected: link = ""
+    }
+    Connections {
+        target: CodeScanner
+        function onFailed(why) { window.say(why) }
+    }
     function openLink(url, synced) {
+        if (/^ournotes:\/\/login\b/i.test(url)) {
+            askToSignIn(url)
+            return
+        }
         const to = App.whereTo(url)
         awaited = ""
         if (to.key === undefined) {
@@ -428,5 +459,6 @@ ApplicationWindow {
                 text += "\n" + qsTr("If the server's certificate is one of its own making, turn off \"Verify the certificate\".")
             window.say(text)
         }
+        function onSignedInTo(server) { window.say(qsTr("Signed in to %1").arg(server)) }
     }
 }

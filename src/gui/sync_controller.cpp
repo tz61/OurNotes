@@ -4,14 +4,17 @@
 #include <QMetaObject>
 #include <QPointer>
 
+#include <chrono>
 #include <map>
 #include <optional>
+#include <thread>
 
 #include "core/sync/engine.h"
 #include "core/sync/history.h"
 #include "ournotes/version.h"
 #include "gui/app_context.h"
 #include "gui/common.h"
+#include "gui/speaker_google.h"
 #include "sync/change_watcher.h"
 #include "sync/http_transport.h"
 #include "sync/local_transport.h"
@@ -54,27 +57,36 @@ SyncController::SyncController(QObject* parent)
     reloadSettings();
 }
 
+// Requests are broken off, which takes a moment; but not while one tries to reach a server that does
+// not answer (ten seconds). The program does not wait for that: iOS ends one that is not gone after
+// five, as if it had crashed. What such a thread has of its own goes with it, or with the program.
 SyncController::~SyncController()
 {
+    using namespace std::chrono;
+    const auto until = steady_clock::now() + milliseconds(1000);
     cancel();
-    watcher_.reset();
-    join();
+    auto watched = retireWatcher();
+    if (runOver_.valid())
+        runOver_.wait_until(until);
+    if (watched.valid())
+        watched.wait_until(until);
 }
 
 // Its end waits for its request's; not here.
-void SyncController::retireWatcher()
+std::future<void> SyncController::retireWatcher()
 {
-    if (watcher_)
-        std::thread([old = std::move(watcher_)]() mutable { old.reset(); }).detach();
+    if (!watcher_)
+        return {};
+    std::promise<void> gone;
+    auto over = gone.get_future();
+    std::thread([old = std::move(watcher_), gone = std::move(gone)]() mutable {
+        old.reset();
+        gone.set_value();
+    }).detach();
+    return over;
 }
 
 void SyncController::stopWatching() { retireWatcher(); }
-
-void SyncController::join()
-{
-    if (thread_.joinable())
-        thread_.join();
-}
 
 bool SyncController::hasTarget() const { return AppContext::get().config().activeTarget().has_value(); }
 
@@ -122,10 +134,20 @@ void SyncController::reloadSettings()
 
 void SyncController::cancel()
 {
-    std::lock_guard lock(shared_->mutex);
-    shared_->cancel = true;
-    if (shared_->transport)
-        shared_->transport->abort();
+    if (!running_ || !run_)
+        return;
+    run_->cancel = true;
+    // (it waits while a connection is being made)
+    std::thread([run = run_] {
+        std::lock_guard lock(run->mutex);
+        if (run->transport)
+            run->transport->abort();
+    }).detach();
+    // still not over: it is left to itself (it writes nothing any more, being cancelled)
+    QTimer::singleShot(2000, this, [this, run = run_] {
+        if (running_ && run_ == run)
+            ended(false, tr("Cancelled."), std::nullopt, {});
+    });
 }
 
 void SyncController::syncNow()
@@ -139,17 +161,27 @@ void SyncController::syncNow()
         pendingAfterRun_ = true;
         return;
     }
-    join();
     autoTimer_.stop();
     running_ = true;
     ++shared_->syncCount;
     AppContext::get().beginOwnWrites();
-    shared_->cancel = false;
+    auto run = run_ = std::make_shared<Run>();
+    runOver_ = run->over.get_future();
     pendingAfterRun_ = false;
     emit started();
     auto dataDir = AppContext::get().library().dataDir();
     bool downloadFiles = AppContext::get().config().get("/sync/files", "on_sync").get<std::string>() != "on_demand";
-    thread_ = std::thread([this, dataDir, t = *target, downloadFiles] {
+    // (the thread may outlive this controller, see its end: all goes through the application)
+    auto here = [self = QPointer<SyncController>(this), run](auto&& then) {
+        QMetaObject::invokeMethod(
+            QCoreApplication::instance(),
+            [self, run, then = std::forward<decltype(then)>(then)] {
+                if (self && self->run_ == run && self->running_)
+                    then(self.data());
+            },
+            Qt::QueuedConnection);
+    };
+    std::thread([here, run, dataDir, t = *target, downloadFiles] {
         bool ok = true;
         QString summary;
         std::optional<sync::SyncReport> report;
@@ -157,31 +189,31 @@ void SyncController::syncNow()
             Library lib(dataDir);
             auto transport = makeTransport(t);
             struct Running {  // (so that cancel() finds it)
-                Shared& shared;
-                Running(Shared& s, sync::Transport* t) : shared(s)
+                Run& run;
+                Running(Run& r, sync::Transport* t) : run(r)
                 {
-                    std::lock_guard lock(shared.mutex);
-                    shared.transport = t;
+                    std::lock_guard lock(run.mutex);
+                    run.transport = t;
                 }
                 ~Running()
                 {
-                    std::lock_guard lock(shared.mutex);
-                    shared.transport = nullptr;
+                    std::lock_guard lock(run.mutex);
+                    run.transport = nullptr;
                 }
-            } running(*shared_, transport.get());
+            } running(*run, transport.get());
             sync::SyncOptions opts;
             opts.downloadFiles = downloadFiles;
-            opts.cancelled = [this] { return shared_->cancel.load(); };
-            opts.log = [this](const std::string& m) {
-                QMetaObject::invokeMethod(this, [this, msg = qs(m)] { emit progress(msg); }, Qt::QueuedConnection);
+            opts.cancelled = [run] { return run->cancel.load(); };
+            opts.log = [here](const std::string& m) {
+                here([msg = qs(m)](SyncController* self) { emit self->progress(msg); });
             };
-            opts.progress = [this](const std::string& stage, int done, int total) {
+            opts.progress = [here](const std::string& stage, int done, int total) {
                 auto msg = total > 0 ? QString("%1 (%2/%3)").arg(qs(stage)).arg(done).arg(total) : qs(stage);
-                QMetaObject::invokeMethod(this, [this, msg] { emit progress(msg); }, Qt::QueuedConnection);
+                here([msg](SyncController* self) { emit self->progress(msg); });
             };
             // (shown at once: a note open here is not written over with what it was before)
-            opts.pulled = [this] {
-                QMetaObject::invokeMethod(this, [] { AppContext::get().library().notifyRefresh(); }, Qt::QueuedConnection);
+            opts.pulled = [here] {
+                here([](SyncController*) { AppContext::get().library().notifyRefresh(); });
             };
             sync::SyncEngine engine(lib, *transport, t.id, opts);
             report = engine.syncAll();
@@ -196,28 +228,31 @@ void SyncController::syncNow()
             ok = false;
             summary = qs(e.what());
         }
-        QMetaObject::invokeMethod(
-            this,
-            [this, ok, summary, report = std::move(report), target = t.name] {
-                bool files = report && report->downloaded > 0;
-                if (report)
-                    history_->add(target, *report, ok, ss(summary.section('\n', 0, 0)));
-                else
-                    history_->addFailure(target, ss(summary));
-                emit historyChanged();
-                running_ = false;
-                ++shared_->syncCount;
-                AppContext::get().endOwnWrites();
-                AppContext::get().library().notifyRefresh();
-                emit AppContext::get().syncFinished();
-                emit finished(ok, summary);
-                if (files)
-                    emit filesDownloaded();
-                if (pendingAfterRun_)
-                    autoTimer_.start(2000);
-            },
-            Qt::QueuedConnection);
-    });
+        here([ok, summary, report = std::move(report), target = t.name](SyncController* self) { self->ended(ok, summary, report, target); });
+        run->over.set_value();
+    }).detach();
+}
+
+void SyncController::ended(bool ok, const QString& summary, const std::optional<sync::SyncReport>& report, const std::string& target)
+{
+    bool files = report && report->downloaded > 0;
+    if (report)
+        history_->add(target, *report, ok, ss(summary.section('\n', 0, 0)));
+    else if (!target.empty())
+        history_->addFailure(target, ss(summary));
+    emit historyChanged();
+    running_ = false;
+    ++shared_->syncCount;
+    AppContext::get().endOwnWrites();
+    AppContext::get().library().notifyRefresh();
+    emit AppContext::get().syncFinished();
+    if (ok)
+        GoogleSpeaker::look(true);  // (another device may have given the server a key)
+    emit finished(ok, summary);
+    if (files)
+        emit filesDownloaded();
+    if (pendingAfterRun_)
+        autoTimer_.start(2000);
 }
 
 void SyncController::downloadFile(qint64 libraryId, const QString& key)

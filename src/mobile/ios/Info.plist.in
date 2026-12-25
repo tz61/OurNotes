@@ -28,8 +28,12 @@
         <string>UIInterfaceOrientationLandscapeRight</string>
     </array>
     <key>CADisableMinimumFrameDurationOnPhone</key><true/>
+    <!-- a PDF read aloud goes on behind other apps and with the screen locked -->
+    <key>UIBackgroundModes</key><array><string>audio</string></array>
     <key>NSLocalNetworkUsageDescription</key>
     <string>To sync with an OurNotes server in your own network.</string>
+    <key>NSCameraUsageDescription</key>
+    <string>To read the code with which another device signs this one in to your server.</string>
     <key>CFBundleDocumentTypes</key>
     <array>
         <dict>

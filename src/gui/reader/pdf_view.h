@@ -4,8 +4,11 @@
 #include <QTimer>
 #include <QElapsedTimer>
 #include <QImage>
+#include <QMarginsF>
 #include <QPolygonF>
+#include <QRegion>
 
+#include <cmath>
 #include <functional>
 #include <map>
 #include <memory>
@@ -25,6 +28,8 @@ namespace on::gui {
 
 class CommentBubble;
 class LinkPreview;
+class ReadAloud;
+class ReadAloudBar;
 class RenderWorker;
 class SelectionPopup;
 class TranslationPopup;
@@ -116,6 +121,12 @@ public:
     void translateAnnotation(const QString& key);
     TranslationPopup* translationPopup() const { return translation_; }
 
+    // Reads aloud from the first sentence in sight on, or from where it was ended if that is in
+    // sight (R, the toolbar). The view goes with the word that is said, until it is scrolled away
+    // from it; a click on a word goes on from there.
+    ReadAloud* readAloud() const { return readAloud_; }
+    void readAloudFromHere();
+
     // Viewport position of a point in page space (points).
     QPointF pageToViewport(int page, QPointF pagePoint) const { return toView(page, pagePoint); }
     // Where the badge of an annotation with a comment is drawn (viewport coordinates);
@@ -131,6 +142,8 @@ public:
     // thread and MuPDF caches after allMs (defaults 3 s and 20 s).
     void setReleaseDelays(int imagesMs, int allMs);
     int renderedPages() const { return (int)cache_.size(); }
+    qint64 imageBytes() const;  // of the pages and the parts of them that are kept
+    bool isSharp() const;       // all in sight is drawn at its own size, as it is to look
     bool isRendering() const { return worker_ != nullptr; }
 
     // Dark mode for the pages themselves (see darkPdfPages()); follows the theme.
@@ -161,6 +174,7 @@ signals:
     void contextTabRequested(int tab);      // I, N: Info (0) or Notes (1) beside the page
     void darkPagesToggleRequested();        // L: dark pages or the PDF's own colours
     void paletteColorRequested(int index);  // Q, W, E: the first, second, third colour of one's own
+    void readAlong();                       // the word read aloud is another, and in sight
 
 protected:
     void paintEvent(QPaintEvent* e) override;
@@ -208,6 +222,16 @@ private:
         PageLook look;
         QList<QRectF> photos;  // on it (page points)
     };
+    // A page zoomed in so far that an image of all of it would be too large is drawn in parts at that
+    // size, what is in sight and some way around it; under them the whole page, smaller.
+    struct Part {
+        int page = -1;
+        double scale = 0;
+        QRect box;  // of the page's image at that scale, in its pixels
+        PageLook look;
+        QImage image;
+        QList<QRectF> photos;
+    };
 
     // geometry
     void relayout(bool keepPosition = true);
@@ -228,6 +252,16 @@ private:
     void startWorker();
     void onRendered(int page, double scale, quint64 generation, bool thumbnail, const PageLook& shown, const QImage& image,
                     const QList<QRectF>& photos);
+    void onPartRendered(int page, double scale, const QRect& box, const PageLook& shown, const QImage& image, const QList<QRectF>& photos);
+    double wholeScale(int page) const;       // of the image of all of it: the one shown, or smaller
+    bool inParts(int page) const { return wholeScale(page) < shownScale() - 1e-3; }
+    double shownScale() const { return scale_ * devicePixelRatioF(); }
+    bool isExact(const Part& part) const { return std::abs(part.scale - shownScale()) < 1e-3 && part.look == look(); }
+    QPointF pageCorner(int page) const;      // where its image begins in the viewport: on a pixel
+    QRect partInSight(int page, const QMarginsF& around = {}) const;  // of its image at the scale shown
+    QRegion partsThere(int page) const;      // those that are exact
+    void trimImages();
+    void dropImages();
     PageLook look() const;  // as the pages are to be shown
 
     // annotations
@@ -270,6 +304,10 @@ private:
     void deleteSelectedAnnotation();
     void setAnnotationColor(const QString& key, const QString& color);
     void closeTextEditor(bool commit);
+    void paintReadAloud(QPainter& p, int page);
+    void followReadAloud();  // to the word being said, if it is not well in sight
+    bool readAloudInSight(bool well) const;
+    void placeReadAloudBar();
     QString commentKeyAt(QPointF viewPos) const;  // an annotation with a comment to show there
     void placeComment();
 
@@ -290,6 +328,7 @@ private:
     std::unique_ptr<RenderWorker> worker_;
     fs::path path_;
     int files_ = 0;  // how many were opened (see reopen)
+    int workers_ = 0;  // how many were started: what an earlier one still sends is not wanted
     QTimer releaseTimer_;  // hidden for a while: everything
     QTimer imagesTimer_;   // hidden for a moment: the rendered pages
     std::vector<QSizeF> pageSizes_;
@@ -303,6 +342,16 @@ private:
     bool linksMarked_ = false, adaptColors_ = true;
     int tone_ = 0;  // the page colour (pageTone) for darkPages_
     std::map<int, Cached> cache_;
+    std::vector<Part> parts_;  // the last that came at the end
+    QPointF moving_;           // the way of the last scroll: parts are drawn farther ahead that way
+    QPointF speed_;            // of it, pixels a second; none once it rests
+    QElapsedTimer scrollClock_;
+    // Zooming on and on: not each size on the way is drawn
+    QElapsedTimer zoomClock_, drawnClock_;
+    QTimer zoomTimer_;
+    bool passing_ = false;
+    bool minimised_ = false;
+    QPointF lastOffset_;
     int lastPage_ = -1;
 
     ReaderTool tool_ = ReaderTool::Select;
@@ -363,6 +412,13 @@ private:
     QTimer linkPreviewTimer_;
     QTimer previewLeaveTimer_;  // the mouse left the link: hidden, unless it went into the preview
     int previewPage_ = -1, previewIndex_ = -1;  // the link the mouse rests on
+
+    ReadAloud* readAloud_ = nullptr;
+    ReadAloudBar* readAloudBar_ = nullptr;
+    QVariantAnimation* readAloudWay_ = nullptr;  // the view on its way to the word
+    QPointF readAloudFrom_, readAloudTo_;
+    bool followsReadAloud_ = true, movedForReadAloud_ = false;
+    QElapsedTimer readAlong_;  // since it was last told
 
     int placePage_ = -1;  // a place shown (showPlace), fading
     QRectF place_;

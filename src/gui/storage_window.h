@@ -53,6 +53,7 @@ private:
     Disk targetDisk_;
     QLabel* targetDatabase_;
     QLabel* targetTranslated_;
+    QLabel* targetSpoken_;
     QFormLayout* targetForm_;
     QLabel* targetFiles_;
     QTreeWidget* targetLibraries_;

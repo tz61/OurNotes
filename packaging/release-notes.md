@@ -1,5 +1,66 @@
 ## What's new
 
+**PDFs read aloud**
+
+- R or the loudspeaker in the toolbar, *Read Aloud* in the phone's menu, or from any word: the text is
+  read on from there, over the ends of the pages. The word that is said is marked and the page goes
+  along; a click or a touch on another word goes on from that one
+- Pause, a sentence back or on, and the speed from 0.5× to 3×, for all PDFs or for one. Page numbers, running
+  heads, citations, tables and long formulas are left out
+- The voices are the system's own, or Google's WaveNet voices with a key on your server: chosen for each
+  language, with a few words to hear each by. When the month's free characters are used up, or without a
+  connection, the system's voice reads on
+- On an iPhone or iPad reading goes on with the screen locked or another app in front
+- On Linux the system's voices need Speech Dispatcher: `sudo apt install speech-dispatcher speech-dispatcher-espeak-ng`
+
+**Signing in with a code**
+
+- A device that is signed in shows a QR code for another one: scanned by the phone's camera or in the app,
+  or pasted as text on a computer, it signs in there. The code is good once, for ten minutes, and has
+  neither the password nor a token in it; each device gets a token of its own and can be signed out singly
+- `ournotes-cli login-code` and `ournotesd login-code` show one in the terminal
+
+**One key for Google, for all devices**
+
+- A Google Cloud key for translations and for reading aloud is kept on your server. It can be given and
+  replaced from any device that is signed in, by `ournotes-cli google-key` or by `ournotesd google-key`;
+  the one given last is used by all. The devices ask Google themselves
+- The server counts for all of them, and stops at 80 % of what Google gives for nothing each month:
+  400,000 characters for translations, 3,200,000 for reading aloud. How much was used stands in the
+  settings. A key that is restricted to the server's IP address has to be freed of that at Google
+
+**Memory and speed when zoomed in**
+
+- A page zoomed in far is drawn in parts: what is in sight and some way around it, over a smaller image
+  of the whole page. At 800 % that is about 400 MB at most on a dense screen, where a page with a large
+  figure took 3 GB and more; it is sharp in a fifth of a second instead of three
+- What is thrown stays sharp: parts are drawn by several threads, ahead of the way it goes, and a large
+  picture is decoded only once
+- Phone and tablet: the same, and much less is kept while one reads and when the app is in the
+  background; Android's kept everything until now. A minimised window on a computer lets go of its
+  pages as well, but for the one in sight
+
+**Phone and tablet**
+
+- Links into the library (`ournotes://…`), such as Claude gives, open the app from other apps: at the
+  item, the note, the annotation, or the page of the PDF. What the phone does not have yet is synced
+  first. Links between notes work as well
+- A link in a PDF shows first where it leads, as on the computer: the reference, the figure, or the
+  address on the web. A touch on that goes there, one elsewhere closes it. Two fingers zoom in it, and it
+  scrolls through the whole document. Then there is a way back to where one was, and forward again, with
+  the pages' numbers; also after a jump by the contents
+- Text is selected with one hand beyond what is in sight: held at the edge of the screen, the finger, or
+  a handle, brings the page along, the faster the nearer to the edge
+
+**Dark pages**
+
+- No gray band about photos: thin light frames and shadows around them become the paper, and the light
+  rim of a photo, a wall or the sky, is not darkened any more
+
+**Computer**
+
+- macOS: a pinch over the preview of a link zooms the preview, not the page
+
 **Claude and other MCP clients**
 
 - Long answers are no longer cut off in the middle. Lists of items, annotations, collections and tags,
@@ -10,19 +71,8 @@
 - An item with very long notes says which were left out, instead of ending within one
 - A part is some 60,000 bytes: Claude Code took no answer beyond 25,000 tokens, and other apps cut them
 
-**Phone and tablet**
-
-- Links into the library (`ournotes://…`), such as Claude gives, open the app from other apps: at the
-  item, the note, the annotation, or the page of the PDF. What the phone does not have yet is synced
-  first. Links between notes work as well
-- A link in a PDF shows first where it leads, as on the computer: the reference, the figure, or the
-  address on the web. A touch on that goes there, one elsewhere closes it. Then there is a way back to
-  where one was, and forward again, with the pages' numbers; also after a jump by the contents
-- Text is selected with one hand beyond what is in sight: held at the edge of the screen, the finger, or
-  a handle, brings the page along, the faster the nearer to the edge
-
-The app for the computer is as in 0.3.7. For Claude on the web and the phone, `ournotes-cli` is to be
-updated on the server.
+For codes and the key for Google, `ournotesd` is to be updated on the server; for Claude on the web and
+the phone, `ournotes-cli` as well.
 
 ## Downloads
 

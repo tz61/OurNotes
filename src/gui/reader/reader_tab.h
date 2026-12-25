@@ -66,6 +66,7 @@ signals:
     void titleChanged(const QString& title);
     void showInLibrary(qint64 libraryId, const QString& key);
     void libraryRequested();
+    void readAlong();  // see PdfView::readAlong
 
 protected:
     void changeEvent(QEvent* e) override;
@@ -158,6 +159,7 @@ private:
     std::vector<bool> thumbnailsDone_;  // pages whose picture is in the current colours and scale
     double thumbnailScale_ = 0;
     QAction* darkPages_ = nullptr;
+    QAction* readAloud_ = nullptr;
     QAction* sideToggle_ = nullptr;  // the panel on the left: annotations, thumbnails, outline
     QAction* paneToggle_ = nullptr;  // the panel on the right: Info and Notes
     QSlider* pageTone_ = nullptr;

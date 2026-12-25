@@ -2,10 +2,13 @@
 
 #include <algorithm>
 #include <cmath>
+#include <map>
 #include <memory>
 #include <set>
+#include <thread>
 #include <utility>
 
+#include "gui/page_painter.h"
 #include "gui/theme.h"
 #include "pdf/document.h"
 
@@ -34,13 +37,14 @@ void RenderWorker::setQueue(std::deque<Request> requests)
         // The page being rendered is not asked for again: its image is on its way. (The
         // view asks for every page it has no image of on each scroll step; the page in
         // hand was rendered twice.)
-        if (rendering_)
-            requests.erase(std::remove_if(requests.begin(), requests.end(),
-                                          [this](const Request& r) {
-                                              return r.page == busy_.page && r.thumbnail == busy_.thumbnail &&
-                                                     r.look == busy_.look && std::abs(r.scale - busy_.scale) < 1e-9;
-                                          }),
-                           requests.end());
+        requests.erase(std::remove_if(requests.begin(), requests.end(),
+                                      [this](const Request& r) {
+                                          return std::any_of(away_.begin(), away_.end(), [&](const Request& a) {
+                                              return r.page == a.page && r.thumbnail == a.thumbnail && r.look == a.look &&
+                                                     r.part == a.part && std::abs(r.scale - a.scale) < 1e-9;
+                                          });
+                                      }),
+                       requests.end());
         queue_ = std::move(requests);
     }
     cv_.notify_all();
@@ -63,20 +67,32 @@ void RenderWorker::addRequests(const std::deque<Request>& requests)
     cv_.notify_all();
 }
 
+std::vector<RenderWorker::Request> RenderWorker::onTheWay() const
+{
+    std::lock_guard<std::mutex> lock(mutex_);
+    return {away_.begin(), away_.end()};
+}
+
+void RenderWorker::arrived()
+{
+    std::lock_guard<std::mutex> lock(mutex_);
+    if (!away_.empty())
+        away_.pop_front();
+}
+
 void RenderWorker::run()
 {
     std::unique_ptr<pdf::Document> doc;
-    PagePhotos photos;
     try {
         doc = pdf::Document::open(path_);
     } catch (const std::exception&) {
         return;
     }
+    PagePainter painter(*doc);
     for (;;) {
         Request req;
         {
             std::unique_lock<std::mutex> lock(mutex_);
-            rendering_ = false;  // the last one's image is sent
             cv_.wait(lock, [this] { return stop_ || !queue_.empty() || !background_.empty(); });
             if (stop_)
                 return;
@@ -87,36 +103,31 @@ void RenderWorker::run()
                 req = background_.front();
                 background_.pop_front();
             }
-            busy_ = req;
-            rendering_ = true;
+            if (req.page < 0 || req.page >= doc->pageCount())
+                continue;
+            away_.push_back(req);
         }
-        if (req.page < 0 || req.page >= doc->pageCount())
-            continue;
         bool shown = false;
         try {
-            auto img = doc->render(req.page, (float)req.scale, req.look.links, req.look.changesPage() && req.look.adapt);
-            QImage image = QImage(img.pixels.data(), img.width, img.height, img.stride, QImage::Format_RGB888).copy();
-            const auto pictures = doc->imageRects(req.page);
-            const auto size = doc->pageSize(req.page);
             QList<QRectF> kept;
-            auto keep = [&](const std::vector<pdf::Rect>& edges) {
-                for (auto& part : keptParts(req.look, edges, pictures, size))
-                    kept.push_back(part);
-            };
-            if (req.look.changesPage()) {
-                auto& found = photos.of(*doc, req.page, image, req.scale);
-                keep(showPage(image, req.look, found, pictures, req.scale, size));
+            if (!req.part.isNull()) {
+                const auto image = painter.part(req.page, req.scale, req.part, req.look, &kept);
+                emit partRendered(req.page, req.scale, req.part, req.look, image, kept);
+                continue;
             }
+            const auto image = painter.whole(req.page, req.scale, req.look, &kept, req.thumbnail);
             emit rendered(req.page, req.scale, req.generation, req.thumbnail, req.look, image, kept);
             shown = true;
-            if (!req.look.changesPage() && !req.thumbnail && !pictures.empty()) {
-                // (the page is not kept waiting for it)
-                keep(photoEdges(image, photos.of(*doc, req.page, image, req.scale), req.scale));
-                emit photosFound(req.page, kept);
-            }
+            if (!req.look.changesPage() && !req.thumbnail)  // (the page is not kept waiting for it)
+                if (const auto photos = painter.photosOn(req.page, req.scale, req.look, image); !photos.isEmpty())
+                    emit photosFound(req.page, photos);
         } catch (const std::exception&) {
             if (shown)
                 continue;
+            if (!req.part.isNull()) {  // (what is under it stays)
+                emit partRendered(req.page, req.scale, req.part, req.look, {}, {});
+                continue;
+            }
             QImage blank(1, 1, QImage::Format_RGB888);
             blank.fill(pageToneColor(req.look.dark, req.look.tone));
             emit rendered(req.page, req.scale, req.generation, req.thumbnail, req.look, blank, {});

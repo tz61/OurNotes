@@ -34,6 +34,7 @@ class Translator : public QObject {
     // What the server has translated this month: {said, part, again}; empty: it has no key, or
     // askAllowance() has not been answered
     Q_PROPERTY(QVariantMap allowance READ allowance NOTIFY allowanceChanged)
+    Q_PROPERTY(QVariantMap spoken READ spoken NOTIFY allowanceChanged)  // the same of what was read aloud
 public:
     using QObject::QObject;
     static gui::Translate& service();  // in place of the usual one, for tests
@@ -58,7 +59,9 @@ public:
 
     QVariantMap allowance() const { return allowance_; }
     Q_INVOKABLE void askAllowance();
+    QVariantMap spoken() const { return spoken_; }
     static QVariantMap allowanceOf(const Json& status);
+    static QVariantMap spokenOf(const Json& status);
     Q_INVOKABLE void translate(const QString& text);
     Q_INVOKABLE void clear();
     Q_INVOKABLE QString page() const;  // Google's own, with the text
@@ -73,7 +76,7 @@ private:
     bool cut_ = false, busy_ = false;
     quint64 turn_ = 0;
     gui::Translated result_;
-    QVariantMap allowance_;
+    QVariantMap allowance_, spoken_;
 };
 
 #ifdef Q_OS_IOS

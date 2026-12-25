@@ -96,6 +96,7 @@ AppPage {
     property bool offered: false  // the way back, also with the bars away: until one reads on
     function here() { return { x: docX(0), y: topY, fits: fits, zoom: zoom / fitZoom, page: page } }
     function leavePlace() {  // for another in it
+        Qt.callLater(wandered)
         behind = behind.slice(-99).concat([here()])
         ahead = []
         travel = 0
@@ -202,6 +203,55 @@ AppPage {
                     zoom * Screen.devicePixelRatio, settled)
     }
 
+    // --- reading aloud ------------------------------------------------------------------------
+    // The page goes along with the word that is said, until it is scrolled away from it; a tap on
+    // a word, or a button of the bar at the bottom, and it does again.
+    readonly property bool aloud: pdf.voice !== Reader.Silent
+    property bool along: true
+    function readFromHere() {
+        along = true
+        pdf.readAloud(Qt.rect(docX(0), docY(bars ? bar.height : window.safeTop), flick.width / zoom, (reading.y - (bars ? bar.height : window.safeTop)) / zoom))
+    }
+    function wordPlace() { return viewRect(pdf.spokenWord[0]) }
+    function wandered() {  // the page was moved by hand
+        if (!aloud || pdf.spokenWord.length === 0)
+            return
+        const word = wordPlace()
+        along = word.y + word.height > (bars ? bar.height : window.safeTop) && word.y < reading.y
+    }
+    function goAlong() {
+        if (!aloud || !along || pdf.spokenWord.length === 0 || Application.state !== Qt.ApplicationActive || !inFront || area.busy || raise.running || zooming.running)
+            return
+        const word = wordPlace(), top = (bars ? bar.height : window.safeTop) + 14, bottom = reading.y - 14
+        if (word.y < top || word.y + word.height > bottom) {
+            glide.stop()
+            raise.from = flick.contentY
+            raise.to = Math.max(0, Math.min(flick.contentY + word.y - top - (bottom - top) * 0.2, flick.contentHeight - flick.height))
+            raise.restart()
+        }
+        if (word.x < clearLeft + 2 || word.x + word.width > clearLeft + clear - 2) {
+            // (zoomed in: its column, if there is room for it)
+            let column = word
+            for (const line of pdf.spokenSentence) {
+                const place = viewRect(line)
+                if (place.x < word.x + word.width && place.x + place.width > word.x)
+                    column = Qt.rect(Math.min(column.x, place.x), 0, Math.max(column.x + column.width, place.x + place.width) - Math.min(column.x, place.x), 0)
+            }
+            const by = column.width < clear - 2 * beside ? column.x + column.width / 2 - clearLeft - clear / 2 : word.x - clearLeft - clear * 0.12
+            aside.from = flick.contentX
+            aside.to = Math.max(0, Math.min(flick.contentX + by, flick.contentWidth - flick.width))
+            aside.restart()
+        }
+    }
+    NumberAnimation { id: aside; target: flick; property: "contentX"; duration: 260; easing.type: Easing.OutCubic }
+    Timer {  // listened to with the page in front, it is being read
+        interval: 20000
+        running: view.inFront && pdf.voice === Reader.Speaking
+        repeat: true
+        triggeredOnStart: true
+        onTriggered: App.stillReading()
+    }
+
     // --- the bars ----------------------------------------------------------------------------
     // Away while one reads: a scroll, up or down, takes them away and never brings them back. A
     // tap on the page does both. They stay while there is something to do with them.
@@ -218,6 +268,7 @@ AppPage {
             bars = true
     }
     function travelled(dy) {
+        wandered()
         if (dy === 0)
             return
         travel += Math.abs(dy)
@@ -352,6 +403,7 @@ AppPage {
     Reader {
         id: pdf
         objectName: "reader"
+        inSight: view.visible
         onOpened: { view.behind = []; view.ahead = []; view.placed = false; view.fits = true; view.lookForText(); Qt.callLater(view.refit) }
         onGoTo: y => view.goTo(y)
         onFailed: message => window.say(message)
@@ -371,6 +423,8 @@ AppPage {
         onToolChanged: { inkwell.shown = false; translation.close() }
         onSelectionChanged: if (translation.shown && pdf.hasSelection) another.restart()
         onSelectedChanged: if (pdf.selectedKey !== "") translation.close()
+        onSpokenChanged: view.goAlong()
+        onVoiceChanged: if (pdf.voice !== Reader.Silent && pdf.tool !== Reader.Select) pdf.tool = Reader.Select  // (the tools are away)
     }
     property bool pastes: false
     property real pictureX: 0
@@ -407,7 +461,10 @@ AppPage {
     Component.onDestruction: { remember(); if (inFront) App.readNow("", "") }
     // and the time of it
     readonly property bool inFront: pdf.ready && T.StackView.status === T.StackView.Active
-    onInFrontChanged: App.readNow(inFront ? key : "", pdf.title)
+    onInFrontChanged: {
+        App.readNow(inFront ? key : "", pdf.title)
+        Qt.callLater(goAlong)
+    }
     Connections {
         target: Application
         function onStateChanged() { if (Application.state !== Qt.ApplicationActive) view.remember() }
@@ -433,6 +490,11 @@ AppPage {
             zoomTo(flick.width / 2, flick.height / 2, zoom / 1.25)
         else if (event.key === Qt.Key_0 && event.modifiers & Qt.ControlModifier)
             zoomTo(flick.width / 2, flick.height / 2, fitZoom)
+        else if (event.key === Qt.Key_Space && aloud && !back) {
+            along = true
+            pdf.pauseReading()
+        } else if (event.key === Qt.Key_Escape && aloud)
+            pdf.endReading()
         else if (event.key === Qt.Key_Space || event.key === Qt.Key_PageDown || event.key === Qt.Key_PageUp)
             scrollBy(event.key === Qt.Key_PageUp || back ? -screen : screen)
         else if (event.key === Qt.Key_Down || event.key === Qt.Key_Up)
@@ -476,6 +538,8 @@ AppPage {
             pdf.clearSelection()
         else if (pdf.selectedKey !== "")
             pdf.select("")
+        else if (aloud)
+            pdf.endReading()
         else
             return false
         return true
@@ -523,6 +587,7 @@ AppPage {
             id: area
             objectName: "touchArea"
             anchors.fill: parent
+            enabled: !card.touched  // (its second finger may come down beside it)
             property bool penSeen: false
             // A finger that goes down the page goes straight down, not a little to the side as well
             property int rail: 0  // 0: not known yet, 1: down or up, 2: anywhere
@@ -550,8 +615,15 @@ AppPage {
                 toggles = false
                 if (away && pdf.linkAt(view.docX(x), view.docY(y), 10 / view.zoom).box === undefined)
                     return
-                if (inkwell.shown) {
-                    inkwell.shown = false
+                if (inkwell.shown || paceBox.shown) {
+                    inkwell.shown = paceBox.shown = false
+                    return
+                }
+                // read aloud: on from the word that is touched, be it marked or a link
+                if (view.aloud && pdf.tool === Reader.Select && !pdf.hasSelection && pdf.selectedKey === "" && !translation.shown
+                    && pdf.readAloudAt(view.docX(x), view.docY(y))) {
+                    view.along = true
+                    view.travel = 0
                     return
                 }
                 if (!pdf.tap(view.docX(x), view.docY(y), 10 / view.zoom)) {
@@ -616,6 +688,29 @@ AppPage {
             reader: pdf
             zoom: view.zoom
             origin: Qt.point(view.leftEdge - flick.contentX, view.topEdge - flick.contentY)
+        }
+        Repeater {  // the sentence that is read aloud, and the word in it
+            model: pdf.spokenSentence
+            Rectangle {
+                required property rect modelData
+                readonly property rect place: { view.zoom; view.leftEdge; flick.contentX; flick.contentY; return view.viewRect(modelData) }
+                x: place.x - 2; y: place.y; width: place.width + 4; height: place.height
+                radius: 4
+                color: pdf.dark ? "#2e4696ff" : "#1c1478ff"
+            }
+        }
+        Repeater {
+            model: pdf.spokenWord
+            Rectangle {
+                required property rect modelData
+                readonly property rect place: { view.zoom; view.leftEdge; flick.contentX; flick.contentY; return view.viewRect(modelData) }
+                objectName: "spokenWord"
+                x: place.x - 2; y: place.y - 1; width: place.width + 4; height: place.height + 2
+                radius: 4
+                color: pdf.dark ? "#6946a0ff" : "#501478ff"
+                border.color: pdf.dark ? "#7dbeff" : "#1469e6"
+                border.width: 1.5
+            }
         }
         Repeater {  // the selected text
             model: pdf.marks
@@ -730,13 +825,14 @@ AppPage {
                 anchors.verticalCenter: parent.verticalCenter
                 Dots {
                     visible: pdf.editable
-                    colors: pdf.colors.slice(0, 5)
-                    each: Math.min(42, (view.width - 184) / 5)
+                    colors: pdf.colors.slice(0, view.width < 372 ? 4 : 5)
+                    each: Math.min(42, (view.width - 228) / colors.length)
                     size: 26
                     onChosen: color => pdf.markSelection(false, color)
                 }
                 IconButton { objectName: "underlineSelection"; visible: pdf.editable; name: "underline"; label: qsTr("Underline"); iconSize: 22; onClicked: pdf.markSelection(true, pdf.colorOf(Reader.Underline)) }
                 IconButton { objectName: "translateSelection"; name: "translate"; label: qsTr("Translate"); iconSize: 22; onClicked: translation.show(pdf.selectedText) }
+                IconButton { objectName: "readSelection"; name: "read-aloud"; label: qsTr("Read Aloud from Here"); iconSize: 22; onClicked: { view.along = true; pdf.readSelectionAloud() } }
                 IconButton { name: "copy"; label: qsTr("Copy"); iconSize: 22; onClicked: { pdf.copySelection(); window.say(qsTr("Copied")) } }
             }
         }
@@ -806,6 +902,7 @@ AppPage {
             onPositionChanged: event => {
                 const y = mapToItem(view.contentItem, 0, event.y - at).y
                 view.moveTo(flick.contentX, scroller.range * (y - scroller.from) / Math.max(1, scroller.way))
+                view.wandered()
             }
         }
     }
@@ -915,6 +1012,7 @@ AppPage {
                 y: parent.height + 4
                 MenuRow { menu: menu; objectName: "findRow"; visible: pdf.ready && !findButton.visible; icon_: "search"; text: qsTr("Find"); onClicked: view.find() }
                 MenuRow { menu: menu; objectName: "listsRow"; visible: pdf.ready && !listsButton.visible; icon_: "contents"; text: qsTr("Contents and Annotations"); onClicked: lists.open() }
+                MenuRow { menu: menu; objectName: "readAloudRow"; visible: pdf.ready; icon_: "read-aloud"; text: view.aloud ? qsTr("Stop Reading Aloud") : qsTr("Read Aloud"); onClicked: view.aloud ? pdf.endReading() : view.readFromHere() }
                 MenuRow { menu: menu; icon_: "moon"; text: qsTr("Dark Pages"); chosen: pdf.dark; onClicked: pdf.dark = !pdf.dark }
                 Brightness { objectName: "brightness"; width: parent.width; dark: pdf.dark }
                 MenuRow { menu: menu; objectName: "goToRow"; icon_: "goto"; text: qsTr("Go to Page…"); onClicked: { pageNumber.text = ""; pageAsk.open(); pageNumber.forceActiveFocus() } }
@@ -980,7 +1078,7 @@ AppPage {
     Item {  // the tools
         id: tools
         objectName: "tools"
-        readonly property bool shown: view.bars && pdf.ready && pdf.editable && !view.choosing && !view.finding && !pdf.hasSelection && !translation.shown
+        readonly property bool shown: view.bars && pdf.ready && pdf.editable && !view.choosing && !view.finding && !pdf.hasSelection && !translation.shown && !view.aloud
         visible: y < view.height
         anchors.horizontalCenter: parent.horizontalCenter
         width: toolRow.width + 16
@@ -1027,13 +1125,122 @@ AppPage {
             Tool { objectName: "tool-picture"; kind: Reader.Picture; colored: false; name: "picture"; label: qsTr("Picture") }
         }
     }
+    Item {  // while it is read aloud: in the place of the tools, also when the bars are away
+        id: reading
+        objectName: "readAloudBar"
+        readonly property bool shown: view.aloud && pdf.ready && !view.choosing && !view.finding && !pdf.hasSelection && !translation.shown && !card.shown
+        visible: y < view.height
+        anchors.horizontalCenter: parent.horizontalCenter
+        width: readRow.width + 16
+        height: 54
+        y: shown ? view.height - height - Math.max(window.safeBottom, 8) - 10 : view.height + 12
+        Behavior on y { NumberAnimation { duration: 240; easing.type: Easing.OutCubic } }
+        Float { anchors.fill: parent; radius: 27 }
+        Row {
+            id: readRow
+            x: 8
+            anchors.verticalCenter: parent.verticalCenter
+            readonly property real each: Math.min(56, (view.width - 36) / 5)
+            component Act: IconButton { implicitWidth: readRow.each; focusPolicy: Qt.NoFocus }
+            Act { objectName: "readAloudBack"; name: "sentence-back"; label: qsTr("This Sentence Again, or the One Before"); onClicked: { view.along = true; pdf.stepReading(-1) } }
+            Act {
+                objectName: "readAloudPlay"
+                name: pdf.voice === Reader.Paused ? "play" : "pause"
+                label: pdf.voice === Reader.Paused ? qsTr("Go On") : qsTr("Pause")
+                iconSize: 28
+                color: Theme.accent
+                onClicked: { view.along = true; pdf.pauseReading() }
+                SequentialAnimation on opacity {  // the voice is getting ready
+                    running: pdf.voice === Reader.GettingReady
+                    alwaysRunToEnd: true
+                    loops: Animation.Infinite
+                    NumberAnimation { to: 0.3; duration: 500 }
+                    NumberAnimation { to: 1; duration: 500 }
+                }
+            }
+            Act { objectName: "readAloudOn"; name: "sentence-on"; label: qsTr("Next Sentence"); onClicked: { view.along = true; pdf.stepReading(1) } }
+            T.AbstractButton {
+                id: pace
+                objectName: "readAloudSpeed"
+                implicitWidth: readRow.each
+                implicitHeight: 44
+                focusPolicy: Qt.NoFocus
+                Accessible.name: qsTr("Speed: %1").arg(paces.name(pdf.speed))
+                onClicked: paceBox.shown = !paceBox.shown
+                contentItem: Text {
+                    horizontalAlignment: Text.AlignHCenter
+                    verticalAlignment: Text.AlignVCenter
+                    text: paces.name(pdf.speed)
+                    textFormat: Text.PlainText
+                    color: paceBox.shown ? Theme.accent : Theme.ink
+                    opacity: pace.down ? 0.5 : 1
+                    font.pixelSize: 16
+                    font.weight: Font.DemiBold
+                }
+            }
+            Act { objectName: "readAloudEnd"; name: "close"; label: qsTr("Stop Reading Aloud"); iconSize: 21; onClicked: pdf.endReading() }
+        }
+    }
+    Item {  // how fast
+        id: paceBox
+        objectName: "paceBox"
+        property bool shown: false
+        readonly property bool there: shown && reading.shown
+        Connections { target: reading; function onShownChanged() { if (!reading.shown) paceBox.shown = false } }
+        visible: opacity > 0
+        enabled: there
+        opacity: there ? 1 : 0
+        scale: there ? 1 : 0.94
+        transformOrigin: Item.Bottom
+        Behavior on opacity { NumberAnimation { duration: 140 } }
+        Behavior on scale { NumberAnimation { duration: 180; easing.type: Easing.OutCubic } }
+        anchors.horizontalCenter: parent.horizontalCenter
+        width: Math.min(view.width - 20, 360)
+        height: paceColumn.height + 24
+        y: reading.y - height - 10
+        Float { anchors.fill: parent; radius: 24 }
+        Column {
+            id: paceColumn
+            x: 14
+            y: 14
+            width: parent.width - 28
+            spacing: 6
+            Paces {
+                id: paces
+                width: parent.width
+                current: pdf.speed
+                onChosen: speed => pdf.speed = speed
+            }
+            T.AbstractButton {
+                objectName: "readAloudOwnSpeed"
+                width: parent.width
+                height: 44
+                focusPolicy: Qt.NoFocus
+                Accessible.name: qsTr("For this PDF only")
+                onClicked: pdf.ownSpeed = !pdf.ownSpeed
+                contentItem: Item {
+                    Text {
+                        x: 4
+                        width: parent.width - 66
+                        anchors.verticalCenter: parent.verticalCenter
+                        text: qsTr("For this PDF only")
+                        textFormat: Text.PlainText
+                        elide: Text.ElideRight
+                        color: Theme.ink
+                        font.pixelSize: 15
+                    }
+                    Toggle { anchors.right: parent.right; anchors.verticalCenter: parent.verticalCenter; checked: pdf.ownSpeed; onToggled: pdf.ownSpeed = checked; Accessible.name: qsTr("For this PDF only") }
+                }
+            }
+        }
+    }
     Item {  // the way back to where a link was followed from, and forward again
         id: ways
         objectName: "ways"
         readonly property bool shown: pdf.ready && view.behind.length + view.ahead.length > 0 && (view.bars || view.offered) && pdf.tool === Reader.Select
             && !view.finding && !pdf.hasSelection && !view.choosing && !translation.shown && !card.shown
         x: 12 + window.safeLeft
-        y: (tools.shown ? tools.y : view.height - Math.max(window.safeBottom, 8)) - height - 12
+        y: (tools.shown ? tools.y : reading.shown ? reading.y : view.height - Math.max(window.safeBottom, 8)) - height - 12
         Behavior on y { NumberAnimation { duration: 240; easing.type: Easing.OutCubic } }
         width: wayRow.width
         height: 44

@@ -136,8 +136,9 @@ Limits: push ≤ 1000 objects and ≤ 64 MiB of JSON; `changes` returns at most
 ### `GET /info` (no auth)
 
 ```json
-{"server": "ournotesd", "version": "0.3.8", "api": 1}
+{"server": "ournotesd", "version": "0.3.8", "api": 1, "features": ["login-code", "google-key"]}
 ```
+`features` (since 0.3.8) names what a server of this API can do besides.
 
 ### `POST /login` (no auth)
 
@@ -147,6 +148,28 @@ Limits: push ≤ 1000 objects and ≤ 64 MiB of JSON; `changes` returns at most
 → `{"token": "64 hex chars", "username": "alice"}`. Tokens do not expire; they
 are revoked by `/logout`, by `ournotesd revoke-token`, by a password change, or by deleting the user. After
 10 failed attempts from one address within 10 minutes, logins from it get 429.
+
+With a code of `/login-code` in place of the name and the password (since 0.3.8):
+```json
+{"code": "32 hex chars", "device": "phone"}
+```
+→ the same answer, with a token made for this device. 401: the code has been used, is older than 10
+minutes, or never was one; such attempts count as failed ones do.
+
+### `POST /login-code`
+
+A code with which one more device signs in as the caller (since 0.3.8; servers before answer 404)
+→ `{"code": "32 hex chars", "username": "alice", "seconds": 600}`. It is good once, for `seconds`; of
+a user's the last five are. It ends with the token it was asked for with, and with the password. The
+server keeps its SHA-256 hash.
+
+The apps hand it on as a link, also in a QR code (bytes, level M):
+```
+ournotes://login?server=https://sync.example.org:8642&user=alice&code=…[&verify=0]
+```
+`server` is the base address, percent-encoded but for `:` and `/`; `verify=0` says that its certificate is one of its own making and
+is not to be checked. A client that is given such a link shows the server and the user in it and asks,
+before it sends anything to that server.
 
 ### `POST /logout`
 
@@ -169,12 +192,14 @@ How the server is doing, and what it holds of the caller's libraries (servers be
 `disk` is the disk the server's data is on (`null` if it cannot be told); `database`
 and `files` are the server's, everyone's; the libraries' counts leave out what is
 deleted. `translation` (since 0.3.5) is `null`, or what the server has translated this
-month and may translate, in characters: `{"used": 1200, "limit": 480000}`.
+month and may translate, in characters: `{"used": 1200, "limit": 400000}`; `speech` (since 0.3.8)
+the same for what was read aloud in Google's voices. `googleKey` (since 0.3.8) is `null`, or
+`{"since": "2026-12-25T13:00:00Z"}` when the server has a key (`since` is empty for one from before).
 
 ### `POST /translate`
 
-A text translated by Google's Cloud Translation API, with the key the server's owner has
-given it (`ournotesd translate-key`); the key is never sent to a client.
+A text translated by Google's Cloud Translation API, asked by the server with its key. Clients
+since 0.3.8 ask Google themselves (`/google-key`) and come here only where that does not work.
 ```json
 {"text": "motion", "target": "zh-CN"}
 ```
@@ -182,6 +207,29 @@ given it (`ournotesd translate-key`); the key is never sent to a client.
 characters, `target` is a language as Google names it. 501: the server has no key (one
 before 0.3.5 answers 404); 429: its characters for this month are used up; 502: Google
 refuses, or is out of reach, with the reason in `error`.
+
+### `/google-key` (since 0.3.8)
+
+One key of Google Cloud that the server has for those signed in to it, for translations and for
+speech.
+
+- `GET` → `{"key": "AIza…", "id": "16 hex chars", "since": "…"}`; 501: there is none. `id` tells one key from
+  another without telling it.
+- `PUT` with `{"key": "…"}` puts another in its place, for everyone → `{"since": "…", "translate": {"works": true, "why": ""},
+  "speech": {"works": false, "why": "…"}}`. The server asks Google once for each. 422: Google does not
+  know the key; the one before stays.
+- `DELETE` removes it.
+
+### `POST /google-key/use`
+
+Before a client asks Google with the key, it has the characters counted (code points of the text,
+without SSML's marks):
+```json
+{"for": "speech", "characters": 180}
+```
+→ `{"key": "the key's id", "used": 1380, "limit": 3200000}`. `for` is `translate` or `speech`, `characters` 1
+to 20000; less than 0 gives back what came to nothing. 429: more than the month has left; 501: there
+is no key. When `key` is another than the client has, it fetches the key again.
 
 ### `GET /me`
 

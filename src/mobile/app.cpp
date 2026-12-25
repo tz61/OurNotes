@@ -28,13 +28,16 @@
 #include "core/fulltext.h"
 #include "core/hash.h"
 #include "core/links.h"
+#include "core/login_link.h"
 #include "core/reading_log.h"
 #include "core/schema.h"
 #include "formats/citation.h"
 #include "gui/app_context.h"
 #include "gui/common.h"
 #include "gui/note_html.h"
+#include "gui/read_aloud.h"
 #include "gui/rich_text_images.h"
+#include "gui/signing_in.h"
 #include "gui/theme.h"
 #include "mobile/accounts.h"
 #include "mobile/covers.h"
@@ -77,6 +80,7 @@ App::App(QObject* parent) : QObject(parent), items_(this)
     // (black paper smears as it scrolls on a phone's screen, and is hard on the eyes beside it)
     gui::setDefaultPageTones(0, 45);
     connect(&ctx, &AppContext::pageToneChanged, this, &App::brightnessChanged);
+    connect(&ctx, &AppContext::readAloudSpeedChanged, this, &App::readAloudSpeedChanged);
 
     connect(&sync_, &gui::SyncController::started, this, [this] {
         syncStatus_ = tr("Syncing…");
@@ -943,8 +947,6 @@ QString App::username() const
 
 void App::signIn(const QString& server, const QString& user, const QString& password, bool verifyTls)
 {
-    if (signingIn_)
-        return;
     QString url = server.trimmed();
     if (!url.contains("://"))
         url = "https://" + url;
@@ -953,18 +955,73 @@ void App::signIn(const QString& server, const QString& user, const QString& pass
     t.url = ss(url);
     t.name = ss(QUrl(url).host());
     t.username = ss(user.trimmed());
-    t.id = accounts::idBefore(AppContext::get().config(), t);
-    if (t.id.empty())
-        t.id = AppContext::get().config().accountId(t.url, t.username);
     t.verifyTls = verifyTls;
+    signInTo(t, [t, password = ss(password)](const std::string& device) {
+        auto in = t;
+        in.token = sync::HttpTransport::login(t.url, t.username, password, device, t.verifyTls);
+        return in;
+    });
+}
+
+QVariantMap App::signInLink(const QString& link) const
+{
+    if (!isLoginLink(trim(ss(link))))
+        return {};
+    auto parsed = parseLoginLink(ss(link));
+    if (!parsed)
+        return {{"error", tr("This sign-in link is damaged: make another one on the other device.")}};
+    QStringList words{gui::signInQuestion(*parsed)};
+    auto& lib = AppContext::get().library();
+    bool some = false;
+    for (auto& l : lib.libraries())
+        some = some || !lib.itemRows(l.id).empty();
+    auto& config = AppContext::get().config();
+    SyncTarget account;
+    account.url = parsed->server;
+    account.username = parsed->user;
+    auto active = config.activeTarget();
+    if (active && active->id == config.accountId(account.url, account.username))
+        words << tr("This device is signed in there already.");
+    else if (accounts::takesShown(config, account))
+        words << (some ? tr("What is in the library on this device goes to that server.") : QString());
+    else
+        words << tr("Its library is shown by itself then: nothing of the one you see now goes there.");
+    words.removeAll(QString());
+    if (auto warning = gui::signInWarning(*parsed); !warning.isEmpty())
+        words << warning;
+    return {{"title", tr("Sign In?")}, {"words", words.join("\n\n")}, {"server", qs(parsed->server)}, {"user", qs(parsed->user)}};
+}
+
+void App::signInWith(const QString& link)
+{
+    auto parsed = parseLoginLink(ss(link));
+    if (!parsed)
+        return;
+    SyncTarget t;
+    t.kind = "remote";
+    t.url = parsed->server;
+    t.username = parsed->user;
+    signInTo(t, [link = *parsed](const std::string& device) { return gui::signInWith(link, device); });
+}
+
+// `ask` gets the account with its token, on a thread of its own, for a device of the name it is given
+void App::signInTo(const SyncTarget& account, std::function<SyncTarget(const std::string&)> ask)
+{
+    if (signingIn_)
+        return;
+    auto id = accounts::idBefore(AppContext::get().config(), account);
+    if (id.empty())
+        id = AppContext::get().config().accountId(account.url, account.username);
     signingIn_ = true;
     emit accountChanged();
     QPointer<App> self(this);
     auto device = ss("OurNotes on " + QSysInfo::prettyProductName());
-    std::thread([self, t, device, password = ss(password)]() mutable {
+    std::thread([self, id, device, ask = std::move(ask)] {
+        SyncTarget t;
         QString error;
         try {
-            t.token = sync::HttpTransport::login(t.url, t.username, password, device, t.verifyTls);
+            t = ask(device);
+            t.id = id;
         } catch (const std::exception& e) {
             error = qs(e.what());
         }
@@ -1062,6 +1119,17 @@ int App::darkBrightness() const { return gui::pageTone(true); }
 void App::setLightBrightness(int brightness) { gui::setPageTone(false, 100 - brightness); }
 void App::setDarkBrightness(int brightness) { gui::setPageTone(true, brightness); }
 void App::keepBrightness() { AppContext::get().config().save(); }
+
+qreal App::readAloudSpeed() const { return gui::ReadAloud::defaultSpeed(); }
+void App::setReadAloudSpeed(qreal speed) { gui::ReadAloud::setDefaultSpeed(speed); }
+
+QVariantList App::readAloudSpeeds() const
+{
+    QVariantList out;
+    for (double speed : gui::ReadAloud::speeds())
+        out << speed;
+    return out;
+}
 
 bool App::penOnly() const { return AppContext::get().config().get("/mobile/penOnly", false).get<bool>(); }
 

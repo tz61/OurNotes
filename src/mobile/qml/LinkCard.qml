@@ -1,8 +1,9 @@
 import QtQuick
 import OurNotesMobile
 
-// Where a link leads, small, beside it: from the place on, and it can be moved about in. A touch
-// goes there; one elsewhere closes this. Of a link to the web, its address.
+// Where a link leads, small, beside it: from the place on. A finger moves about in it, also into the
+// pages before and after, two make it larger. A touch goes there; one elsewhere closes this. Of a
+// link to the web, its address.
 Item {
     id: card
     required property Reader reader
@@ -14,25 +15,71 @@ Item {
     function show(to, at) {
         link = to
         from = at
-        if (!web) {
-            reader.showGlance(to.page, each * Screen.devicePixelRatio)
-            pages.contentX = Math.max(0, Math.min((to.left - place.x) * each, pages.contentWidth - pages.width))
-            pages.contentY = Math.max(0, Math.min((to.y - place.y) * each - 6, pages.contentHeight - pages.height))
-        }
+        glide.stop()
+        by = 1
+        if (!web)
+            moveTo(to.left * each, to.y * each - 6)
         shown = true
+        look(true)
     }
     function close() { shown = false }
 
     readonly property bool web: link.page === undefined
-    readonly property rect place: { reader.ready; return web ? Qt.rect(0, 0, 0, 0) : reader.pagePlace(link.page) }
-    readonly property rect next: { reader.ready; return web ? Qt.rect(0, 0, 0, 0) : reader.pagePlace(link.page + 1) }
     readonly property real most: Math.min(room.width - 16, 520)
-    // pixels a point: the text there as wide as the card, no larger than reads well
-    readonly property real each: web ? 1 : Math.min(1.7, (most - 12) / Math.max(1, link.width))
+    // Pixels a point: the text there as wide as the card, no larger than reads well; then as two fingers
+    // make it
+    readonly property real fitting: web ? 1 : Math.min(1.7, (most - 12) / Math.max(1, link.width))
+    property real by: 1
+    readonly property real each: fitting * by
     readonly property bool below: from.y + from.height + 10 + height <= room.y + room.height
+    readonly property alias touched: touch.busy
+
+    function moveTo(x, y) {
+        const was = Qt.point(pages.contentX, pages.contentY)
+        pages.contentX = Math.max(0, Math.min(x, pages.contentWidth - pages.width))
+        pages.contentY = Math.max(0, Math.min(y, pages.contentHeight - pages.height))
+        return pages.contentX !== was.x || pages.contentY !== was.y
+    }
+    function zoomAt(x, y, to) {
+        const px = (pages.contentX + x) / each, py = (pages.contentY + y) / each
+        // (out as far as the page is as wide as the card)
+        const least = Math.min(fitting, pages.width / Math.max(1, reader.contentWidth))
+        by = Math.max(least, Math.min(to, 7)) / fitting
+        moveTo(px * each - x, py * each - y)
+        look(false)
+    }
+    function look(settled) {
+        if (web || !shown)
+            return
+        reader.showGlance(Qt.rect(pages.contentX / each, pages.contentY / each, pages.width / each, pages.height / each),
+                          each * Screen.devicePixelRatio, settled)
+        if (!settled)
+            settle.restart()
+    }
+    Timer {
+        id: settle
+        interval: 140
+        onTriggered: touch.busy || glide.running ? restart() : card.look(true)
+    }
+    FrameAnimation {  // goes on after the finger has let go, as the page itself does
+        id: glide
+        property real vx: 0  // pixels a second
+        property real vy: 0
+        onTriggered: {
+            const t = Math.min(frameTime, 0.05), slowing = 2.6
+            if (t <= 0)
+                return
+            const left = Math.exp(-slowing * t)
+            const moved = card.moveTo(pages.contentX - vx * (1 - left) / slowing, pages.contentY - vy * (1 - left) / slowing)
+            vx *= left
+            vy *= left
+            if (!moved || Math.max(Math.abs(vx), Math.abs(vy)) < 15)
+                stop()
+        }
+    }
 
     objectName: "linkCard"
-    width: web ? Math.min(most, Math.max(200, address.implicitWidth + 32)) : Math.max(200, Math.min(most, link.width * each + 12))
+    width: web ? Math.min(most, Math.max(200, address.implicitWidth + 32)) : Math.max(200, Math.min(most, link.width * fitting + 12))
     height: foot.height + (web ? address.height + 26 : Math.max(120, Math.min(300, room.height * 0.38)))
     x: Math.max(room.x + 8, Math.min(from.x + from.width / 2 - width / 2, room.x + room.width - width - 8))
     y: below ? from.y + from.height + 10 : Math.max(room.y + 6, from.y - 10 - height)
@@ -43,7 +90,7 @@ Item {
     transformOrigin: below ? Item.Top : Item.Bottom
     Behavior on opacity { NumberAnimation { duration: Theme.quick } }
     Behavior on scale { NumberAnimation { duration: Theme.quick } }
-    onVisibleChanged: if (!visible) reader.showGlance(-1, 0)
+    onVisibleChanged: if (!visible) { glide.stop(); reader.hideGlance() }
 
     Float { anchors.fill: parent; radius: 18 }
     Flickable {
@@ -55,28 +102,41 @@ Item {
         width: parent.width - 12
         height: parent.height - y - foot.height
         clip: true
-        maximumFlickVelocity: 8000
-        boundsBehavior: Flickable.StopAtBounds
-        contentWidth: Math.max(width, card.place.width * card.each)
-        contentHeight: Math.max(height, (card.next.width > 0 ? card.next.y + card.next.height - card.place.y : card.place.height) * card.each)
-        PageItem {
-            glance: true
-            reader: card.reader
-            page: card.web ? -1 : card.link.page
-            width: card.place.width * card.each
-            height: card.place.height * card.each
+        interactive: false  // TouchArea moves it
+        contentWidth: Math.max(width, card.reader.contentWidth * card.each)
+        contentHeight: Math.max(height, card.reader.contentHeight * card.each)
+        onContentXChanged: card.look(false)
+        onContentYChanged: card.look(false)
+        Repeater {
+            model: card.reader.glancePages
+            PageItem {
+                required property real pageX
+                required property real pageY
+                required property real pageWidth
+                required property real pageHeight
+                required page
+                glance: true
+                reader: card.reader
+                x: pageX * card.each
+                y: pageY * card.each
+                width: pageWidth * card.each
+                height: pageHeight * card.each
+            }
         }
-        PageItem {
-            visible: card.next.width > 0
-            glance: true
-            reader: card.reader
-            page: visible ? card.link.page + 1 : -1
-            x: (card.next.x - card.place.x) * card.each
-            y: (card.next.y - card.place.y) * card.each
-            width: card.next.width * card.each
-            height: card.next.height * card.each
+    }
+    TouchArea {
+        id: touch
+        anchors.fill: pages
+        visible: !card.web
+        onBusyChanged: if (busy) glide.stop()
+        onPanned: (dx, dy) => card.moveTo(pages.contentX - dx, pages.contentY - dy)
+        onPinched: (x, y, factor) => card.zoomAt(x, y, card.each * factor)
+        onFlung: (vx, vy) => {
+            glide.vx = Math.max(-6000, Math.min(Math.abs(vx) * 2 < Math.abs(vy) ? 0 : vx, 6000))
+            glide.vy = Math.max(-6000, Math.min(vy, 6000))
+            glide.restart()
         }
-        TapHandler { onTapped: card.followed(card.link) }
+        onTapped: card.followed(card.link)
     }
     Text {
         id: address

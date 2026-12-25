@@ -1,5 +1,6 @@
 find_package(Qt6 6.5 REQUIRED COMPONENTS Widgets Svg)
 include(MicroTeX)
+include(Speaker)
 
 set(OURNOTES_GUI_SOURCES
     app_context.cpp
@@ -30,12 +31,19 @@ set(OURNOTES_GUI_SOURCES
     note_tab.cpp
     note_text.cpp
     preferences.cpp
+    read_aloud.cpp
     reading_timer.cpp
     reading_window.cpp
     shift_wheel.cpp
     shortcuts_window.cpp
     search_field.cpp
+    sound.cpp
+    speaker.cpp
+    speaker_google.cpp
+    voice_trial.cpp
+    server_dialogs.cpp
     side_pane.cpp
+    signing_in.cpp
     sync_controller.cpp
     sync_history.cpp
     sync_texts.cpp
@@ -44,6 +52,7 @@ set(OURNOTES_GUI_SOURCES
     tag_selector.cpp
     theme.cpp
     page_colors.cpp
+    page_painter.cpp
     comment_sign.cpp
     translation.cpp
     ui_scale.cpp
@@ -53,6 +62,7 @@ set(OURNOTES_GUI_SOURCES
     reader/annotation_sidebar.cpp
     reader/comment_bubble.cpp
     reader/pdf_view.cpp
+    reader/read_aloud_bar.cpp
     reader/picture_source.cpp
     reader/reader_tab.cpp
     reader/render_worker.cpp
@@ -64,6 +74,7 @@ set(OURNOTES_GUI_SOURCES
 add_library(ournotes_gui STATIC ${OURNOTES_GUI_SOURCES})
 on_embed_file(ournotes_gui "${PROJECT_SOURCE_DIR}/resources/shortcuts.json" on_shortcuts_json)
 set_target_properties(ournotes_gui PROPERTIES AUTOMOC ON AUTORCC ON)
+on_add_speaker(ournotes_gui)
 target_link_libraries(ournotes_gui PUBLIC ournotes_core ournotes_sync ournotes_pdf ournotes_formats Qt6::Widgets Qt6::Svg
     PRIVATE on_microtex)
 target_compile_definitions(ournotes_gui PRIVATE OURNOTES_MICROTEX_BUILD_RES="${OURNOTES_MICROTEX_RES}")

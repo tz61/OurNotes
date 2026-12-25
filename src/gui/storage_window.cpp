@@ -151,8 +151,12 @@ StorageWindow::StorageWindow(QWidget* parent) : QDialog(parent)
     tf->addRow(tr("Attachment files:"), targetFiles_);
     targetTranslated_ = new QLabel(targetDetails_);
     targetTranslated_->setObjectName("targetTranslated");
-    targetTranslated_->setToolTip(tr("What the server has translated with its key for Google's Cloud Translation"));
+    targetTranslated_->setToolTip(tr("What was translated with the server's key for Google, on all devices signed in to it"));
     tf->addRow(tr("Translations:"), targetTranslated_);
+    targetSpoken_ = new QLabel(targetDetails_);
+    targetSpoken_->setObjectName("targetSpoken");
+    targetSpoken_->setToolTip(tr("What was read aloud in Google's voices, on all devices signed in to the server"));
+    tf->addRow(tr("Read aloud:"), targetSpoken_);
     targetForm_ = tf;
     dv->addLayout(tf);
     targetLibraries_ = newTable({tr("Library"), tr("Access"), tr("Version"), tr("Items"), tr("Notes"),
@@ -336,6 +340,10 @@ void StorageWindow::showTarget(const Json& status, const Json& info, const QStri
     targetForm_->setRowVisible(targetTranslated_, translated.has_value());
     if (translated)
         targetTranslated_->setText(tr("%1 this month; starts anew on %2").arg(translated->inWords(), translated->startsAnew()));
+    auto spoken = speechAllowance(status);
+    targetForm_->setRowVisible(targetSpoken_, spoken.has_value());
+    if (spoken)
+        targetSpoken_->setText(tr("%1 this month; starts anew on %2").arg(spoken->inWords(), spoken->startsAnew()));
     for (auto& l : status.value("libraries", Json::array())) {
         auto* row = new QTreeWidgetItem(targetLibraries_,
                                         {jqs(l, "name"), jqs(l, "role"), number(l, "version"), number(l, "items"),

@@ -310,6 +310,7 @@ void Tools::look()
                            {"files", files(number(stored, "count"))},
                            {"fileSize", bytes(stored, "bytes")},
                            {"translated", Translator::allowanceOf(*s)},
+                           {"spoken", Translator::spokenOf(*s)},
                            {"libraries", libraries}};
                 } else {  // a server before 0.1.11
                     auto info = transport->info();

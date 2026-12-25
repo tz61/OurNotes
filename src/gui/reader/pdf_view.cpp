@@ -36,8 +36,10 @@
 #include "gui/icons.h"
 #include "gui/math_text.h"
 #include "gui/memory.h"
+#include "gui/read_aloud.h"
 #include "gui/reader/comment_bubble.h"
 #include "gui/reader/picture_source.h"
+#include "gui/reader/read_aloud_bar.h"
 #include "gui/reader/render_worker.h"
 #include "gui/reader/translation_popup.h"
 #include "gui/theme.h"
@@ -64,6 +66,11 @@ constexpr double kMargin = 12;
 constexpr double kGap = 10;
 constexpr double kBaseScale = 96.0 / 72.0;
 constexpr double kNoteSize = 22;  // points
+constexpr double kMostPixels = 6e6;       // of a whole page's image; beyond it the page is drawn in parts
+constexpr qint64 kMostWhole = 96 << 20;   // bytes of whole pages kept beside those in sight
+constexpr int kPartGrid = 128;            // parts begin and end on it (device pixels)
+constexpr double kMostAhead = 1.5e6;      // pixels of one drawn ahead
+constexpr double kPartsAhead = 384;       // how far around what is in sight they are drawn (device pixels, at least)
 const double kZoomSteps[] = {0.25, 0.33, 0.5, 0.67, 0.75, 0.8, 0.9, 1.0, 1.1, 1.25, 1.5, 1.75, 2.0, 2.5, 3.0, 4.0, 5.0};
 
 double r3(double v) { return std::round(v * 1000) / 1000; }
@@ -159,6 +166,18 @@ public:
     double scale() const { return scale_; }
 
 protected:
+    // a touchpad's pinch zooms this (macOS, Wayland; X11 sends Ctrl+wheel), and none of its
+    // gestures is for the page under it
+    bool event(QEvent* e) override
+    {
+        if (e->type() != QEvent::NativeGesture)
+            return QWidget::event(e);
+        auto* g = static_cast<QNativeGestureEvent*>(e);
+        if (g->gestureType() == Qt::ZoomNativeGesture)
+            zoom(1 + g->value(), g->position());
+        e->accept();
+        return true;
+    }
     void paintEvent(QPaintEvent*) override
     {
         QPainter p(this);
@@ -382,15 +401,58 @@ PdfView::PdfView(QWidget* parent) : QAbstractScrollArea(parent)
         placeShown_ = v.toDouble();
         viewport()->update();
     });
+    readAloud_ = new ReadAloud(this);
+    readAloudBar_ = new ReadAloudBar(readAloud_, viewport());
+    readAloudWay_ = new QVariantAnimation(this);
+    readAloudWay_->setDuration(320);
+    readAloudWay_->setStartValue(0.0);
+    readAloudWay_->setEndValue(1.0);
+    readAloudWay_->setEasingCurve(QEasingCurve::OutCubic);
+    connect(readAloudWay_, &QVariantAnimation::valueChanged, this, [this](const QVariant& v) {
+        const auto at = readAloudFrom_ + (readAloudTo_ - readAloudFrom_) * v.toDouble();
+        movedForReadAloud_ = true;
+        horizontalScrollBar()->setValue(int(std::lround(at.x())));
+        verticalScrollBar()->setValue(int(std::lround(at.y())));
+        movedForReadAloud_ = false;
+    });
+    connect(readAloudWay_, &QVariantAnimation::finished, this, &PdfView::followReadAloud);  // (another word meanwhile)
+    connect(readAloudBar_, &ReadAloudBar::used, this, [this] { followsReadAloud_ = true; });
+    connect(readAloud_, &ReadAloud::stateChanged, this, [this] {
+        const bool on = readAloud_->isOn();
+        if (on && !readAloudBar_->isVisible())
+            placeReadAloudBar();
+        readAloudBar_->setVisible(on);
+        if (!on)
+            readAloudWay_->stop();
+        viewport()->update();
+    });
+    connect(readAloud_, &ReadAloud::speedChanged, this, &PdfView::placeReadAloudBar);
+    connect(readAloud_, &ReadAloud::moved, this, [this] {
+        viewport()->update();
+        if (!readAloud_->isOn())
+            return;
+        followReadAloud();
+        // (listened to with the page in front, it is being read)
+        if (readAloud_->state() == ReadAloud::Reading && isVisible() && (!readAlong_.isValid() || readAlong_.elapsed() > 5000)) {
+            readAlong_.start();
+            emit readAlong();
+        }
+    });
     lastInkTime_.invalidate();
     releaseTimer_.setSingleShot(true);
     releaseTimer_.setInterval(20000);
     connect(&releaseTimer_, &QTimer::timeout, this, &PdfView::releaseMemory);
     // rendered pages are the bulk (megabytes each) and quick to render again
+    zoomTimer_.setSingleShot(true);
+    zoomTimer_.setInterval(90);
+    connect(&zoomTimer_, &QTimer::timeout, this, [this] {
+        if (std::exchange(passing_, false))
+            requestRenders();
+    });
     imagesTimer_.setSingleShot(true);
     imagesTimer_.setInterval(3000);
     connect(&imagesTimer_, &QTimer::timeout, this, [this] {
-        cache_.clear();
+        dropImages();
         pictures_.clear();
         ++generation_;
         if (worker_)
@@ -401,6 +463,8 @@ PdfView::PdfView(QWidget* parent) : QAbstractScrollArea(parent)
 
 PdfView::~PdfView()
 {
+    readAloud_->blockSignals(true);  // (those it would tell may be gone)
+    readAloud_->setDocument(nullptr);
     worker_.reset();
     doc_.reset();
     releaseFreedMemory();
@@ -411,6 +475,7 @@ void PdfView::open(const fs::path& path)
     auto doc = pdf::Document::open(path);
     if (doc->needsPassword())
         throw Error("This PDF is password-protected.");
+    readAloud_->setDocument(doc.get());
     doc_ = std::move(doc);
     pageSizes_.clear();
     for (int i = 0; i < doc_->pageCount(); ++i) {
@@ -420,7 +485,7 @@ void PdfView::open(const fs::path& path)
     path_ = path;
     ++files_;
     hideTranslation();
-    cache_.clear();
+    dropImages();
     links_.clear();
     photos_ = {};
     startWorker();
@@ -432,11 +497,13 @@ void PdfView::reopen(const fs::path& path)
     bubble_->finish(true);  // (what is being written, saved while its page is there)
     closeTextEditor(true);
     auto state = viewState();
+    readAloud_->setDocument(nullptr);
     auto before = std::move(doc_);
     try {
         open(path);
     } catch (...) {
         doc_ = std::move(before);
+        readAloud_->setDocument(doc_.get());
         throw;
     }
     // nothing of the old pages' text or places
@@ -458,11 +525,22 @@ void PdfView::reopen(const fs::path& path)
 void PdfView::startWorker()
 {
     worker_ = std::make_unique<RenderWorker>(path_);
+    ++workers_;
     connect(worker_.get(), &RenderWorker::rendered, this,
-            [this, file = files_](int page, double scale, quint64 generation, bool thumbnail, const PageLook& shown, const QImage& image,
+            [this, from = workers_](int page, double scale, quint64 generation, bool thumbnail, const PageLook& shown, const QImage& image,
                                     const QList<QRectF>& photos) {
-                if (file == files_)  // (not a page of the file shown before)
-                    onRendered(page, scale, generation, thumbnail, shown, image, photos);
+                if (from != workers_ || !worker_)  // (perhaps a page of the file shown before)
+                    return;
+                worker_->arrived();
+                onRendered(page, scale, generation, thumbnail, shown, image, photos);
+            });
+    connect(worker_.get(), &RenderWorker::partRendered, this,
+            [this, from = workers_](int page, double scale, const QRect& box, const PageLook& shown, const QImage& image,
+                                    const QList<QRectF>& photos) {
+                if (from != workers_ || !worker_)
+                    return;
+                worker_->arrived();
+                onPartRendered(page, scale, box, shown, image, photos);
             });
     connect(worker_.get(), &RenderWorker::photosFound, this, [this, file = files_](int page, const QList<QRectF>& photos) {
         if (auto it = cache_.find(page); file == files_ && it != cache_.end() && !it->second.look.changesPage())
@@ -482,7 +560,15 @@ void PdfView::releaseMemory()
     if (!worker_)
         return;
     worker_.reset();  // stops its thread and closes its copy of the document
-    cache_.clear();
+    if (minimised_) {
+        // (what is in sight is there at once when the window is back, if not sharp yet)
+        parts_.clear();
+        const auto [first, last] = visiblePages();
+        for (auto it = cache_.begin(); it != cache_.end();)
+            it = it->first < first || it->first > last ? cache_.erase(it) : std::next(it);
+    } else {
+        dropImages();
+    }
     ++generation_;
     if (doc_)
         doc_->releaseMemory();
@@ -494,6 +580,7 @@ void PdfView::showEvent(QShowEvent* e)
     QAbstractScrollArea::showEvent(e);
     releaseTimer_.stop();
     imagesTimer_.stop();
+    minimised_ = false;
     if (worker_)
         requestRenders();  // (only the pages it has no image of, e.g. all after imagesTimer_)
     if (!worker_ && !path_.empty())
@@ -514,6 +601,9 @@ void PdfView::hideEvent(QHideEvent* e)
     if (!e->spontaneous()) {  // another tab was chosen (not a minimised window)
         bubble_->finish(true);
         imagesTimer_.start();
+        releaseTimer_.start();
+    } else {
+        minimised_ = true;  // (or its application hidden)
         releaseTimer_.start();
     }
 }
@@ -656,6 +746,12 @@ void PdfView::setZoom(double zoom, QPointF anchor)
     fit_ = Fit::None;
     scale_ = zoom * kBaseScale;
     ++generation_;
+    // (the next step soon after the last: another will follow. What is there is stretched until it
+    // rests, but drawn anew now and then on the way)
+    passing_ = zoomClock_.isValid() && zoomClock_.elapsed() < 120 && drawnClock_.isValid() && drawnClock_.elapsed() < 260;
+    zoomClock_.restart();
+    zoomTimer_.start();
+    speed_ = {};
     ++settling_;  // see relayout
     relayout(page < 0);
     if (page >= 0) {
@@ -768,12 +864,23 @@ void PdfView::resizeEvent(QResizeEvent* e)
         emit zoomChanged(zoom());
     }
     placeComment();
+    placeReadAloudBar();
 }
 
 void PdfView::scrollContentsBy(int, int)
 {
-    if (settling_ == 0)
-        scrolled();
+    if (settling_ != 0)
+        return;
+    if (!movedForReadAloud_ && readAloud_->isOn()) {
+        // scrolled away from what is read aloud: the view stays there; back at it, it goes with it again
+        readAloudWay_->stop();
+        followsReadAloud_ = readAloudInSight(false);
+    }
+    moving_ = scrollOffset() - lastOffset_;
+    const double since = scrollClock_.isValid() ? double(scrollClock_.nsecsElapsed()) / 1e9 : 1;
+    scrollClock_.restart();
+    speed_ = since > 0.12 ? QPointF() : (speed_ + moving_ / std::max(since, 0.004)) / 2;
+    scrolled();
 }
 
 // After the view moved (or its layout changed): what follows the pages, the renders
@@ -799,37 +906,248 @@ void PdfView::scrolled()
 
 // --- rendering ------------------------------------------------------------------------------
 
+double PdfView::wholeScale(int page) const
+{
+    const auto& size = pageSizes_[page];
+    return std::min(shownScale(), std::sqrt(kMostPixels / std::max(1.0, size.width() * size.height())));
+}
+
+QPointF PdfView::pageCorner(int page) const
+{
+    const double dpr = devicePixelRatioF();
+    const QPointF at = pageRects_[page].topLeft() - scrollOffset();
+    return {std::round(at.x() * dpr) / dpr, std::round(at.y() * dpr) / dpr};
+}
+
+QRect PdfView::partInSight(int page, const QMarginsF& around) const
+{
+    const double dpr = devicePixelRatioF(), scale = shownScale();
+    const QPointF corner = pageCorner(page) * dpr;
+    const QRect sight = QRectF(viewport()->rect()).marginsAdded(around).toAlignedRect();
+    const QRect seen = QRectF(QPointF(sight.topLeft()) * dpr - corner, QSizeF(sight.size()) * dpr).toAlignedRect();
+    const auto& size = pageSizes_[page];
+    return seen & QRect(0, 0, int(std::ceil(size.width() * scale - 1e-3)), int(std::ceil(size.height() * scale - 1e-3)));
+}
+
+QRegion PdfView::partsThere(int page) const
+{
+    QRegion there;
+    for (auto& part : parts_)
+        if (part.page == page && isExact(part))
+            there += part.box;
+    return there;
+}
+
 void PdfView::requestRenders()
 {
     if (!worker_)
         return;
-    double dpr = devicePixelRatioF();
+    const double dpr = devicePixelRatioF(), want = shownScale();
     renderDpr_ = dpr;
-    double want = scale_ * dpr;
+    lastOffset_ = scrollOffset();
     auto [first, last] = visiblePages(viewport()->height() * 0.75);
     if (first < 0)
         return;
-    double centerY = verticalScrollBar()->value() + viewport()->height() / 2.0;
+    auto [firstSeen, lastSeen] = visiblePages();
+    const double centerY = verticalScrollBar()->value() + viewport()->height() / 2.0;
+    const PageLook now = look();
     std::vector<int> pages;
-    for (int i = first; i <= last; ++i) {
-        auto it = cache_.find(i);
-        if (it == cache_.end() || std::abs(it->second.scale - want) > 1e-3 || it->second.look != look())
-            pages.push_back(i);
-    }
+    for (int i = first; i <= last; ++i)
+        pages.push_back(i);
     std::sort(pages.begin(), pages.end(), [&](int a, int b) {
         return std::abs(pageRects_[a].center().y() - centerY) < std::abs(pageRects_[b].center().y() - centerY);
     });
-    std::deque<RenderWorker::Request> q;
-    for (int p : pages)
-        q.push_back({p, want, generation_, false, look()});
-    worker_->setQueue(std::move(q));
-    // drop images far from the viewport
-    for (auto it = cache_.begin(); it != cache_.end();) {
-        if (it->first < first - 4 || it->first > last + 4)
-            it = cache_.erase(it);
-        else
-            ++it;
+    if (passing_) {
+        std::deque<RenderWorker::Request> bare;  // (a page that has just come into sight is not blank)
+        for (int p : pages)
+            if (p >= firstSeen && p <= lastSeen && !cache_.count(p))
+                bare.push_back({p, wholeScale(p), generation_, false, now});
+        worker_->setQueue(std::move(bare));
+        trimImages();
+        return;
     }
+    drawnClock_.restart();
+    // what is in sight first, then what may be there next: parts around it, and the pages beside
+    std::deque<RenderWorker::Request> q, under, ahead, beside;
+    const auto away = worker_->onTheWay();
+    const double across = std::max(kPartsAhead / dpr, viewport()->width() / 4.0), along = std::max(kPartsAhead / dpr, viewport()->height() / 2.0);
+    // (thrown: as far as it goes in the next quarter of a second; and first what will be in sight when it
+    // has been drawn, not what will have passed by then)
+    auto reach = [](double usual, double way, double speed, double most) {
+        return way > 0 ? std::min(most, std::max(2 * usual, speed * 0.25)) : usual;
+    };
+    const double farX = 2.0 * viewport()->width(), farY = 2.5 * viewport()->height();
+    const QMarginsF around(reach(across, -moving_.x(), -speed_.x(), farX), reach(along, -moving_.y(), -speed_.y(), farY),
+                           reach(across, moving_.x(), speed_.x(), farX), reach(along, moving_.y(), speed_.y(), farY));
+    const QPointF lead = speed_ * 0.07;
+    const bool thrown = std::abs(lead.x()) > viewport()->width() / 5.0 || std::abs(lead.y()) > viewport()->height() / 5.0;
+    const QMarginsF soon(-lead.x(), -lead.y(), lead.x(), lead.y());
+    for (int p : pages) {
+        const bool seen = p >= firstSeen && p <= lastSeen, parts = inParts(p);
+        const double whole = wholeScale(p);
+        auto it = cache_.find(p);
+        // (under the parts, one that was drawn for a smaller zoom does as well)
+        const bool there = it != cache_.end() && it->second.look == now &&
+                           (parts ? it->second.scale > 0.75 * whole && it->second.scale < 1.001 * whole : std::abs(it->second.scale - whole) < 1e-3);
+        if (!there)
+            (parts ? seen ? under : beside : seen ? q : beside).push_back({p, whole, generation_, false, now});
+        if (!parts)
+            continue;
+        QRegion have = partsThere(p);
+        for (auto& r : away)
+            if (!r.part.isNull() && r.page == p && std::abs(r.scale - want) < 1e-3 && r.look == now)
+                have += r.part;
+        const QRect all(0, 0, int(std::ceil(pageSizes_[p].width() * want - 1e-3)), int(std::ceil(pageSizes_[p].height() * want - 1e-3)));
+        auto ask = [&](const QRect& box, std::deque<RenderWorker::Request>& queue) {
+            if (box.isEmpty())
+                return;
+            const QRect grid = QRect(QPoint(box.left() / kPartGrid * kPartGrid, box.top() / kPartGrid * kPartGrid),
+                                     QPoint((box.right() / kPartGrid + 1) * kPartGrid - 1, (box.bottom() / kPartGrid + 1) * kPartGrid - 1)) &
+                               all;
+            // (what is only ahead in pieces: what comes into sight meanwhile does not wait long)
+            std::function<void(const QRect&)> add = [&](const QRect& missing) {
+                if (&queue == &ahead && double(missing.width()) * missing.height() > kMostAhead) {
+                    const bool wide = missing.width() > missing.height();
+                    const int half = ((wide ? missing.left() + missing.width() / 2 : missing.top() + missing.height() / 2) / kPartGrid + 1) * kPartGrid;
+                    QRect one = missing, other = missing;
+                    wide ? one.setRight(half - 1) : one.setBottom(half - 1);
+                    wide ? other.setLeft(half) : other.setTop(half);
+                    add(one);
+                    add(other);
+                } else {
+                    queue.push_back({p, want, generation_, false, now, missing});
+                }
+            };
+            for (const QRect& missing : QRegion(grid) - have)
+                add(missing);
+            have += grid;
+        };
+        if (thrown)
+            ask(partInSight(p, soon), q);
+        if (seen)
+            ask(partInSight(p), q);
+        ask(partInSight(p, around), ahead);
+    }
+    // (the way it moves first)
+    const double way = std::hypot(moving_.x(), moving_.y());
+    const QPointF next = lastOffset_ + QRectF(viewport()->rect()).center() + (way > 0 ? moving_ / way * viewport()->height() / 2.0 : QPointF());
+    auto far = [&](const RenderWorker::Request& r) {
+        const QPointF d = pageRects_[r.page].topLeft() + QRectF(r.part).center() / dpr - next;
+        return std::hypot(d.x(), d.y());
+    };
+    std::stable_sort(ahead.begin(), ahead.end(), [&](const auto& a, const auto& b) { return far(a) < far(b); });
+    for (auto* more : {&under, &ahead, &beside})
+        q.insert(q.end(), more->begin(), more->end());
+    worker_->setQueue(std::move(q));
+    trimImages();
+}
+
+qint64 PdfView::imageBytes() const
+{
+    qint64 bytes = 0;
+    for (auto& [page, c] : cache_)
+        bytes += c.image.sizeInBytes();
+    for (auto& part : parts_)
+        bytes += part.image.sizeInBytes();
+    return bytes;
+}
+
+bool PdfView::isSharp() const
+{
+    auto [first, last] = visiblePages();
+    for (int i = first; first >= 0 && i <= last; ++i) {
+        if (inParts(i)) {
+            if (const QRect seen = partInSight(i); !seen.isEmpty() && !(QRegion(seen) - partsThere(i)).isEmpty())
+                return false;
+        } else if (auto it = cache_.find(i); it == cache_.end() || std::abs(it->second.scale - shownScale()) > 1e-3 || it->second.look != look()) {
+            return false;
+        }
+    }
+    return first >= 0;
+}
+
+void PdfView::dropImages()
+{
+    cache_.clear();
+    parts_.clear();
+}
+
+// Images far from what is in sight go: a page's by the number of pages and by their bytes, parts by
+// their bytes.
+void PdfView::trimImages()
+{
+    auto [first, last] = visiblePages(viewport()->height() * 0.75);
+    if (first < 0)
+        return;
+    qint64 freed = 0;
+    auto drop = [&](std::map<int, Cached>::iterator it) {
+        freed += it->second.image.sizeInBytes();
+        return cache_.erase(it);
+    };
+    qint64 whole = 0;
+    for (auto it = cache_.begin(); it != cache_.end();) {
+        if (it->first < first - 4 || it->first > last + 4) {
+            it = drop(it);
+        } else {
+            if (it->first < first || it->first > last)
+                whole += it->second.image.sizeInBytes();
+            ++it;
+        }
+    }
+    while (whole > kMostWhole) {
+        auto lowest = cache_.begin(), highest = std::prev(cache_.end());
+        auto farthest = first - lowest->first > highest->first - last ? lowest : highest;
+        whole -= farthest->second.image.sizeInBytes();
+        drop(farthest);
+    }
+
+    const QPointF middle = QRectF(viewport()->rect()).center();
+    auto placeOf = [&](const Part& part) {  // in the viewport
+        const double s = scale_ / part.scale;
+        return QRectF(pageRects_[part.page].topLeft() - scrollOffset() + QPointF(part.box.topLeft()) * s, QSizeF(part.box.size()) * s);
+    };
+    auto gone = [&](auto which) {
+        for (auto& part : parts_)
+            if (which(part))
+                freed += part.image.sizeInBytes();
+        parts_.erase(std::remove_if(parts_.begin(), parts_.end(), which), parts_.end());
+    };
+    // another zoom's (or colours') until this one's are all there; of those before, the last two
+    if (isSharp()) {
+        gone([&](const Part& part) { return !inParts(part.page) || !isExact(part); });
+    } else {
+        std::vector<double> others;
+        for (auto part = parts_.rbegin(); part != parts_.rend(); ++part)
+            if (!isExact(*part) && std::find(others.begin(), others.end(), part->scale) == others.end())
+                others.push_back(part->scale);
+        if (others.size() > 2)
+            gone([&](const Part& part) { return !isExact(part) && std::find(others.begin(), others.begin() + 2, part.scale) == others.begin() + 2; });
+    }
+    const double dpr = devicePixelRatioF();
+    const qint64 most = std::max<qint64>(32 << 20, qint64(4 * 3 * dpr * dpr * viewport()->width() * viewport()->height()));
+    qint64 bytes = 0;
+    for (auto& part : parts_)
+        bytes += part.image.sizeInBytes();
+    while (bytes > most) {
+        double farthest = -1;
+        size_t which = 0;
+        for (size_t i = 0; i < parts_.size(); ++i) {
+            const QRectF at = placeOf(parts_[i]);
+            const double away = std::hypot(std::max({at.left() - middle.x(), 0.0, middle.x() - at.right()}),
+                                           std::max({at.top() - middle.y(), 0.0, middle.y() - at.bottom()}));
+            if (away > farthest) {
+                farthest = away;
+                which = i;
+            }
+        }
+        if (placeOf(parts_[which]).intersects(QRectF(viewport()->rect())))
+            break;  // (all of them are in sight)
+        bytes -= parts_[which].image.sizeInBytes();
+        freed += parts_[which].image.sizeInBytes();
+        parts_.erase(parts_.begin() + std::ptrdiff_t(which));
+    }
+    if (freed > (8 << 20))
+        releaseFreedMemory();
 }
 
 PageLook PdfView::look() const { return {darkPages_, tone_, adaptColors_, linksMarked_}; }
@@ -853,9 +1171,37 @@ void PdfView::onRendered(int page, double scale, quint64 generation, bool thumbn
     QImage img = image;
     img.setDevicePixelRatio(devicePixelRatioF());
     cache_[page] = {img, scale, shown, photos};
+    trimImages();
     auto [first, last] = visiblePages();
     if (page >= first && page <= last)
         viewport()->update(pageRects_[page].translated(-scrollOffset()).toAlignedRect());
+}
+
+void PdfView::onPartRendered(int page, double scale, const QRect& box, const PageLook& shown, const QImage& image, const QList<QRectF>& photos)
+{
+    if (image.isNull() || page >= pageCount() || shown.dark != darkPages_ || shown.links != linksMarked_ || shown.adapt != adaptColors_)
+        return;
+    if (!inParts(page))
+        return;  // (zoomed out meanwhile)
+    Part part{page, scale, box, shown, image, photos};
+    part.image.setDevicePixelRatio(devicePixelRatioF());
+    if (!isExact(part)) {
+        // (zoomed on meanwhile: still sharper than what is under it, but not than one that is right)
+        const auto it = cache_.find(page);
+        if (it != cache_.end() && scale < it->second.scale)
+            return;
+        const QRectF place(QPointF(box.topLeft()) / scale, QSizeF(box.size()) / scale);
+        parts_.erase(std::remove_if(parts_.begin(), parts_.end(),
+                                    [&](const Part& p) {
+                                        return p.page == page && !isExact(p) &&
+                                               place.contains(QRectF(QPointF(p.box.topLeft()) / p.scale, QSizeF(p.box.size()) / p.scale));
+                                    }),
+                     parts_.end());
+    }
+    parts_.push_back(std::move(part));
+    trimImages();
+    const double s = scale_ / scale;
+    viewport()->update(QRectF(pageCorner(page) + QPointF(box.topLeft()) * s, QSizeF(box.size()) * s).toAlignedRect().adjusted(-1, -1, 1, 1));
 }
 
 void PdfView::requestThumbnails(double scale, const std::vector<bool>& have)
@@ -897,7 +1243,7 @@ void PdfView::setDarkPages(bool dark)
     darkPages_ = dark;
     tone_ = pageTone(dark);  // the one remembered for these pages
     ++generation_;
-    cache_.clear();
+    dropImages();
     requestRenders();
     viewport()->update();
     emit darkPagesChanged(dark);
@@ -931,29 +1277,56 @@ void PdfView::paintEvent(QPaintEvent*)
         p.fillRect(r.adjusted(1, 2, 2, 3), QColor(0, 0, 0, 45));
         p.fillRect(r, pageToneColor(darkPages_, tone_));
         auto it = cache_.find(i);
+        // until it is there in the page's colour of now: its paper at once
+        auto veil = [&](const QRectF& over, const PageLook& drawn, const QList<QRectF>& photos) {
+            if (drawn.tone == tone_)
+                return;
+            p.save();
+            QRegion paper(over.toAlignedRect());
+            for (auto& photo : photos)
+                paper -= QRegion(toView(i, photo).toRect());
+            p.setClipRegion(paper, Qt::IntersectClip);
+            p.fillRect(over, toneVeil(darkPages_, drawn.tone, tone_));
+            p.restore();
+        };
+        const QPointF corner = pageCorner(i);
+        const bool parts = inParts(i);
+        const QRect seen = parts ? partInSight(i) : QRect();
         if (it != cache_.end() && std::abs(it->second.scale - scale_ * dpr) < 1e-3) {
             // pixel for pixel from a device pixel: stretched into the page's rect, which
             // is a pixel larger or smaller and often between pixels (at 150 % always),
             // every glyph was resampled and blurred
-            QPointF at(std::round(r.x() * dpr) / dpr, std::round(r.y() * dpr) / dpr);
             p.setRenderHint(QPainter::SmoothPixmapTransform, false);
-            p.drawImage(at, it->second.image);
+            p.drawImage(corner, it->second.image);
             p.setRenderHint(QPainter::SmoothPixmapTransform);
-        } else if (it != cache_.end()) {
-            p.drawImage(r, it->second.image);  // another zoom's, until this one's arrives
+            veil(r, it->second.look, it->second.photos);
+        } else if (!parts || !(QRegion(seen) - partsThere(i)).isEmpty()) {
+            if (it != cache_.end()) {  // another zoom's, until this one's arrives, or all of the page under its parts
+                p.drawImage(r, it->second.image);
+                veil(r, it->second.look, it->second.photos);
+            }
+            for (auto& part : parts_) {
+                if (part.page != i || isExact(part))
+                    continue;
+                const double s = scale_ / part.scale;
+                const QRectF at(r.topLeft() + QPointF(part.box.topLeft()) * s, QSizeF(part.box.size()) * s);
+                if (!at.intersects(QRectF(viewport()->rect())))
+                    continue;
+                p.drawImage(at, part.image);
+                veil(at, part.look, part.photos.isEmpty() && it != cache_.end() ? it->second.photos : part.photos);
+            }
         }
-        if (it != cache_.end() && it->second.look.tone != tone_) {  // the slider moves: the paper at once
-            p.save();
-            QRegion paper(r.toAlignedRect());
-            for (auto& photo : it->second.photos)
-                paper -= QRegion(toView(i, photo).toRect());
-            p.setClipRegion(paper);
-            p.fillRect(r, toneVeil(darkPages_, it->second.look.tone, tone_));
-            p.restore();
+        if (parts) {
+            p.setRenderHint(QPainter::SmoothPixmapTransform, false);
+            for (auto& part : parts_)
+                if (part.page == i && isExact(part) && part.box.intersects(seen))
+                    p.drawImage(corner + QPointF(part.box.topLeft()) / dpr, part.image);
+            p.setRenderHint(QPainter::SmoothPixmapTransform);
         }
         paintHoveredLink(p, i);
         paintAnnotations(p, i);
         paintTextSelection(p, i);
+        paintReadAloud(p, i);
         if (placePage_ == i && placeShown_ > 0) {  // a place a link named (showPlace)
             QColor c = palette().color(QPalette::Highlight);
             c.setAlphaF(0.4 * placeShown_);
@@ -1921,6 +2294,104 @@ void PdfView::showPlace(int page, const QRectF& place)
     placeFade_->start();
 }
 
+// --- reading aloud ------------------------------------------------------------------------------
+
+void PdfView::readAloudFromHere()
+{
+    if (pageRects_.empty())
+        return;
+    followsReadAloud_ = true;
+    if (hasTextSelection()) {
+        const auto first = selectionSpans().front();
+        clearTextSelection();
+        hidePopup();
+        viewport()->update();
+        readAloud_->start(first.page, first.from);
+        return;
+    }
+    const int page = currentPage();
+    const QRectF seen = QRectF(viewport()->rect()).translated(scrollOffset());
+    readAloud_->startIn(page, QRectF(toPage(page, seen.topLeft()), toPage(page, seen.bottomRight())));
+}
+
+void PdfView::paintReadAloud(QPainter& p, int page)
+{
+    if (!readAloud_->isOn())
+        return;
+    const auto c = ReadAloud::colors(darkPages_);
+    p.save();
+    p.setRenderHint(QPainter::Antialiasing);
+    p.setPen(Qt::NoPen);
+    p.setBrush(c.sentence);
+    QPainterPath all;  // (boxes that touch are not twice as dark there)
+    all.setFillRule(Qt::WindingFill);
+    for (auto& place : readAloud_->sentence())
+        if (place.page == page)
+            all.addRoundedRect(toView(page, place.box.adjusted(-1.5, 0, 1.5, 0)), 3, 3);
+    p.drawPath(all);
+    p.setBrush(c.word);
+    p.setPen(QPen(c.edge, 1.2));
+    for (auto& place : readAloud_->word())
+        if (place.page == page)
+            p.drawRoundedRect(toView(page, place.box.adjusted(-1.2, -0.8, 1.2, 0.8)), 3, 3);
+    p.restore();
+}
+
+bool PdfView::readAloudInSight(bool well) const
+{
+    const auto word = readAloud_->word();
+    if (word.empty())
+        return true;
+    const QRectF at = toView(word[0].page, word[0].box);
+    QRectF room(viewport()->rect());
+    if (well) {
+        const double edge = std::min(24.0, room.height() * 0.05);
+        room.adjust(4, edge, -4, -std::max(edge, room.bottom() - readAloudBar_->y() + 4.0));
+        return at.top() >= room.top() && at.bottom() <= room.bottom() && (at.width() > room.width() || (at.left() >= room.left() && at.right() <= room.right()));
+    }
+    return at.intersects(room);
+}
+
+void PdfView::followReadAloud()
+{
+    const auto word = readAloud_->word();
+    if (!followsReadAloud_ || word.empty() || readAloudWay_->state() == QAbstractAnimation::Running || readAloudInSight(true))
+        return;
+    const QRectF at = toView(word[0].page, word[0].box);
+    const QSizeF room(viewport()->size());
+    const QPointF from = scrollOffset();
+    QPointF to(from.x(), from.y() + at.center().y() - room.height() * 0.25);
+    if (at.left() < 4 || at.right() > room.width() - 4) {
+        // zoomed in: the sentence's column, if there is room for it, else the word near the left
+        QRectF column = at;
+        for (auto& place : readAloud_->sentence())
+            if (auto line = toView(place.page, place.box); place.page == word[0].page && line.left() < at.right() && line.right() > at.left())
+                column |= line;
+        to.setX(from.x() + (column.width() < room.width() - 40 ? column.center().x() - room.width() / 2 : at.left() - room.width() * 0.12));
+    }
+    to.setX(std::clamp(to.x(), 0.0, double(horizontalScrollBar()->maximum())));
+    to.setY(std::clamp(to.y(), 0.0, double(verticalScrollBar()->maximum())));
+    if (to.toPoint() == from.toPoint())
+        return;
+    readAloudFrom_ = from;
+    readAloudTo_ = to;
+    if (isVisible() && std::abs(to.y() - from.y()) < 3 * room.height()) {
+        readAloudWay_->start();
+        return;
+    }
+    movedForReadAloud_ = true;
+    horizontalScrollBar()->setValue(int(std::lround(to.x())));
+    verticalScrollBar()->setValue(int(std::lround(to.y())));
+    movedForReadAloud_ = false;
+}
+
+void PdfView::placeReadAloudBar()
+{
+    readAloudBar_->adjustSize();
+    readAloudBar_->move((viewport()->width() - readAloudBar_->width()) / 2, std::max(4, viewport()->height() - readAloudBar_->height() - 14));
+    readAloudBar_->raise();
+}
+
 PdfView::Place PdfView::place() const
 {
     if (pageRects_.empty())
@@ -2572,6 +3043,16 @@ void PdfView::mouseReleaseEvent(QMouseEvent* e)
     }
     auto drag = drag_;
     drag_ = Drag::None;
+    // A click on a word, while it is read aloud: on from there (on a highlight as well)
+    if (readAloud_->isOn() && tool_ == ReaderTool::Select && dragPage_ >= 0 && pressedLink_.isEmpty() && !hasTextSelection() &&
+        (e->position() - pressPos_).manhattanLength() < QApplication::startDragDistance()) {
+        auto* a = annotationAt(dragPage_, dragStart_);
+        if (!a || a->type == "highlight" || a->type == "underline") {
+            followsReadAloud_ = true;
+            if (readAloud_->startAt(dragPage_, dragStart_))
+                pressedAnn_.clear();
+        }
+    }
     switch (drag) {
     case Drag::Selecting:
         if (hasTextSelection()) {
@@ -2728,6 +3209,9 @@ void PdfView::keyPressEvent(QKeyEvent* e)
         case Qt::Key_T:
             translateSelection();
             return;
+        case Qt::Key_R:
+            readAloud_->isOn() ? readAloud_->stop() : readAloudFromHere();
+            return;
         case Qt::Key_Q:
         case Qt::Key_W:
         case Qt::Key_E:
@@ -2763,6 +3247,10 @@ void PdfView::keyPressEvent(QKeyEvent* e)
         deleteSelectedAnnotation();
         return;
     case Qt::Key_Escape:
+        if (readAloud_->isOn()) {
+            readAloud_->stop();
+            return;
+        }
         clearTextSelection();
         hidePopup();
         hideTranslation();
@@ -2783,6 +3271,11 @@ void PdfView::keyPressEvent(QKeyEvent* e)
         // switches input methods: it turned the page when none was there to take it)
         if (e->modifiers() & (Qt::ControlModifier | Qt::AltModifier | Qt::MetaModifier))
             break;
+        if (readAloud_->isOn() && !(e->modifiers() & Qt::ShiftModifier)) {
+            followsReadAloud_ = true;
+            readAloud_->toggle();
+            return;
+        }
         verticalScrollBar()->triggerAction(e->modifiers() & Qt::ShiftModifier ? QAbstractSlider::SliderPageStepSub
                                                                               : QAbstractSlider::SliderPageStepAdd);
         return;
@@ -2807,6 +3300,19 @@ void PdfView::contextMenuEvent(QContextMenuEvent* e)
     QPointF content = QPointF(e->pos()) + scrollOffset();
     int page = pageUnder(e->pos());
     QMenu menu(this);
+    auto readAloud = [&](int page, int character) {
+        if (character < 0)
+            return;
+        auto* a = menu.addAction(icon("read-aloud"), tr("Read Aloud from Here"), this, [this, page, character] {
+            clearTextSelection();
+            hidePopup();
+            viewport()->update();
+            followsReadAloud_ = true;
+            readAloud_->start(page, character);
+        });
+        a->setObjectName("readAloudFromHere");
+    };
+    auto characterAt = [&](QPointF pt) { return doc_->text(page).hitTest({(float)pt.x(), (float)pt.y()}, true); };
     if (page >= 0) {
         QPointF pt = toPage(page, content);
         if (auto* a = annotationAt(page, pt)) {
@@ -2827,6 +3333,8 @@ void PdfView::contextMenuEvent(QContextMenuEvent* e)
             menu.addAction(icon("type-link"), tr("Copy Reference"), this, [this, key] { emit annotationReferenceCopied(key); });
             if (!jqs(a->data, "annotationText").trimmed().isEmpty() || !a->comment.trimmed().isEmpty())
                 menu.addAction(icon("translate"), tr("Translate") + "\tT", this, [this, key] { translateAnnotation(key); });
+            if (a->type == "highlight" || a->type == "underline")
+                readAloud(page, characterAt(pt));
             menu.addSeparator();
             menu.addAction(icon("trash"), tr("Delete"), this, &PdfView::deleteSelectedAnnotation)->setEnabled(can);
             menu.exec(e->globalPos());
@@ -2843,7 +3351,11 @@ void PdfView::contextMenuEvent(QContextMenuEvent* e)
             ->setEnabled(editable_);
         if (notesAvailable_)
             menu.addAction(icon("new-note"), tr("Add to Note"), this, [this] { emit quoteToNote(selectedQuote()); });
+        const auto first = selectionSpans().front();
+        readAloud(first.page, first.from);
         menu.addSeparator();
+    } else if (page >= 0) {
+        readAloud(page, characterAt(toPage(page, content)));
     }
     auto* links = menu.addAction(tr("Highlight Links"), this, [](bool on) { setHighlightPdfLinks(on); });
     links->setCheckable(true);

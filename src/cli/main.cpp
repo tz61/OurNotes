@@ -156,6 +156,13 @@ Sync and settings:
   targets                           list sync targets (* = active)
   add-server URL --user NAME [--password PW] [--name N] [--insecure]
                                     sign in to an ournotesd server
+  add-server "ournotes://login?..." [--yes]
+                                    the same with a link that a device signed in has made
+  login-code [--target ID] [--json] a QR code and a link that sign one more device in to the
+                                    server, without the password, within 10 minutes
+  google-key [--status | --remove] [--target ID]
+                                    give the server the key of Google Cloud that all devices
+                                    use for translations and for reading aloud (asked for)
   add-folder PATH [--name N]        sync through a folder (USB drive, network share)
   use-target ID | remove-target ID
   sync [--target ID] [--no-files]   synchronise all libraries

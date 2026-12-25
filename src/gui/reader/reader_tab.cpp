@@ -42,6 +42,7 @@
 #include "gui/icons.h"
 #include "gui/item_pane.h"
 #include "gui/note_editor.h"
+#include "gui/read_aloud.h"
 #include "gui/search_field.h"
 #include "gui/side_pane.h"
 #include "gui/reader/annotation_sidebar.h"
@@ -182,6 +183,10 @@ ReaderTab::ReaderTab(int64_t libraryId, const QString& attachmentKey, QWidget* p
     // Where the document was left: the local state has the exact position; the synced
     // page wins when the document was read further on another computer (as in Zotero).
     auto state = lib.readerState(ss(key_));
+    if (auto speed = state.value("readAloudSpeed", Json()); speed.is_number())
+        view_->readAloud()->setOwnSpeed(speed.get<double>());
+    view_->readAloud()->setTitle(title_);
+    connect(this, &ReaderTab::titleChanged, view_->readAloud(), &ReadAloud::setTitle);
     auto lastPage = lib.setting(libraryId, "lastPageIndex_" + ss(key_));
     if (lastPage.is_number_integer() && state.value("pageIndex", Json()) != lastPage)
         state = Json{{"pageIndex", lastPage}, {"scale", state.value("scale", Json())}};
@@ -215,6 +220,7 @@ ReaderTab::ReaderTab(int64_t libraryId, const QString& attachmentKey, QWidget* p
         // from now on, changes of the view are the user's
         connect(view_, &PdfView::viewChanged, &stateTimer_, qOverload<>(&QTimer::start));
         connect(view_, &PdfView::zoomChanged, &stateTimer_, qOverload<>(&QTimer::start));
+        connect(view_->readAloud(), &ReadAloud::speedChanged, &stateTimer_, qOverload<>(&QTimer::start));
         restored_ = true;
         for (auto& f : std::exchange(whenRestored_, {}))
             f();
@@ -228,6 +234,7 @@ ReaderTab::~ReaderTab()
         savePosition();
     if (restored_)
         saveViewState();
+    view_->readAloud()->stop();
     view_->finishComment();
     noteEditor_->flush();
 }
@@ -560,6 +567,22 @@ void ReaderTab::buildToolbar()
         }
     });
     tb->addSeparator();
+    readAloud_ = tb->addAction(icon("read-aloud"), tr("Read aloud from here (R)"));
+    readAloud_->setObjectName("readAloud");
+    readAloud_->setCheckable(true);
+    connect(readAloud_, &QAction::triggered, this, [this](bool on) {
+        on ? view_->readAloudFromHere() : view_->readAloud()->stop();
+        readAloud_->setChecked(view_->readAloud()->isOn());  // (it may not have begun)
+        view_->setFocus();
+    });
+    connect(view_->readAloud(), &ReadAloud::stateChanged, this, [this] { readAloud_->setChecked(view_->readAloud()->isOn()); });
+    connect(view_->readAloud(), &ReadAloud::failed, this, [this](const QString& message) {
+        auto* box = new QMessageBox(QMessageBox::Information, tr("Read Aloud"), message, QMessageBox::Ok, this);
+        box->setAttribute(Qt::WA_DeleteOnClose);
+        box->setTextInteractionFlags(Qt::TextSelectableByMouse);  // (what to install)
+        box->open();
+    });
+    connect(view_, &PdfView::readAlong, this, &ReaderTab::readAlong);
     // dark pages, or the PDF's own colours (e.g. for figures), in a dark or a light theme
     darkPages_ = tb->addAction(icon("dark-pages"), tr("Dark pages"));
     darkPages_->setObjectName("darkPages");
@@ -767,7 +790,10 @@ QString ReaderTab::titleFor(int64_t libraryId, const QString& attachmentKey)
 void ReaderTab::saveViewState()
 {
     stateTimer_.stop();
-    AppContext::get().library().setReaderState(ss(key_), view_->viewState());
+    auto state = view_->viewState();
+    if (auto speed = view_->readAloud()->ownSpeed())
+        state["readAloudSpeed"] = *speed;
+    AppContext::get().library().setReaderState(ss(key_), state);
 }
 
 void ReaderTab::savePosition()
