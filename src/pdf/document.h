@@ -47,7 +47,8 @@ struct Image {
 struct TextChar {
     uint32_t c = 0;
     Rect box;
-    int line = 0;  // index into PageText::lines
+    int line = 0;    // index into PageText::lines
+    float size = 0;  // of its font, points
 };
 
 struct TextLine {
@@ -55,6 +56,7 @@ struct TextLine {
     int first = 0;  // index of first char
     int count = 0;
     bool vertical = false;
+    int block = 0;  // lines of one block (a paragraph, mostly) have the same
 };
 
 struct PageText {

@@ -1026,7 +1026,8 @@ const PageText& Document::text(int n)
     fz_catch(ctx) { st = nullptr; }
     PageText pt;
     if (st) {
-        for (fz_stext_block* b = st->first_block; b; b = b->next) {
+        int block = 0;
+        for (fz_stext_block* b = st->first_block; b; b = b->next, ++block) {
             if (b->type != FZ_STEXT_BLOCK_TEXT)
                 continue;
             for (fz_stext_line* l = b->u.t.first_line; l; l = l->next) {
@@ -1034,9 +1035,10 @@ const PageText& Document::text(int n)
                 line.box = toRect(l->bbox);
                 line.first = (int)pt.chars.size();
                 line.vertical = l->wmode != 0;
+                line.block = block;
                 int lineIndex = (int)pt.lines.size();
                 for (fz_stext_char* c = l->first_char; c; c = c->next)
-                    pt.chars.push_back({foldMathChar((uint32_t)c->c), toRect(fz_rect_from_quad(c->quad)), lineIndex});
+                    pt.chars.push_back({foldMathChar((uint32_t)c->c), toRect(fz_rect_from_quad(c->quad)), lineIndex, c->size});
                 line.count = (int)pt.chars.size() - line.first;
                 if (line.count > 0)
                     pt.lines.push_back(line);
