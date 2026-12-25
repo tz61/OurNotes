@@ -951,20 +951,41 @@ AppPage {
                 width: parent.width
                 height: visible ? remark.height + 16 : 0
                 visible: remark.text !== "" && chosen.it.type !== "text"
-                Text {
+                Flickable {  // (a long one is scrolled)
                     id: remark
                     objectName: "chosenComment"
+                    readonly property string text: chosen.it.comment ?? ""
+                    readonly property bool formulas: text.includes("$")
                     x: 10
                     y: 6
                     width: parent.width - 20
-                    text: chosen.it.comment ?? ""
-                    textFormat: Text.PlainText
-                    wrapMode: Text.Wrap
-                    maximumLineCount: 8
-                    elide: Text.ElideRight
-                    color: Theme.ink
-                    font.pixelSize: 15
-                    lineHeight: 1.15
+                    height: Math.min(contentHeight, Math.max(120, view.height * 0.35))
+                    contentHeight: formulas ? drawn.height : plain.height
+                    interactive: contentHeight > height
+                    clip: interactive
+                    boundsBehavior: Flickable.StopAtBounds
+                    onTextChanged: contentY = 0
+                    Text {
+                        id: plain
+                        visible: !remark.formulas
+                        width: remark.width
+                        text: remark.formulas ? "" : remark.text
+                        textFormat: Text.PlainText
+                        wrapMode: Text.Wrap
+                        color: Theme.ink
+                        font.pixelSize: 15
+                        lineHeight: 1.15
+                    }
+                    FormulaText {
+                        id: drawn
+                        objectName: "chosenFormulas"
+                        visible: remark.formulas
+                        width: remark.width
+                        text: remark.formulas ? remark.text : ""
+                        color: Theme.ink
+                        pixelSize: 15
+                    }
+                    T.ScrollIndicator.vertical: Slim {}
                 }
             }
             Dots {

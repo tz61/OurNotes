@@ -608,6 +608,46 @@ TEST_CASE("reader: a finger highlights; the highlight is selected, recoloured, c
     CHECK(rig.annotations(pdf).empty());
 }
 
+TEST_CASE("reader: a tapped annotation shows its comment, with formulas drawn, and a long one scrolls")
+{
+    Rig rig;
+    std::string pdf;
+    rig.addPaper("Paper", 0, &pdf);
+    rig.openPdf(pdf);
+    rig.touch("tool-highlight");
+    rig.drag(rig.at(75, 85), rig.at(250, 85));
+    REQUIRE(rig.annotations(pdf).size() == 1);
+    auto key = gui::jqs(rig.annotations(pdf)[0], "key");
+    rig.touch("tool-select");
+    rig.reader->setComment(key, "only words, no formula");
+    rig.touch(rig.at(100, 85));
+    REQUIRE(rig.reader->selectedKey() == key);
+    auto* comment = rig.find("chosenComment");
+    auto* formulas = rig.find("chosenFormulas");
+    REQUIRE(comment);
+    REQUIRE(formulas);
+    CHECK_FALSE(formulas->isVisible());
+    CHECK(comment->height() > 10);
+    CHECK(comment->height() < 40);
+    // formulas are drawn, not shown as they are written
+    rig.reader->setComment(key, "white noise: $W(t)$ has no derivative, $\\frac{dW}{dt}$ is only a way to write it");
+    CHECK(QTest::qWaitFor([&] { return formulas->isVisible() && formulas->height() > 20; }));
+    CHECK(comment->height() == doctest::Approx(formulas->height()));
+    rig.shot("formulas");
+    // a long one is all there, scrolled, and the card stays on the screen
+    QString lines;
+    for (int i = 0; i < 60; ++i)
+        lines += QString("line %1 with $x_{%1}$\n").arg(i);
+    rig.reader->setComment(key, lines);
+    CHECK(QTest::qWaitFor([&] { return formulas->height() > 900; }));
+    CHECK(comment->height() < rig.view()->height() * 0.4);
+    CHECK(comment->property("contentHeight").toReal() == doctest::Approx(formulas->height()));
+    CHECK(comment->property("interactive").toBool());
+    auto* card = rig.find("chosen");
+    CHECK(QTest::qWaitFor([&] { return card->y() > 0 && card->y() + card->height() <= rig.view()->height(); }));
+    rig.shot("long");
+}
+
 TEST_CASE("reader: on a turned phone the page is between what is cut out of the screen")
 {
     Rig rig;
