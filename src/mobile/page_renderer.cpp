@@ -1,25 +1,17 @@
 #include "mobile/page_renderer.h"
 
 #include <algorithm>
+#include <cmath>
 #include <set>
 #include <utility>
 
+#include "gui/page_painter.h"
 #include "gui/theme.h"
 #include "pdf/document.h"
 
 namespace on::mobile {
 
 namespace {
-
-// (its pixels are taken over, not copied)
-QImage toImage(pdf::Image&& rendered)
-{
-    if (rendered.width < 1 || rendered.height < 1)
-        return {};
-    auto* held = new pdf::Image(std::move(rendered));
-    return QImage(held->pixels.data(), held->width, held->height, held->stride, QImage::Format_RGB888,
-                  [](void* p) { delete static_cast<pdf::Image*>(p); }, held);
-}
 
 constexpr size_t kPhotosKept = 12;  // of so many pages it is remembered where the photos are
 
@@ -65,13 +57,13 @@ void PageRenderer::releaseMemory(bool all)
 void PageRenderer::run()
 {
     std::unique_ptr<pdf::Document> doc;
-    gui::PagePhotos photos;
     std::set<int> looked;  // for photos
     try {
         doc = pdf::Document::open(path_, cache_);
     } catch (const std::exception&) {
         return;
     }
+    gui::PagePainter painter(*doc);
     for (;;) {
         Request r;
         {
@@ -85,7 +77,7 @@ void PageRenderer::run()
                 lock.unlock();
                 doc->releaseMemory();
                 if (all) {
-                    photos = {};
+                    painter.forget();
                     looked.clear();
                 }
                 continue;
@@ -99,25 +91,20 @@ void PageRenderer::run()
             continue;
         QImage image;
         try {
-            auto size = doc->pageSize(r.page);
-            const bool readable = r.look.changesPage() && r.look.adapt;
-            image = toImage(r.clip.isNull()
-                                ? doc->render(r.page, (float)r.scale, r.look.links, readable)
-                                : doc->renderClip(r.page, (float)r.scale,
-                                                  pdf::Rect{(float)r.clip.left(), (float)r.clip.top(), (float)r.clip.right(),
-                                                            (float)r.clip.bottom()},
-                                                  r.look.links, readable));
-            if (r.look.changesPage()) {
-                if (looked.insert(r.page).second && looked.size() > kPhotosKept) {
-                    photos = {};
-                    looked = {r.page};
-                }
-                // (the photos on it are found from all of the page: this image, if it is that)
-                auto& found = r.clip.isNull() ? photos.of(*doc, r.page, image, r.scale) : photos.of(*doc, r.page);
-                const auto pictures = doc->imageRects(r.page);
-                const auto edges = gui::showPage(image, r.look, found, pictures, r.scale, size, {(float)r.clip.left(), (float)r.clip.top()});
-                r.photos = gui::keptParts(r.look, edges, pictures, size);
+            if (looked.insert(r.page).second && looked.size() > kPhotosKept) {
+                painter.forget();
+                looked = {r.page};
             }
+            QList<QRectF> kept;
+            if (r.clip.isNull()) {
+                image = painter.whole(r.page, r.scale, r.look, &kept);
+            } else {  // (whole pixels)
+                auto from = [&](double v) { return int(std::floor(v * r.scale + 0.001)); };
+                auto to = [&](double v) { return int(std::ceil(v * r.scale - 0.001)); };
+                image = painter.part(r.page, r.scale, QRect(QPoint(from(r.clip.left()), from(r.clip.top())), QPoint(to(r.clip.right()) - 1, to(r.clip.bottom()) - 1)),
+                                     r.look, &kept);
+            }
+            r.photos.assign(kept.begin(), kept.end());
             image = std::move(image).convertToFormat(QImage::Format_RGB32);
             r.packed = PackedImage(image);
         } catch (const std::exception&) {  // a damaged page: blank

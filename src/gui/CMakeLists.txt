@@ -44,6 +44,7 @@ set(OURNOTES_GUI_SOURCES
     tag_selector.cpp
     theme.cpp
     page_colors.cpp
+    page_painter.cpp
     comment_sign.cpp
     translation.cpp
     ui_scale.cpp

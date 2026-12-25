@@ -321,6 +321,7 @@ struct LinkText {
 
 struct Document::Impl {
     fz_context* ctx = nullptr;
+    size_t cache = 0;  // the most of its store
     fz_document* doc = nullptr;
     pdf_document* pdf = nullptr;
     std::map<int, fz_page*> pages;
@@ -362,6 +363,7 @@ std::unique_ptr<Document> Document::open(const fs::path& path, size_t cache)
     d->d_ = std::make_unique<Impl>();
     auto& im = *d->d_;
     im.ctx = fz_new_context(nullptr, &g_mupdfLockContext, cache);
+    im.cache = cache;
     if (!im.ctx)
         throw Error("cannot initialise MuPDF");
     fz_set_warning_callback(im.ctx, silence, nullptr);
@@ -785,11 +787,17 @@ namespace {
 // A picture on a page that is drawn in parts is decoded whole, once, and MuPDF's store has it for the
 // next part: for a part it decodes only what is in that (of a PNG, all that is before it) and keeps
 // only that, 60 ms each time for a large one.
+thread_local double t_mostWhole = 0;  // bytes
 thread_local void (*t_fillImage)(fz_context*, fz_device*, fz_image*, fz_matrix, float, fz_color_params) = nullptr;
 
 void fillWholeImage(fz_context* ctx, fz_device* dev, fz_image* image, fz_matrix ctm, float alpha, fz_color_params params)
 {
-    if (!image->scalable && !image->decoded && double(image->w) * image->h * (image->n + 1) < (96 << 20)) {
+    // (as large as MuPDF decodes it for that size: halved while it stays larger)
+    const double across = std::hypot(ctm.a, ctm.b), down = std::hypot(ctm.c, ctm.d);
+    int halved = 0;
+    while (halved < 6 && (image->w >> (halved + 1)) >= int(across) + 2 && (image->h >> (halved + 1)) >= int(down) + 2)
+        ++halved;
+    if (!image->scalable && !image->decoded && double(image->w >> halved) * (image->h >> halved) * image->n < t_mostWhole) {
         static std::mutex one;  // (the threads that draw the page's parts: the first decodes it)
         std::lock_guard lock(one);
         fz_matrix size = ctm;
@@ -865,6 +873,7 @@ Image Document::draw(void* context, Impl& im, int n, float scale, const int (&bo
             t_links = &painter;
         }
         if (drawing) {
+            t_mostWhole = double(im.cache) * 0.75;
             t_fillImage = dev->fill_image;
             dev->fill_image = fillWholeImage;
             fz_run_display_list(ctx, (fz_display_list*)drawing, dev, ctm, fz_rect_from_irect(bbox), nullptr);
