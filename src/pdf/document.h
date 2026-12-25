@@ -120,6 +120,9 @@ public:
     // colour is as far from it as it was from white; text cannot be told from a tint any more then).
     Image render(int page, float scale, bool markLinks = false, bool darkenText = false);
     Image renderClip(int page, float scale, const Rect& clip, bool markLinks = false, bool darkenText = false);  // clip in page space
+    // Those pixels of render()'s image, from (x0, y0) to before (x1, y1). What the page draws is kept
+    // for the next part of it.
+    Image renderPart(int page, float scale, int x0, int y0, int x1, int y1, bool markLinks = false, bool darkenText = false);
     Rect linkLetters(int page, const Rect& box);  // where a link's text is, which its box may cut
     // Where raster images are drawn on a page (page space, within their clipping), e.g.
     // to leave photos alone when recolouring a page. Images in patterns are left out.
@@ -174,6 +177,8 @@ private:
     size_t renderFile(int page, float scale, const Rect& clip, const std::vector<Json>& annotations, bool withPage,
                     const fs::path& out, size_t mostOfJpeg);  // (0: a PNG)
     void* loadPage(int page);  // fz_page*, cached
+    void* drawingOf(int page);  // fz_display_list*, the last few kept
+    Image draw(int page, float scale, const int (&box)[4], void* drawing, bool markLinks, bool darkenText);
     LinkText* linkText(int page);
     // Adds them to this document's pages (in memory); external: also the file's own ones
     // the library keeps (left out otherwise: the file has them already).

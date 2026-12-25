@@ -2350,6 +2350,21 @@ TEST_CASE("pdf view: a link rested on shows where it leads; followed, Ctrl+Left 
     QTest::keyRelease(&view, Qt::Key_Control);
     CHECK(preview->isVisible());
     CHECK(view.linkPreviewArea().width() < wide - 1);
+    // a touchpad's pinch (macOS, Wayland) zooms it alone, not the page under it
+    auto pinch = [&](QWidget* on, Qt::NativeGestureType type, double by) {
+        QPointF at(30, 30);
+        QNativeGestureEvent e(type, QPointingDevice::primaryPointingDevice(), 2, at, at, on->mapToGlobal(at), by, {});
+        QApplication::sendEvent(on, &e);
+    };
+    wide = view.linkPreviewArea().width();
+    const double zoom = view.zoom();
+    pinch(preview, Qt::BeginNativeGesture, 0);
+    pinch(preview, Qt::ZoomNativeGesture, 0.2);
+    pinch(preview, Qt::EndNativeGesture, 0);
+    CHECK(preview->isVisible());
+    CHECK(view.linkPreviewArea().width() == doctest::Approx(wide / 1.2).epsilon(0.01));
+    CHECK(view.zoom() == zoom);
+    CHECK(bar->value() == 0);
     // out of it: gone; shown again, as it began
     QTest::mouseMove(view.viewport(), onLink + QPoint(200, 300));
     CHECK(!preview->isVisible());
@@ -2769,6 +2784,152 @@ TEST_CASE("pdf view: while the slider moves, a picture's white is the paper, and
     CHECK(std::abs(shownAt(180, 200).red() - pageToneColor(false, 60).red()) <= 2);
     CHECK(shownAt(300, 200) == lit);
     setPageTone(false, 0);
+}
+
+TEST_CASE("pdf view: zoomed in far, a page is drawn in parts: few bytes, never blank, and pixel for pixel as all of it")
+{
+    app();
+    Env env;
+    TempDir tmp;
+    auto file = tmp.path / "lines.pdf";
+    std::vector<std::vector<PdfTextLine>> pages(4);
+    for (auto& page : pages)
+        for (int i = 0; i < 48; ++i)
+            page.push_back({40, 20 + i * 15.5, std::to_string(i) + " words enough to go from one side of the page to the other, or nearly so, " + std::to_string(i)});
+    writeTextPdf(file, pages);
+    auto doc = pdf::Document::open(file);
+    PdfView view;
+    view.resize(900, 700);
+    for (bool dark : {false, true}) {
+        CAPTURE(dark);
+        view.setDarkPages(dark);
+        setPageTone(dark, 0);
+        view.open(file);
+        view.show();
+        view.setZoom(1);
+        REQUIRE(QTest::qWaitFor([&] { return view.isSharp(); }, 10000));
+        const auto usual = view.imageBytes();
+        // (all of a page at 800 %, as it was kept before: 165 MB)
+        const float scale = float(8 * 96 / 72.0 * view.devicePixelRatioF());
+        auto all = doc->render(0, scale, true, dark);
+        QImage whole = QImage(all.pixels.data(), all.width, all.height, all.stride, QImage::Format_RGB888).copy();
+        all = {};
+        if (dark)
+            showPage(whole, {true, 0, true, true}, {}, {}, scale, {612, 792});
+        auto shown = [&] { return view.viewport()->grab().toImage().convertToFormat(QImage::Format_RGB888); };
+        // how much of what is shown is not as the whole page has it there, and how much ink is on it
+        struct Seen {
+            int other = 0, ink = 0, inkThere = 0, asked = 0;
+        };
+        auto compare = [&](const QImage& image) {
+            Seen seen;
+            const double dpr = view.devicePixelRatioF();
+            const QPointF at = view.pageToViewport(0, {0, 0}) * dpr;
+            const QPoint corner(int(std::lround(at.x())), int(std::lround(at.y())));
+            const QColor paper = pageToneColor(dark, 0);
+            for (int y = 0; y < image.height(); y += 3)
+                for (int x = 0; x < image.width(); x += 3) {
+                    const QPoint on = QPoint(x, y) - corner;
+                    if (!whole.rect().contains(on))
+                        continue;
+                    const QColor is = image.pixelColor(x, y), should = whole.pixelColor(on);
+                    ++seen.asked;
+                    seen.other += is != should;
+                    seen.ink += std::abs(is.lightness() - paper.lightness()) > 60;
+                    seen.inkThere += std::abs(should.lightness() - paper.lightness()) > 60;
+                }
+            return seen;
+        };
+        qint64 most = 0;
+        // in, a step at a time: something is always there
+        for (double zoom = 1; zoom < 8; zoom = std::min(8.0, zoom * 1.35)) {
+            view.setZoom(zoom, {300, 200});
+            const auto image = shown();
+            const int paper = pageToneColor(dark, 0).lightness();
+            int ink = 0;
+            for (int y = 0; y < image.height(); y += 2)
+                for (int x = 0; x < image.width(); x += 2)
+                    ink += std::abs(image.pixelColor(x, y).lightness() - paper) > 60 && view.pageToViewport(0, {0, 0}).x() < x;
+            CHECK(ink > 300);
+            QTest::qWait(15);
+            most = std::max(most, view.imageBytes());
+        }
+        view.setZoom(8, {300, 200});
+        auto seen = compare(shown());
+        CHECK(seen.asked > 10000);
+        CHECK(seen.ink > seen.inkThere * 0.6);
+        REQUIRE(QTest::qWaitFor([&] { return view.isSharp(); }, 10000));
+        seen = compare(shown());
+        CHECK(seen.inkThere > 500);
+        CHECK(seen.other == 0);
+        // moved about: as much as there should be, and right again as soon as it rests
+        for (int k = 0; k < 90; ++k) {
+            auto* bar = k % 45 < 22 ? view.verticalScrollBar() : view.horizontalScrollBar();
+            bar->setValue(bar->value() + (k < 45 ? 70 : -55));
+            seen = compare(shown());
+            CHECK(seen.ink >= seen.inkThere * 0.6);
+            QTest::qWait(5);
+            most = std::max(most, view.imageBytes());
+        }
+        REQUIRE(QTest::qWaitFor([&] { return view.isSharp(); }, 10000));
+        CHECK(compare(shown()).other == 0);
+        QTest::qWait(300);  // (what is asked for ahead is there as well)
+        most = std::max(most, view.imageBytes());
+        CHECK(most < (100 << 20));
+        CHECK(compare(shown()).other == 0);
+        // and out again
+        view.setZoom(1, {300, 200});
+        CHECK(QTest::qWaitFor([&] { return view.isSharp() && view.imageBytes() < 2 * usual + (24 << 20); }, 10000));
+    }
+    setPageTone(true, 0);
+}
+
+TEST_CASE("pdf view: the page colour changes while a page is zoomed in far: its paper at once, its photo stays")
+{
+    app();
+    Env env;
+    TempDir tmp;
+    auto file = tmp.path / "pictures.pdf";
+    writePicturesPdf(file);
+    setPageTone(true, 0);
+    PdfView view;
+    view.resize(900, 700);
+    view.open(file);
+    view.setDarkPages(true);
+    view.show();
+    view.setZoom(6);
+    // in sight: the drawing's white (180, 200) and its photo (300, 200)
+    auto place = [&] {
+        view.horizontalScrollBar()->setValue(int(view.horizontalScrollBar()->value() + view.pageToViewport(0, {200, 0}).x()));
+        view.verticalScrollBar()->setValue(int(view.verticalScrollBar()->value() + view.pageToViewport(0, {0, 160}).y()));
+    };
+    place();
+    auto shownAt = [&](double x, double y) {
+        auto img = view.viewport()->grab().toImage();
+        const QPoint at = (view.pageToViewport(0, {x, y}) * img.devicePixelRatio()).toPoint();
+        REQUIRE(img.rect().contains(at));
+        return img.pixelColor(at);
+    };
+    REQUIRE(QTest::qWaitFor([&] { return view.isSharp() && shownAt(215, 200) == pageToneColor(true, 0); }, 10000));
+    QTest::qWait(300);
+    const auto photo = shownAt(262, 200);
+    CHECK(photo != pageToneColor(true, 0));
+    for (int tone : {70, 20}) {
+        setPageTone(true, tone);
+        emit env.context.pageToneChanged();
+        for (bool drawnAnew : {false, true}) {
+            CAPTURE(tone);
+            CAPTURE(drawnAnew);
+            if (drawnAnew) {
+                CHECK(QTest::qWaitFor([&] { return view.isSharp(); }, 10000));
+                QTest::qWait(100);
+            }
+            CHECK(std::abs(shownAt(215, 200).red() - pageToneColor(true, tone).red()) <= 2);
+            const auto now = shownAt(262, 200);
+            CHECK(std::abs(now.red() - photo.red()) + std::abs(now.green() - photo.green()) + std::abs(now.blue() - photo.blue()) <= 6);
+        }
+    }
+    setPageTone(true, 0);
 }
 
 TEST_CASE("pdf view: a link up the side whose box cuts its letters is blue all over, and lit under the pointer")

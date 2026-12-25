@@ -23,6 +23,7 @@ namespace on::pdf {
 namespace {
 
 constexpr size_t kPageCache = 12;
+constexpr size_t kDrawingsKept = 3;
 
 Rect toRect(const fz_rect& r) { return {r.x0, r.y0, r.x1, r.y1}; }
 fz_rect toFz(const Rect& r) { return fz_make_rect(r.x0, r.y0, r.x1, r.y1); }
@@ -324,6 +325,7 @@ struct Document::Impl {
     pdf_document* pdf = nullptr;
     std::map<int, fz_page*> pages;
     std::list<int> lru;
+    std::list<std::pair<int, fz_display_list*>> drawings;  // the last used first
     std::map<int, PageText> texts;
     std::map<int, fz_matrix> pdfToPage;
     std::optional<std::vector<ReferenceList>> references;  // (found once, see citationLinks)
@@ -333,10 +335,18 @@ struct Document::Impl {
     {
         if (!ctx)
             return;
+        dropDrawings();
         for (auto& [n, p] : pages)
             fz_drop_page(ctx, p);
         fz_drop_document(ctx, doc);
         fz_drop_context(ctx);
+    }
+
+    void dropDrawings()
+    {
+        for (auto& [n, list] : drawings)
+            fz_drop_display_list(ctx, list);
+        drawings.clear();
     }
 
     [[noreturn]] void fail(const std::string& what)
@@ -434,6 +444,7 @@ void* Document::loadPage(int n)
 void Document::releaseMemory()
 {
     auto& im = *d_;
+    im.dropDrawings();
     for (auto& [n, p] : im.pages)
         fz_drop_page(im.ctx, p);
     im.pages.clear();
@@ -575,8 +586,10 @@ bool onWhite(fz_context* ctx, const fz_text* text, fz_matrix ctm, fz_pixmap* pix
 {
     fz_rect r = fz_bound_text(ctx, text, nullptr, ctm);
     int x = (int)std::floor(r.x0) - 1 - pix->x, y = (int)((r.y0 + r.y1) / 2) - pix->y;
-    if (x < 0 || y < 0 || x >= pix->w || y >= pix->h || pix->n < 3)
+    if (r.x1 < pix->x || r.y1 < pix->y || r.x0 >= pix->x + pix->w || r.y0 >= pix->y + pix->h || pix->n < 3 || pix->w < 1 || pix->h < 1)
         return true;
+    x = std::clamp(x, 0, pix->w - 1);  // (a part of the page: what of it is there)
+    y = std::clamp(y, 0, pix->h - 1);
     auto* px = pix->samples + (ptrdiff_t)y * pix->stride + (ptrdiff_t)x * pix->n;
     return std::min({px[0], px[1], px[2]}) > 200;
 }
@@ -718,7 +731,59 @@ Rect Document::linkLetters(int n, const Rect& box)
     return box;
 }
 
+void* Document::drawingOf(int n)
+{
+    auto& im = *d_;
+    for (auto it = im.drawings.begin(); it != im.drawings.end(); ++it)
+        if (it->first == n) {
+            im.drawings.splice(im.drawings.begin(), im.drawings, it);
+            return it->second;
+        }
+    auto* page = (fz_page*)loadPage(n);
+    auto ctx = im.ctx;
+    fz_display_list* list = nullptr;
+    fz_device* dev = nullptr;
+    fz_var(list);
+    fz_var(dev);
+    fz_try(ctx)
+    {
+        list = fz_new_display_list(ctx, fz_bound_page(ctx, page));
+        dev = fz_new_list_device(ctx, list);
+        fz_run_page_contents(ctx, page, dev, fz_identity, nullptr);
+        fz_run_page_widgets(ctx, page, dev, fz_identity, nullptr);
+        fz_close_device(ctx, dev);
+    }
+    fz_always(ctx) { fz_drop_device(ctx, dev); }
+    fz_catch(ctx)
+    {
+        fz_drop_display_list(ctx, list);
+        return nullptr;  // (a damaged page: as far as it is drawn from the page itself)
+    }
+    im.drawings.emplace_front(n, list);
+    while (im.drawings.size() > kDrawingsKept) {
+        fz_drop_display_list(ctx, im.drawings.back().second);
+        im.drawings.pop_back();
+    }
+    return list;
+}
+
 Image Document::renderClip(int n, float scale, const Rect& clip, bool markLinks, bool darkenText)
+{
+    auto* page = (fz_page*)loadPage(n);
+    auto ctx = d_->ctx;
+    fz_irect box = fz_empty_irect;
+    fz_var(box);
+    fz_try(ctx) { box = fz_round_rect(fz_transform_rect(clip.isEmpty() ? fz_bound_page(ctx, page) : toFz(clip), fz_scale(scale, scale))); }
+    fz_catch(ctx) { d_->fail("cannot render page " + std::to_string(n + 1)); }
+    return draw(n, scale, {box.x0, box.y0, box.x1, box.y1}, nullptr, markLinks, darkenText);
+}
+
+Image Document::renderPart(int n, float scale, int x0, int y0, int x1, int y1, bool markLinks, bool darkenText)
+{
+    return draw(n, scale, {x0, y0, x1, y1}, drawingOf(n), markLinks, darkenText);
+}
+
+Image Document::draw(int n, float scale, const int (&box)[4], void* drawing, bool markLinks, bool darkenText)
 {
     LinkPainter painter;
     if (markLinks)
@@ -735,8 +800,7 @@ Image Document::renderClip(int n, float scale, const Rect& clip, bool markLinks,
     fz_try(ctx)
     {
         fz_matrix ctm = fz_scale(scale, scale);
-        fz_rect area = clip.isEmpty() ? fz_bound_page(ctx, page) : toFz(clip);
-        fz_irect bbox = fz_round_rect(fz_transform_rect(area, ctm));
+        fz_irect bbox = fz_make_irect(box[0], box[1], box[2], box[3]);
         pix = fz_new_pixmap_with_bbox(ctx, fz_device_rgb(ctx), bbox, nullptr, 0);
         fz_clear_pixmap_with_value(ctx, pix, 0xff);
         dev = fz_new_draw_device(ctx, fz_identity, pix);
@@ -749,8 +813,12 @@ Image Document::renderClip(int n, float scale, const Rect& clip, bool markLinks,
             dev->stroke_text = linkedStrokeText;
             t_links = &painter;
         }
-        fz_run_page_contents(ctx, page, dev, ctm, nullptr);
-        fz_run_page_widgets(ctx, page, dev, ctm, nullptr);
+        if (drawing) {
+            fz_run_display_list(ctx, (fz_display_list*)drawing, dev, ctm, fz_rect_from_irect(bbox), nullptr);
+        } else {
+            fz_run_page_contents(ctx, page, dev, ctm, nullptr);
+            fz_run_page_widgets(ctx, page, dev, ctm, nullptr);
+        }
         fz_close_device(ctx, dev);
     }
     fz_always(ctx)
