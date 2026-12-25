@@ -22,6 +22,11 @@
   computer it was cut off. A box is as high as its text at least
 - A box that reaches beside the page is taken hold of there too, and boxes no longer leave the page
 
+**Phone and tablet app**
+
+- The card of a tapped annotation shows the formulas in its comment, not their source, and a long
+  comment scrolls there instead of being cut off
+
 **Command line**
 
 - `render` writes JPEG files too (`-o page.jpg`, `--fit`, `--most`), and `--json` tells what part of
