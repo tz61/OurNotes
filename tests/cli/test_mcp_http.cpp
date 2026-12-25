@@ -4,6 +4,8 @@
 
 #include <httplib.h>
 
+#include <iostream>
+#include <sstream>
 #include <thread>
 
 #include "../core/test_helpers.h"
@@ -12,6 +14,7 @@
 #include "core/library.h"
 #include "core/reading_log.h"
 #include "core/sync/engine.h"
+#include "sync/google_service.h"
 #include "sync/http_transport.h"
 #include "sync/server_api.h"
 #include "sync/store.h"
@@ -598,4 +601,162 @@ TEST_CASE("mcp over http: the ournotesd out of reach is said, and what was added
     auto res = s.post(Json{{"jsonrpc", "2.0"}, {"id", 1}, {"method", "tools/list"}});
     REQUIRE(res);
     CHECK(res->status == 503);  // (whose token it is cannot be asked)
+}
+
+// --- ournotes-cli and the server it is signed in to ------------------------------------------
+
+namespace {
+
+struct Terminal {  // ournotes-cli with a configuration and a library of its own
+    TempDir dir;
+    Library lib{dir.path / "data"};
+    Config config{dir.path / "config.json"};
+    CommandMap commands;
+    Terminal() { registerAllCommands(commands, config); }
+    std::pair<int, std::string> run(std::vector<std::string> words, const std::string& input = {})
+    {
+        words.insert(words.begin(), "ournotes-cli");
+        std::vector<char*> argv;
+        for (auto& w : words)
+            argv.push_back(w.data());
+        Args args((int)argv.size(), argv.data());
+        std::ostringstream out;
+        std::istringstream in(input);
+        auto *oldOut = std::cout.rdbuf(out.rdbuf()), *oldErr = std::cerr.rdbuf(out.rdbuf());
+        auto* oldIn = std::cin.rdbuf(in.rdbuf());
+        int code = 0;
+        try {
+            code = commands.at(args.command)(lib, args);
+        } catch (const std::exception& e) {
+            out << "error: " << e.what() << "\n";
+            code = 1;
+        }
+        std::cout.rdbuf(oldOut);
+        std::cerr.rdbuf(oldErr);
+        std::cin.rdbuf(oldIn);
+        return {code, out.str()};
+    }
+};
+
+struct SyncServer {
+    TempDir dir;
+    sync::Store store{dir.path / "server"};
+    std::shared_ptr<sync::GoogleService> google;
+    Listening web;
+    sync::ApiServer api;
+    static sync::ServerOptions with(std::shared_ptr<sync::GoogleService> google)
+    {
+        sync::ServerOptions o;
+        o.google = std::move(google);
+        return o;
+    }
+    SyncServer()
+        : google(std::make_shared<sync::GoogleService>(
+              dir.path,
+              [](const std::string& key, const std::string& text, const std::string&) {
+                  if (key != "the-users-key")
+                      throw sync::GoogleError("Google does not translate: API key not valid.", true, true);
+                  return sync::GoogleTranslation{text, "en"};
+              },
+              [](const std::string& key) {
+                  throw sync::GoogleError("Google does not speak: the API is not enabled.", true, key != "the-users-key");
+              })),
+          api(store, with(google))
+    {
+        store.createUser("ada", "pw");
+        api.mount(web.http);
+        web.start();
+    }
+    ~SyncServer()
+    {
+        api.stop();
+        web.stop();
+    }
+};
+
+} // namespace
+
+TEST_CASE("cli: a device signed in signs another one in with a link")
+{
+    SyncServer server;
+    Terminal laptop, desk;
+    auto [none, noneOut] = laptop.run({"login-code"});
+    CHECK(none == 1);
+    CHECK(noneOut.find("add-server") != std::string::npos);
+    REQUIRE(laptop.run({"add-server", server.web.url(), "--user", "ada", "--password", "pw"}).first == 0);
+
+    auto [code, out] = laptop.run({"login-code"});
+    INFO(out);
+    CHECK(code == 0);
+    CHECK(out.find("\xe2\x96\x88") != std::string::npos);  // (the QR code)
+    CHECK(out.find("within 10 minutes") != std::string::npos);
+    CHECK(out.find("this computer") != std::string::npos);  // (127.0.0.1)
+    auto at = out.find("ournotes://login?");
+    REQUIRE(at != std::string::npos);
+    const auto link = out.substr(at, out.find('\n', at) - at);
+    CHECK(out.find(laptop.config.activeTarget()->token) == std::string::npos);
+
+    // it says where to and as whom, and asks
+    std::tie(code, out) = desk.run({"add-server", link}, "n\n");
+    CHECK(code == 1);
+    CHECK(out.find(server.web.url() + " as ada") != std::string::npos);
+    CHECK(out.find("not encrypted") != std::string::npos);
+    CHECK(desk.config.targets().empty());
+    std::tie(code, out) = desk.run({"add-server", link}, "y\n");
+    INFO(out);
+    CHECK(code == 0);
+    auto t = desk.config.activeTarget();
+    REQUIRE(t);
+    CHECK(t->username == "ada");
+    CHECK(t->url == server.web.url());
+    CHECK(t->token != laptop.config.activeTarget()->token);
+    CHECK(server.store.userForToken(t->token) == "ada");
+    // once
+    std::tie(code, out) = Terminal().run({"add-server", link, "--yes"});
+    CHECK(code == 1);
+    CHECK(out.find("ask for another one") != std::string::npos);
+    CHECK(desk.run({"add-server", "ournotes://login?server=https://a.org"}).second.find("damaged") != std::string::npos);
+
+    // for a script; a link with another's name in it is not taken
+    std::tie(code, out) = laptop.run({"login-code", "--json"});
+    auto made = Json::parse(out);
+    CHECK(made["seconds"] == 600);
+    CHECK(made["user"] == "ada");
+    Terminal other;
+    std::tie(code, out) = other.run({"add-server", replaceAll(jstr(made, "link"), "user=ada", "user=bob"), "--yes"});
+    CHECK(code == 1);
+    CHECK(out.find("not signed in") != std::string::npos);
+    CHECK(other.config.targets().empty());
+    CHECK(server.store.tokens("ada").size() == 2);  // (and leaves none behind)
+}
+
+TEST_CASE("cli: the key for Google that every device uses")
+{
+    SyncServer server;
+    Terminal laptop;
+    REQUIRE(laptop.run({"add-server", server.web.url(), "--user", "ada", "--password", "pw"}).first == 0);
+    CHECK(laptop.run({"google-key", "--status"}).second.find("has no key") != std::string::npos);
+    CHECK(laptop.run({"google-key", "the-users-key"}).first == 1);  // (seen by others there)
+    CHECK(laptop.run({"google-key"}, "\n").first == 1);
+    auto [code, out] = laptop.run({"google-key"}, "a-wrong-key\n");
+    CHECK(code == 1);
+    CHECK(out.find("does not know") != std::string::npos);
+    std::tie(code, out) = laptop.run({"google-key"}, "the-users-key\n");
+    INFO(out);
+    CHECK(code == 0);
+    CHECK(out.find("Translations:  it works") != std::string::npos);
+    CHECK(out.find("not enabled") != std::string::npos);
+    CHECK(out.find("the-users-key") == std::string::npos);
+    CHECK(server.google->key() == "the-users-key");
+    std::tie(code, out) = laptop.run({"google-key", "--status"});
+    CHECK(out.find("has a key for Google, since 20") != std::string::npos);
+    CHECK(out.find("12 of 400000") != std::string::npos);
+    CHECK(out.find("0 of 3200000") != std::string::npos);
+    CHECK(laptop.run({"google-key", "--remove"}).first == 0);
+    CHECK_FALSE(server.google->configured());
+    // not for a chat at another computer, whatever it finds to say
+    setConfined(true);
+    CHECK(laptop.run({"google-key", "--status"}).first == 1);
+    CHECK(laptop.run({"login-code"}).first == 1);
+    setConfined(false);
 }

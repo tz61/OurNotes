@@ -522,17 +522,16 @@ int cmdGoogleKey(const Args& a)
             service.setLimit(use, parseInt(a.get(option), "limit", 0, 1000000000));
             limits = true;
         }
-    const bool there = limits && service.configured();
     if (stdinIsTerminal())
-        std::cerr << "Google Cloud API key (it is not shown" << (there ? "; Enter alone keeps the one there is" : "") << "): " << std::flush;
+        std::cerr << "Google Cloud API key (it is not shown" << (limits ? "; Enter alone: the limits only" : "") << "): " << std::flush;
     std::string key;
     try {
         key = trim(readSecretLine());
     } catch (const UsageError&) {
-        if (!there)
+        if (!limits)
             throw;
     }
-    if (key.empty() && there) {
+    if (key.empty() && limits) {
         state();
         return 0;
     }

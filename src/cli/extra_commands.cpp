@@ -5,6 +5,8 @@
 #include "cli/commands.h"
 #include "core/fulltext.h"
 #include "core/hash.h"
+#include "core/login_link.h"
+#include "core/qr_code.h"
 #include "core/schema.h"
 #include "core/sync/engine.h"
 #include "core/sync/history.h"
@@ -377,28 +379,14 @@ void registerExtraCommands(CommandMap& commands, Config& config)
             std::cout << "No sync targets. Add one with add-server or add-folder.\n";
         return 0;
     };
-    commands["add-server"] = [&config](Library&, Args& args) {
-        auto url = args.positional(0);
-        auto user = args.option("--user");
-        if (url.empty() || user.empty()) {
-            std::cerr << "usage: ournotes-cli add-server URL --user NAME [--password PW] [--insecure]\n";
-            return 1;
-        }
-        if (url.find("://") == std::string::npos)
-            url = "https://" + url;
-        auto pw = args.option("--password");
-        if (pw.empty())
-            pw = readPassword("Password for " + user + ": ");
-        bool verify = !args.flag("--insecure");
-        auto token = sync::HttpTransport::login(url, user, pw, "ournotes-cli", verify);
+    // signed in to: kept as a sync target
+    auto keep = [&config](const std::string& url, const std::string& user, const std::string& token, bool verify, std::string name) {
         SyncTarget t;
         t.id = config.accountId(url, user);
         t.kind = "remote";
-        t.name = args.option("--name");
-        if (t.name.empty()) {  // the server's host name, as the app names it
-            auto host = url.substr(url.find("://") + 3);
-            t.name = host.substr(0, host.find_first_of(":/"));
-        }
+        if (auto old = config.target(t.id); old && name.empty())
+            name = old->name;
+        t.name = name.empty() ? hostOf(url) : name;  // the server's host name, as the app names it
         t.url = url;
         t.username = user;
         t.token = token;
@@ -408,6 +396,114 @@ void registerExtraCommands(CommandMap& commands, Config& config)
             config.setActiveTarget(t.id);
         config.save();
         std::cout << "Added " << t.describe() << " as " << t.id << "\n";
+    };
+    // The ournotesd server meant: --target ID, or the one in use
+    auto server = [&config](Args& args) {
+        if (confined())
+            throw Error("not for a chat");
+        auto id = args.option("--target");
+        auto t = id.empty() ? config.activeTarget() : config.target(id);
+        if (!t)
+            throw Error(id.empty() ? "no server is signed in to (see add-server)" : "no sync target " + id + " (see targets)");
+        if (t->kind != "remote")
+            throw Error(t->describe() + " is a folder, not an ournotesd server");
+        return *t;
+    };
+    commands["add-server"] = [keep](Library&, Args& args) {
+        auto url = args.positional(0);
+        if (isLoginLink(url)) {  // that another device shows, or login-code here or on the server
+            auto link = parseLoginLink(url);
+            if (!link)
+                throw Error("this sign-in link is damaged: ask for another one");
+            std::cout << "Signing in to " << link->server << " as " << link->user
+                      << (link->verifyTls ? "" : "\n(its certificate is not checked)")
+                      << (startsWith(link->server, "http://") ? "\n(the connection is not encrypted)" : "")
+                      << "\nYour library here is synced with that server then.\n";
+            if (!args.flag("--yes")) {
+                std::string answer;
+                std::cout << "Go on? [y/N] " << std::flush;
+                std::getline(std::cin, answer);
+                if (toLower(trim(answer)) != "y" && toLower(trim(answer)) != "yes") {
+                    std::cout << "Not signed in. (--yes: without this question)\n";
+                    return 1;
+                }
+            }
+            auto in = sync::HttpTransport::loginWithCode(link->server, link->code, "ournotes-cli", link->verifyTls);
+            if (in.username != link->user) {
+                sync::HttpTransport(link->server, in.token, link->verifyTls).logout();
+                throw Error("the link says " + link->user + ", the server says " + in.username.substr(0, 80) + ": not signed in");
+            }
+            keep(link->server, in.username, in.token, link->verifyTls, args.option("--name"));
+            return 0;
+        }
+        auto user = args.option("--user");
+        if (url.empty() || user.empty()) {
+            std::cerr << "usage: ournotes-cli add-server URL --user NAME [--password PW] [--insecure]\n"
+                         "       ournotes-cli add-server \"ournotes://login?...\" [--yes]\n";
+            return 1;
+        }
+        if (url.find("://") == std::string::npos)
+            url = "https://" + url;
+        auto pw = args.option("--password");
+        if (pw.empty())
+            pw = readPassword("Password for " + user + ": ");
+        bool verify = !args.flag("--insecure");
+        keep(url, user, sync::HttpTransport::login(url, user, pw, "ournotes-cli", verify), verify, args.option("--name"));
+        return 0;
+    };
+    commands["login-code"] = [server](Library&, Args& args) {
+        requirePositionals(args, 0);
+        auto t = server(args);
+        auto code = sync::HttpTransport(t.url, t.token, t.verifyTls).loginCode();
+        auto address = serverAddress(t.url);
+        const auto link = loginLinkUrl({address ? *address : t.url, code.username, code.code, t.verifyTls});
+        if (args.flag("--json")) {
+            std::cout << Json{{"link", link}, {"server", t.url}, {"user", code.username}, {"seconds", code.seconds}}.dump(2) << "\n";
+            return 0;
+        }
+        std::cout << qr::terminalText(qr::encode(link), qr::terminalTakesColors()) << "\n" << link << "\n\n"
+                  << "Scan it with the phone, or paste the link into OurNotes where one signs in.\n"
+                  << "It signs one device in to " << t.url << " as " << code.username << ", within " << code.seconds / 60
+                  << " minutes. Whoever has it can: do not pass it on.\n";
+        if (isThisComputer(t.url))
+            std::cout << "Note: no other device reaches " << t.url << ", which is this computer.\n";
+        return 0;
+    };
+    commands["google-key"] = [server](Library&, Args& args) {
+        requirePositionals(args, 0);  // (not as an argument: others on this computer could see it there)
+        auto t = server(args);
+        sync::HttpTransport transport(t.url, t.token, t.verifyTls);
+        if (args.flag("--remove")) {
+            transport.removeGoogleKey();
+            std::cout << "The server has no key for Google any more.\n";
+            return 0;
+        }
+        auto state = [&] {
+            auto s = transport.status();
+            if (!s || !s->contains("googleKey")) {
+                std::cout << "This server cannot keep a key for all devices yet: it takes ournotesd 0.3.8 or later.\n";
+                return;
+            }
+            auto& key = (*s)["googleKey"];
+            auto since = key.is_object() ? jstr(key, "since") : std::string();
+            std::cout << (key.is_null() ? "The server has no key for Google." : "The server has a key for Google" + (since.empty() ? "." : ", since " + isoToLocalDisplay(since) + "."))
+                      << "\n";
+            for (auto [name, what] : {std::pair{"translation", "Translations:  "}, {"speech", "Reading aloud: "}})
+                if (auto it = s->find(name); it != s->end() && it->is_object())
+                    std::cout << what << jint(*it, "used") << " of " << jint(*it, "limit") << " characters this month\n";
+        };
+        if (args.flag("--status")) {
+            state();
+            return 0;
+        }
+        auto key = trim(readPassword("Google Cloud API key (it is not shown): "));
+        if (key.empty())
+            throw Error("no key was given");
+        auto answer = transport.setGoogleKey(key);
+        std::cout << "The key is on " << t.url << ": every device signed in to it uses this one.\n";
+        for (auto [name, what] : {std::pair{"translate", "Translations:  "}, {"speech", "Reading aloud: "}})
+            if (auto it = answer.find(name); it != answer.end() && it->is_object())
+                std::cout << what << (jbool(*it, "works") ? "it works" : jstr(*it, "why")) << "\n";
         return 0;
     };
     commands["add-folder"] = [&config](Library&, Args& args) {

@@ -22,9 +22,12 @@
 #include "formats/metadata.h"
 #endif
 #include "ournotes/version.h"
+#include "core/config.h"
+#include "core/sqlite.h"
 #include "sync/change_watcher.h"
 #include "sync/http_transport.h"
 #include "sync/server_api.h"
+#include "sync/google_access.h"
 #include "sync/google_service.h"
 #include "sync_test_util.h"
 
@@ -459,7 +462,7 @@ TEST_CASE("translations by the server: how Google is asked, and what it answers"
     CHECK(says().find("not a translation") != std::string::npos);
     google.stop();
     thread.join();
-    CHECK(says().find("cannot reach Google") != std::string::npos);
+    CHECK(says().find("cannot be reached") != std::string::npos);
 }
 
 #ifdef CPPHTTPLIB_SSL_ENABLED
@@ -869,4 +872,370 @@ TEST_CASE("http: a server before 0.1.11 does not tell its status")
     CHECK(t.info()["version"] == "0.1.10");
     old.stop();
     thread.join();
+}
+
+// --- signing in with a code ------------------------------------------------------------------
+
+namespace {
+
+// Puts every code's end into the past
+void makeCodesOld(TestServer& srv)
+{
+    sql::Db db;
+    db.open(srv.dir / "data" / "store.sqlite");
+    db.run("UPDATE login_codes SET expires = ?", (int64_t)1000);
+}
+
+int64_t codesIn(TestServer& srv)
+{
+    sql::Db db;
+    db.open(srv.dir / "data" / "store.sqlite");
+    return db.scalarInt("SELECT COUNT(*) FROM login_codes").value_or(-1);
+}
+
+} // namespace
+
+TEST_CASE("http: a code signs one more device in, once, with a token of its own")
+{
+    TestServer srv;
+    srv.store.createUser("alice", "pw");
+    srv.store.createUser("bob", "pw");
+    CHECK(HttpTransport(srv.url, "").info()["features"].dump().find("login-code") != std::string::npos);
+    const auto token = HttpTransport::login(srv.url, "alice", "pw", "laptop");
+    HttpTransport laptop(srv.url, token);
+    CHECK(statusOf([&] { HttpTransport(srv.url, "").loginCode(); }) == 401);
+    CHECK(statusOf([&] { HttpTransport(srv.url, "bogus").loginCode(); }) == 401);
+
+    auto code = laptop.loginCode();
+    CHECK(code.username == "alice");
+    CHECK(code.seconds == 600);
+    CHECK(code.code.size() == 32);
+    CHECK(code.code.find(token) == std::string::npos);
+    // the code is no token, and the server does not keep it
+    CHECK(statusOf([&] { HttpTransport(srv.url, code.code).me(); }) == 401);
+    CHECK(readFile(srv.dir / "data" / "store.sqlite").find(code.code) == std::string::npos);
+
+    auto phone = HttpTransport::loginWithCode(srv.url, code.code, "OurNotes on a phone");
+    CHECK(phone.username == "alice");
+    CHECK(phone.token != token);
+    CHECK(HttpTransport(srv.url, phone.token).me()["username"] == "alice");
+    auto devices = srv.store.tokens("alice");
+    REQUIRE(devices.size() == 2);
+    CHECK(jstr(devices[0], "device") != jstr(devices[1], "device"));
+    // used up; the other device stays when this one is signed out
+    CHECK(statusOf([&] { HttpTransport::loginWithCode(srv.url, code.code, "another"); }) == 401);
+    HttpTransport(srv.url, phone.token).logout();
+    CHECK(laptop.me()["username"] == "alice");
+    CHECK(srv.store.tokens("alice").size() == 1);
+    CHECK(srv.store.tokens("bob").empty());
+
+    // too old
+    code = laptop.loginCode();
+    makeCodesOld(srv);
+    CHECK(statusOf([&] { HttpTransport::loginWithCode(srv.url, code.code, "phone"); }) == 401);
+    CHECK(codesIn(srv) == 0);
+    CHECK(srv.store.tokens("alice").size() == 1);
+    // the five last ones are good
+    std::vector<std::string> codes;
+    for (int i = 0; i < kMostLoginCodes + 2; ++i)
+        codes.push_back(laptop.loginCode().code);
+    CHECK(codesIn(srv) == kMostLoginCodes);
+    CHECK(statusOf([&] { HttpTransport::loginWithCode(srv.url, codes[1], "phone"); }) == 401);
+    CHECK(HttpTransport::loginWithCode(srv.url, codes[2], "phone").username == "alice");
+    CHECK(HttpTransport::loginWithCode(srv.url, codes.back(), "phone").username == "alice");
+    // of two that come with it at once, one gets in
+    code = laptop.loginCode();
+    std::atomic<int> in{0}, out{0};
+    std::vector<std::thread> threads;
+    for (int i = 0; i < 6; ++i)
+        threads.emplace_back([&] {
+            try {
+                HttpTransport::loginWithCode(srv.url, code.code, "phone");
+                ++in;
+            } catch (const SyncError& e) {
+                out += e.status == 401;
+            }
+        });
+    for (auto& t : threads)
+        t.join();
+    CHECK(in == 1);
+    CHECK(out == 5);
+}
+
+TEST_CASE("http: sign-in codes end with the device that made them, and with the password")
+{
+    TestServer srv;
+    srv.store.createUser("alice", "pw");
+    auto sign = [&](const std::string& code) { return statusOf([&] { HttpTransport::loginWithCode(srv.url, code, "phone"); }); };
+    // a device that is signed out leaves none behind it, whichever way it is
+    auto token = HttpTransport::login(srv.url, "alice", "pw", "lost");
+    HttpTransport lost(srv.url, token), kept(srv.url, HttpTransport::login(srv.url, "alice", "pw", "kept"));
+    auto code = lost.loginCode().code, other = kept.loginCode().code;
+    std::string id;
+    for (auto& t : srv.store.tokens("alice"))
+        if (jstr(t, "device") == "lost")
+            id = jstr(t, "id");
+    REQUIRE(srv.store.revokeTokenById("alice", id));
+    CHECK(sign(code) == 401);
+    CHECK(sign(other) == -1);
+    HttpTransport again(srv.url, HttpTransport::login(srv.url, "alice", "pw", "again"));
+    code = again.loginCode().code;
+    again.logout();
+    CHECK(sign(code) == 401);
+    // another password, no such user any more
+    code = kept.loginCode().code;
+    srv.store.setPassword("alice", "new");
+    CHECK(sign(code) == 401);
+    code = srv.store.createLoginCode("alice");
+    srv.store.deleteUser("alice");
+    CHECK(sign(code) == 401);
+    CHECK(statusOf([&] { srv.store.createLoginCode("alice"); }) == 404);
+    CHECK_FALSE(srv.store.useLoginCode("", "phone"));
+    CHECK_FALSE(srv.store.useLoginCode(std::string(4000, 'a'), "phone"));
+}
+
+TEST_CASE("http: trying sign-in codes is slowed down like trying passwords")
+{
+    TestServer srv;
+    srv.store.createUser("alice", "pw");
+    auto code = srv.store.createLoginCode("alice");
+    for (int i = 0; i < 5; ++i)
+        CHECK(statusOf([&] { HttpTransport::loginWithCode(srv.url, randomToken(16), "x"); }) == 401);
+    for (int i = 0; i < 5; ++i)
+        CHECK(statusOf([&] { HttpTransport::login(srv.url, "alice", "wrong", "x"); }) == 401);
+    CHECK(statusOf([&] { HttpTransport::loginWithCode(srv.url, code, "x"); }) == 429);
+    CHECK(statusOf([&] { HttpTransport::login(srv.url, "alice", "pw", "x"); }) == 429);
+    CHECK(srv.store.tokens("alice").empty());
+}
+
+TEST_CASE("http: a server from before sign-in codes says so")
+{
+    httplib::Server old;
+    old.Post("/api/v1/login", [](const httplib::Request&, httplib::Response& res) {
+        res.status = 400;
+        res.set_content(R"({"error":"username and password are required"})", "application/json");
+    });
+    int port = old.bind_to_any_port("127.0.0.1");
+    std::thread thread([&] { old.listen_after_bind(); });
+    old.wait_until_ready();
+    HttpTransport client("http://127.0.0.1:" + std::to_string(port), "token");
+    auto says = [](auto&& ask) {
+        try {
+            ask();
+        } catch (const SyncError& e) {
+            return std::string(e.what());
+        }
+        return std::string();
+    };
+    CHECK(says([&] { client.loginCode(); }).find("0.3.8 or later") != std::string::npos);
+    CHECK(says([&] { client.setGoogleKey("a-key-for-it"); }).find("0.3.8 or later") != std::string::npos);
+    CHECK_FALSE(client.googleKey());
+    CHECK_FALSE(client.useGoogleKey("speech", 10));
+    old.stop();
+    thread.join();
+}
+
+// --- Google's key for every device -----------------------------------------------------------
+
+TEST_CASE("http: a key for Google, given by one device, is used by all; the server counts for them")
+{
+    TempDir dir;
+    std::string knows = "good-key-1";
+    bool speaks = true;
+    std::vector<std::string> tried;
+    auto service = std::make_shared<GoogleService>(
+        dir.path,
+        [&](const std::string& key, const std::string& text, const std::string&) {
+            tried.push_back(key);
+            if (key.find("good") == std::string::npos)
+                throw GoogleError("Google does not translate: API key not valid.", true, true);
+            return GoogleService::Answer{"<" + text + ">", "en"};
+        },
+        [&](const std::string& key) {
+            if (key.find("good") == std::string::npos)
+                throw GoogleError("Google does not speak: API key not valid.", true, true);
+            if (!speaks)
+                throw GoogleError("Google does not speak: the API is not enabled.", true, false);
+        });
+    ServerOptions opts;
+    opts.google = service;
+    TestServer srv(opts);
+    srv.store.createUser("alice", "pw");
+    srv.store.createUser("bob", "pw");
+    HttpTransport laptop(srv.url, HttpTransport::login(srv.url, "alice", "pw", "laptop")),
+        phone(srv.url, HttpTransport::login(srv.url, "bob", "pw", "phone"));
+    CHECK(laptop.info()["features"].dump().find("google-key") != std::string::npos);
+    CHECK_FALSE(phone.googleKey());
+    CHECK_FALSE(phone.useGoogleKey("speech", 5));
+    CHECK((*phone.status())["speech"].is_null());
+    CHECK((*phone.status())["googleKey"].is_null());
+
+    auto answer = laptop.setGoogleKey("  good-key-1\n");
+    CHECK(answer["translate"]["works"] == true);
+    CHECK(answer["speech"]["works"] == true);
+    CHECK(answer.dump().find("good-key") == std::string::npos);
+    auto key = phone.googleKey();
+    REQUIRE(key);
+    CHECK(key->key == "good-key-1");
+    auto status = *phone.status();
+    CHECK(status["speech"] == Json{{"used", 0}, {"limit", 3200000}});
+    CHECK(status["translation"] == Json{{"used", 12}, {"limit", 400000}});  // (it was tried)
+    CHECK(startsWith(jstr(status["googleKey"], "since"), "20"));
+    CHECK(status.dump().find("good-key") == std::string::npos);
+
+    // for those signed in, and nobody else
+    HttpTransport stranger(srv.url, "bogus");
+    CHECK(statusOf([&] { stranger.googleKey(); }) == 401);
+    CHECK(statusOf([&] { stranger.setGoogleKey("good-key-of-mine"); }) == 401);
+    CHECK(statusOf([&] { stranger.removeGoogleKey(); }) == 401);
+    CHECK(statusOf([&] { stranger.useGoogleKey("speech", 1); }) == 401);
+    httplib::Client raw(srv.url);
+    auto res = raw.Get("/api/v1/google-key", httplib::Headers{{"Authorization", "Bearer " + HttpTransport::login(srv.url, "bob", "pw", "raw")}});
+    REQUIRE(res);
+    CHECK(res->get_header_value("Cache-Control") == "no-store");
+
+    // one that Google does not know leaves the one there is; one for speech alone, or not from here, is taken
+    CHECK(statusOf([&] { phone.setGoogleKey("mistyped-key"); }) == 422);
+    CHECK(statusOf([&] { phone.setGoogleKey("two words"); }) == 400);
+    CHECK(statusOf([&] { phone.setGoogleKey(""); }) == 400);
+    CHECK(service->key() == "good-key-1");
+    speaks = false;
+    answer = phone.setGoogleKey("good-key-2");
+    CHECK(answer["speech"]["works"] == false);
+    CHECK(jstr(answer["speech"], "why").find("not enabled") != std::string::npos);
+    CHECK(laptop.googleKey()->key == "good-key-2");
+    CHECK(laptop.googleKey()->id != key->id);
+
+    // counted for each use by itself, for everyone together
+    service->setLimit(GoogleUse::Speech, 100);
+    CHECK((*laptop.useGoogleKey("speech", 60))["used"] == 60);
+    auto counted = *phone.useGoogleKey("speech", 40);
+    CHECK(counted == Json{{"key", laptop.googleKey()->id}, {"used", 100}, {"limit", 100}});
+    CHECK(statusOf([&] { laptop.useGoogleKey("speech", 1); }) == 429);
+    CHECK((*laptop.useGoogleKey("translate", 1))["limit"] == 400000);
+    CHECK((*laptop.useGoogleKey("speech", -40))["used"] == 60);
+    CHECK((*laptop.useGoogleKey("speech", -4000))["used"] == 0);
+    CHECK(statusOf([&] { laptop.useGoogleKey("speech", 0); }) == 400);
+    CHECK(statusOf([&] { laptop.useGoogleKey("speech", 20001); }) == 400);
+    CHECK(statusOf([&] { laptop.useGoogleKey("video", 1); }) == 400);
+    laptop.removeGoogleKey();
+    CHECK_FALSE(phone.googleKey());
+    CHECK(service->limit(GoogleUse::Speech) == 100);  // (the owner's, for the next key)
+    CHECK(readFile(dir / "translate.json").find("good-key") == std::string::npos);
+}
+
+TEST_CASE("Google's key: what ournotesd before 0.3.8 kept goes on")
+{
+    TempDir dir;
+    writeBytes(dir / "translate.json", "{\n  \"key\": \"old-key-of-before\",\n  \"monthlyLimit\": 1000\n}\n");
+    writeBytes(dir / "translate-usage.json", Json{{"month", nowIso().substr(0, 7)}, {"characters", 700}}.dump());
+    GoogleService service(dir.path, [](const std::string&, const std::string& text, const std::string&) { return GoogleService::Answer{text, "en"}; });
+    CHECK(service.configured());
+    CHECK(service.key() == "old-key-of-before");
+    CHECK(service.since().empty());
+    CHECK(service.limit(GoogleUse::Translate) == 1000);
+    CHECK(service.limit(GoogleUse::Speech) == 3200000);
+    CHECK(service.used(GoogleUse::Translate) == 700);
+    CHECK(service.used(GoogleUse::Speech) == 0);
+    service.count(GoogleUse::Speech, 2000);
+    CHECK(service.translate("motion", "de").text == "motion");
+    CHECK(service.used(GoogleUse::Translate) == 706);
+    CHECK(service.used(GoogleUse::Speech) == 2000);
+    service.setKey("another-one");  // the limit stays
+    CHECK(service.limit(GoogleUse::Translate) == 1000);
+    CHECK_FALSE(service.since().empty());
+#ifndef _WIN32
+    CHECK((fs::status(dir / "translate.json").permissions() & (fs::perms::group_all | fs::perms::others_all)) == fs::perms::none);
+#endif
+}
+
+TEST_CASE("Google's key: what Google says of one")
+{
+    httplib::Server google;
+    int status = 400;
+    std::string answer, key, path;
+    auto handler = [&](const httplib::Request& req, httplib::Response& res) {
+        key = req.get_header_value("X-goog-api-key");
+        path = req.target;
+        res.status = status;
+        res.set_content(answer, "application/json");
+    };
+    google.Post("/language/translate/v2", handler);
+    google.Get("/v1/voices", handler);
+    int port = google.bind_to_any_port("127.0.0.1");
+    std::thread thread([&] { google.listen_after_bind(); });
+    google.wait_until_ready();
+    const auto base = "http://127.0.0.1:" + std::to_string(port);
+    auto refusal = [&](bool speech) {
+        try {
+            speech ? askGoogleVoices(base, "secret-key") : (void)askGoogle(base, "secret-key", "a", "en");
+        } catch (const GoogleError& e) {
+            CHECK(std::string(e.what()).find("secret-key") == std::string::npos);
+            return std::pair{e.aboutKey, e.unknownKey};
+        }
+        FAIL("nothing was refused");
+        return std::pair{false, false};
+    };
+    auto says = [&](int code, const std::string& message, const std::string& reason) {
+        status = code;
+        answer = Json{{"error", {{"code", code}, {"message", message}, {"details", Json::array({Json{{"reason", reason}}})}}}}.dump();
+    };
+    for (bool speech : {false, true}) {
+        says(400, "API key not valid. Please pass a valid API key: secret-key", "API_KEY_INVALID");
+        CHECK(refusal(speech) == std::pair{true, true});
+        says(400, "API key expired. Please renew the API key.", "");
+        CHECK(refusal(speech) == std::pair{true, true});
+        says(403, "The provided API key has an IP address restriction.", "API_KEY_IP_ADDRESS_BLOCKED");
+        CHECK(refusal(speech) == std::pair{true, false});
+        says(403, "Cloud Text-to-Speech API has not been used in project 1 before or it is disabled.", "SERVICE_DISABLED");
+        CHECK(refusal(speech) == std::pair{true, false});
+        says(400, "Invalid Value", "");
+        CHECK(refusal(speech) == std::pair{false, false});
+        says(503, "The service is currently unavailable.", "");
+        CHECK(refusal(speech) == std::pair{false, false});
+    }
+    CHECK(key == "secret-key");
+    CHECK(path == "/v1/voices?languageCode=en-US");  // (the key is not in the address)
+    status = 200;
+    answer = R"({"voices":[]})";
+    CHECK_NOTHROW(askGoogleVoices(base, "secret-key"));
+    google.stop();
+    thread.join();
+    CHECK(statusOf([&] { askGoogleVoices(base, "secret-key"); }) == 502);  // (out of reach)
+}
+
+TEST_CASE("Google asked by a client itself: the key is fetched once, and anew when the server has another")
+{
+    TempDir dir;
+    ServerOptions opts;
+    opts.google = std::make_shared<GoogleService>(dir.path, [](const std::string&, const std::string& t, const std::string&) { return GoogleService::Answer{t, "en"}; });
+    TestServer srv(opts);
+    srv.store.createUser("alice", "pw");
+    SyncTarget target;
+    target.kind = "remote";
+    target.url = srv.url;
+    target.username = "alice";
+    target.token = HttpTransport::login(srv.url, "alice", "pw", "phone");
+    GoogleAccess google(target);
+    CHECK_FALSE(google.reserve(GoogleUse::Speech, 10));  // (no key)
+    opts.google->setKey("the-first-key");
+    CHECK(google.reserve(GoogleUse::Speech, 10) == "the-first-key");
+    CHECK(google.usage().used == 10);
+    CHECK(google.usage().limit == 3200000);
+    CHECK(opts.google->used(GoogleUse::Speech) == 10);
+    google.giveBack(GoogleUse::Speech, 4);
+    CHECK(google.usage().used == 6);
+    CHECK_FALSE(google.refused("the-first-key"));  // (there is no other)
+    opts.google->setKey("the-second-key");
+    CHECK(google.refused("the-first-key"));
+    CHECK(google.reserve(GoogleUse::Speech, 1) == "the-second-key");
+    opts.google->setKey("the-third-key");  // seen without Google's no
+    CHECK(GoogleAccess(target).reserve(GoogleUse::Translate, 1) == "the-third-key");
+    opts.google->setLimit(GoogleUse::Speech, 8);
+    CHECK(statusOf([&] { google.reserve(GoogleUse::Speech, 5); }) == 429);
+    // signed out: no longer
+    HttpTransport(srv.url, target.token).logout();
+    CHECK(statusOf([&] { google.reserve(GoogleUse::Speech, 1); }) == 401);
+    CHECK_FALSE(google.refused("the-third-key"));
+    CHECK_NOTHROW(google.giveBack(GoogleUse::Speech, 1));
 }
