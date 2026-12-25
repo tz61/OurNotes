@@ -15,6 +15,9 @@
 - Links into the library (`ournotes://…`), such as Claude gives, open the app from other apps: at the
   item, the note, the annotation, or the page of the PDF. What the phone does not have yet is synced
   first. Links between notes work as well
+- A link in a PDF shows first where it leads, as on the computer: the reference, the figure, or the
+  address on the web. A touch on that goes there, one elsewhere closes it. Then there is a way back to
+  where one was, and forward again, with the pages' numbers; also after a jump by the contents
 - Text is selected with one hand beyond what is in sight: held at the edge of the screen, the finger, or
   a handle, brings the page along, the faster the nearer to the edge
 

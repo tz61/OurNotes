@@ -49,6 +49,7 @@ qt_add_qml_module(ournotes_mobile
         qml/LanguageSheet.qml
         qml/LibraryPage.qml
         qml/LibraryPanel.qml
+        qml/LinkCard.qml
         qml/ItemPage.qml
         qml/EditPage.qml
         qml/FormulaDialog.qml

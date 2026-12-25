@@ -1461,9 +1461,159 @@ TEST_CASE("reader: finding, links, dark pages")
     auto linked = jstr(rig.lib.importAttachment(rig.library, file, ""), "key");
     rig.openPdf(linked);
     rig.touch(rig.at(100, 792 - 705));
+    REQUIRE(QTest::qWaitFor([&] { return rig.find("linkCard")->opacity() == 1; }));
+    rig.touch("linkCardWords");
     QTest::qWait(300);
     qreal top = rig.view()->property("topY").toReal();
     CHECK(top > rig.reader->pageTop(1));
+}
+
+struct WebHandler : QObject {  // in place of a browser
+    Q_OBJECT
+public:
+    QList<QUrl> asked;
+public slots:
+    void open(const QUrl& url) { asked << url; }
+};
+
+TEST_CASE("reader: a link shows first where it leads; followed, there is a way back, and forward again")
+{
+    Rig rig;
+    auto file = rig.dir / "linked.pdf";
+    writeLinkedPdf(file);  // "[1]" at (92..112, 77..97) on page 1 leads to the right column of page 3, at (320, 372)
+    auto text = readFile(file);  // and "Back to page" on page 2 to the web
+    const std::string dest = "/Dest [3 0 R /XYZ 0 792 null]";
+    REQUIRE(text.find(dest) != std::string::npos);
+    text.replace(text.find(dest), dest.size(), "/A << /S /URI /URI (https://example.org/a/paper) >>");
+    writeFileAtomic(file, text);
+    auto pdf = jstr(rig.lib.importAttachment(rig.library, file, ""), "key");
+    rig.openPdf(pdf);
+    auto* card = rig.find("linkCard");
+    auto* ways = rig.find("ways");
+    auto* glance = rig.find("glance");
+    auto topY = [&] { return rig.view()->property("topY").toReal(); };
+    auto open = [&] { return card->property("shown").toBool(); };
+    auto shows = [&] { return QTest::qWaitFor([&] { return open() && card->opacity() == 1; }); };
+    auto gone = [&] { return QTest::qWaitFor([&] { return !open() && !card->isVisible(); }); };
+    const QPoint link = rig.at(102, 87), bare = rig.at(300, 740);
+    const qreal start = topY();
+    CHECK_FALSE(ways->isVisible());
+
+    // a touch shows the entry of the right column, by the link and within the window; nothing moves
+    rig.touch(link);
+    REQUIRE(shows());
+    CHECK(topY() == start);
+    const qreal each = card->property("each").toReal();
+    CHECK(glance->property("contentX").toReal() / each == doctest::Approx(322).epsilon(0.03));
+    CHECK(glance->property("contentY").toReal() / each == doctest::Approx(372).epsilon(0.03));
+    CHECK(QTest::qWaitFor([&] { return !rig.reader->glanceImage(2).isNull(); }));
+    auto place = rig.place(card);
+    CHECK(place.top() > link.y());
+    CHECK(place.left() >= 0);
+    CHECK(place.right() <= rig.window->width());
+    CHECK(rig.find("linkCardWords")->property("text") == "Go to page 3");
+    rig.shot("link-card");
+    // moved about in it: neither followed nor closed
+    const auto middle = rig.place(glance).center().toPoint();
+    rig.drag(middle, middle + QPoint(0, 60));
+    CHECK(open());
+    CHECK(topY() == start);
+    CHECK(glance->property("contentY").toReal() / each < 365);
+    // a touch elsewhere closes it, and does nothing else
+    const bool bars = rig.view()->property("bars").toBool();
+    rig.touch(bare);
+    CHECK(gone());
+    QTest::qWait(300);
+    CHECK(rig.view()->property("bars").toBool() == bars);
+    CHECK(rig.reader->glanceImage(2).isNull());  // (let go)
+    CHECK(topY() == start);
+    // so does a scroll, and Back
+    rig.touch(link);
+    REQUIRE(shows());
+    rig.drag(bare, bare - QPoint(0, 60), 12, 120);
+    CHECK(gone());
+    rig.drag(bare - QPoint(0, 60), bare + QPoint(0, 40), 12, 120);
+    QTest::qWait(200);
+    rig.touch(rig.at(102, 87));
+    REQUIRE(shows());
+    rig.call("back");
+    CHECK(gone());
+    CHECK(rig.find("readerPage"));
+
+    // a touch on it goes there; the way back tells its page
+    const qreal from = topY();
+    QTest::qWait(450);  // (not the second of two taps)
+    rig.touch(rig.at(102, 87));
+    REQUIRE(shows());
+    rig.touch(rig.place(glance).center().toPoint());
+    CHECK(QTest::qWaitFor([&] { return topY() > rig.reader->pageTop(1); }));
+    const qreal there = topY();
+    CHECK(gone());
+    REQUIRE(QTest::qWaitFor([&] { return ways->opacity() == 1; }));
+    CHECK(rig.all("wayBack").size() == 1);
+    CHECK(rig.all("wayForward").isEmpty());
+    rig.shot("way-back");
+    rig.touch("wayBack");
+    CHECK(QTest::qWaitFor([&] { return topY() == doctest::Approx(from).epsilon(0.01); }));
+    CHECK(rig.all("wayBack").isEmpty());
+    rig.touch("wayForward");
+    CHECK(QTest::qWaitFor([&] { return topY() == doctest::Approx(there).epsilon(0.01); }));
+    CHECK(rig.all("wayForward").isEmpty());
+    // and as large as it was
+    QMetaObject::invokeMethod(rig.view(), "zoomAt", Q_ARG(QVariant, 200), Q_ARG(QVariant, 300), Q_ARG(QVariant, 2.5));
+    QTest::qWait(300);
+    CHECK_FALSE(rig.view()->property("fits").toBool());
+    rig.touch("wayBack");
+    CHECK(QTest::qWaitFor([&] { return rig.view()->property("fits").toBool() && topY() == doctest::Approx(from).epsilon(0.01); }));
+    rig.touch("wayForward");
+    CHECK(QTest::qWaitFor([&] { return rig.view()->property("zoom").toReal() == doctest::Approx(2.5).epsilon(0.01); }));
+    // a page gone to is one to come back from as well, and what was forward is no more
+    rig.touch("wayBack");
+    QTest::qWait(400);
+    if (!rig.view()->property("bars").toBool())  // (they went as it was scrolled)
+        rig.touch(bare);
+    REQUIRE(QTest::qWaitFor([&] { return rig.view()->property("bars").toBool() && rig.find("readerBar")->y() == 0; }));
+    CHECK(ways->isVisible());
+    rig.touch("readerMenu");
+    rig.waitOpened();
+    rig.touch("goToRow");
+    REQUIRE(QTest::qWaitFor([&] { return rig.find("pageNumber") && rig.find("pageNumber")->isVisible(); }));
+    rig.find("pageNumber")->setProperty("text", "2");
+    rig.accept();
+    CHECK(QTest::qWaitFor([&] { return rig.view()->property("page").toInt() == 1; }));
+    CHECK(QTest::qWaitFor([&] { return rig.all("wayBack").size() == 1 && rig.all("wayForward").isEmpty(); }));
+
+    // to the web: the address, and the browser only by a touch on that
+    WebHandler web;
+    QDesktopServices::setUrlHandler("https", &web, "open");
+    QTest::qWait(400);
+    rig.touch(rig.at(120, rig.reader->pageTop(1) + 87));
+    REQUIRE(shows());
+    CHECK(web.asked.isEmpty());
+    CHECK(rig.find("linkCardWords")->property("text") == "Open in the Browser");
+    rig.shot("link-card-web");
+    rig.touch("linkCardWords");
+    CHECK(web.asked == QList<QUrl>{QUrl("https://example.org/a/paper")});
+    CHECK(gone());
+    QDesktopServices::unsetUrlHandler("https");
+}
+
+TEST_CASE("reader: zoomed in, a link followed shows the column it leads to")
+{
+    Rig rig;
+    auto file = rig.dir / "linked.pdf";
+    writeLinkedPdf(file);
+    rig.openPdf(jstr(rig.lib.importAttachment(rig.library, file, ""), "key"));
+    QMetaObject::invokeMethod(rig.view(), "zoomAt", Q_ARG(QVariant, 0), Q_ARG(QVariant, 100), Q_ARG(QVariant, 1.5));
+    QTest::qWait(300);
+    REQUIRE(rig.at(330, 0).x() > rig.window->width());  // (the right column is not seen)
+    rig.touch(rig.at(102, 87));
+    REQUIRE(QTest::qWaitFor([&] { return rig.find("linkCard")->opacity() == 1; }));
+    rig.touch("linkCardWords");
+    CHECK(QTest::qWaitFor([&] {
+        const auto to = rig.at(330, rig.reader->pageTop(2) + 380);
+        return to.x() >= 0 && to.x() < rig.window->width() / 2 && to.y() > 0 && to.y() < rig.window->height() / 2;
+    }));
 }
 
 TEST_CASE("reader: a pen draws, and fingers then only scroll when the user says so")
@@ -3895,14 +4045,6 @@ TEST_CASE("reader: the bars leave while one reads, and only a tap brings them ba
     QTest::qWait(300);
     CHECK(rig.view()->property("page").toInt() == 22);
 }
-
-class WebHandler : public QObject {  // in place of a browser
-    Q_OBJECT
-public:
-    QList<QUrl> asked;
-public slots:
-    void open(const QUrl& u) { asked << u; }
-};
 
 // Touches, writing and changes at random, to find what breaks: nothing may crash or complain.
 // OURNOTES_FUZZ=<seed> OURNOTES_FUZZ_SECONDS=<60> OURNOTES_DEMO=<a library's directory, copied

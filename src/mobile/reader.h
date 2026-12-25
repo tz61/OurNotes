@@ -137,6 +137,11 @@ public:
     std::vector<QRectF> photosOf(int page) const;  // where its photos are, as far as is known (page points)
     int toneOf(int page, bool small, bool detail) const;  // the page colour its image was rendered for
 
+    // A glance at where a link leads: that page and the next one, at `scale` device pixels per
+    // point. -1: no more, what was drawn for it is let go.
+    Q_INVOKABLE void showGlance(int page, qreal scale);
+    QImage glanceImage(int page);  // with its annotations; null: not rendered yet
+
     // --- a finger or pen on the document -----------------------------------------------------
     // Down with a drawing tool, or on the selected annotation (to move it, or by its lower
     // right corner to resize it): true, and then move() and end(), or cancel().
@@ -145,6 +150,9 @@ public:
     Q_INVOKABLE void end();
     Q_INVOKABLE void cancel();
     Q_INVOKABLE bool tap(qreal x, qreal y, qreal reach);  // false: there was nothing there
+    // The link there, or the nearest within reach: {box} and {url}, or {page, x, y, left, width}: the
+    // place it leads to and the text there, from side to side. Empty: none.
+    Q_INVOKABLE QVariantMap linkAt(qreal x, qreal y, qreal reach) const;
     Q_INVOKABLE void selectWord(qreal x, qreal y);  // held
     Q_INVOKABLE void extendSelection(qreal x, qreal y);  // from that word on, either way, as far as there
     Q_INVOKABLE void moveSelectionEnd(bool first, qreal x, qreal y);
@@ -207,7 +215,8 @@ signals:
     void pageChanged(int page);  // its image; -1: all
     void smallChanged(int page);  // -1: all
     void goTo(qreal y);
-    void linkTapped(const QString& url);
+    void linkTapped(const QVariantMap& link);  // as linkAt() tells it
+    void glanceChanged(int page);
     void textWanted(qreal x, qreal y);
     void noteWanted(qreal x, qreal y);
     void pictureWanted(qreal x, qreal y);
@@ -280,8 +289,8 @@ private:
     int opening_ = 0;
     bool editable_ = false, dark_ = false;
     std::unique_ptr<pdf::Document> doc_;
-    std::unique_ptr<PageRenderer> renderer_, smallRenderer_;
-    std::map<int, Small> small_;
+    std::unique_ptr<PageRenderer> renderer_, smallRenderer_, glanceRenderer_;
+    std::map<int, Small> small_, glance_;
     struct {
         int first = 0, last = 0, width = 0;
     } smallShown_;  // as last asked for

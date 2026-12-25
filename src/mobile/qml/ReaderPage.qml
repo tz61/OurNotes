@@ -90,12 +90,56 @@ AppPage {
             zoomTo(x, y, zoom < fitZoom * 1.15 ? pageZoom * 2 : fitZoom)
         }
     }
+    // --- back to where a link was followed from, and forward again ---------------------------
+    property var behind: []
+    property var ahead: []
+    property bool offered: false  // the way back, also with the bars away: until one reads on
+    function here() { return { x: docX(0), y: topY, fits: fits, zoom: zoom / fitZoom, page: page } }
+    function leavePlace() {  // for another in it
+        behind = behind.slice(-99).concat([here()])
+        ahead = []
+        travel = 0
+        offered = true
+    }
+    function step(back) {
+        const from = back ? behind : ahead
+        if (from.length === 0)
+            return
+        const to = from[from.length - 1], now = here()
+        behind = back ? behind.slice(0, -1) : behind.concat([now])
+        ahead = back ? ahead.concat([now]) : ahead.slice(0, -1)
+        glide.stop()
+        zooming.stop()
+        takeUp(to)
+        travel = 0
+        offered = true
+    }
+    function takeUp(was) {
+        fits = was.fits
+        zoom = fits ? fitZoom : fitZoom * was.zoom
+        scrollTo(fits ? fitX : was.x * zoom + leftEdge, 6 + was.y * zoom)
+    }
+    function follow(link) {
+        card.close()
+        if (link.page === undefined) {
+            window.openAddress(link.url)
+            return
+        }
+        leavePlace()
+        // (zoomed in, the column may be beside what is seen)
+        const text = viewRect(Qt.rect(link.left, link.y, link.width, 0))
+        const seen = text.x >= clearLeft - 1 && text.x + text.width <= clearLeft + clear + 1
+        scrollTo(seen ? flick.contentX : flick.contentX + text.x - clearLeft, 6 + link.y * zoom - 24)
+    }
+
     // To an annotation or a place, as given with the page, once it is open
     function turnTo(where) {
         mark = where.mark ?? ""
         place = where.place ?? null
-        if (placed && (mark !== "" || place))
+        if (placed && (mark !== "" || place)) {
+            leavePlace()
             arrive()
+        }
     }
     function arrive() {
         const at = mark !== "" ? pdf.annotations.find(a => a.key === mark) : undefined
@@ -128,9 +172,7 @@ AppPage {
             back = null
             if (was) {
                 bars = was.bars
-                fits = was.fits
-                zoom = fits ? fitZoom : fitZoom * was.zoom
-                scrollTo(fits ? fitX : was.x * zoom + leftEdge, 6 + was.y * zoom)
+                takeUp(was)
                 look()
                 return
             }
@@ -151,6 +193,7 @@ AppPage {
         if (!placed)
             return
         topY = docY(bar.height)
+        card.close()
         show(false)
         settle.restart()
     }
@@ -178,6 +221,8 @@ AppPage {
         if (dy === 0)
             return
         travel += Math.abs(dy)
+        if (travel > 80)
+            offered = false
         if (travel > 80 && !needed)
             bars = false
     }
@@ -307,10 +352,10 @@ AppPage {
     Reader {
         id: pdf
         objectName: "reader"
-        onOpened: { view.placed = false; view.fits = true; view.lookForText(); Qt.callLater(view.refit) }
+        onOpened: { view.behind = []; view.ahead = []; view.placed = false; view.fits = true; view.lookForText(); Qt.callLater(view.refit) }
         onGoTo: y => view.goTo(y)
         onFailed: message => window.say(message)
-        onLinkTapped: url => window.openAddress(url)
+        onLinkTapped: link => card.show(link, view.viewRect(link.box))
         onTextWanted: (x, y) => dialog.ask(qsTr("Text on the Page"), "", qsTr("Text; formulas as $…$"),
             t => pdf.addText(x, y, t, 17 / view.zoom))  // as large as the app's own text is now
         onNoteWanted: (x, y) => dialog.ask(qsTr("Note"), "", qsTr("Comment"), t => pdf.addNote(x, y, t))
@@ -394,6 +439,8 @@ AppPage {
             scrollBy(event.key === Qt.Key_Up ? -120 : 120)
         else if (event.key === Qt.Key_Home || event.key === Qt.Key_End)
             scrollTo(flick.contentX, event.key === Qt.Key_Home ? 0 : flick.contentHeight)
+        else if ((event.key === Qt.Key_Left || event.key === Qt.Key_Right) && event.modifiers & Qt.ControlModifier)
+            step(event.key === Qt.Key_Left)
         else if (event.key === Qt.Key_Left || event.key === Qt.Key_Right)
             goToPage(Math.max(0, Math.min(pdf.pageCount - 1, page + (event.key === Qt.Key_Left ? -1 : 1))))
         else
@@ -417,7 +464,9 @@ AppPage {
     }
     // Back (the system's): what is open in the page first. True: something was
     function goBack() {
-        if (inkwell.shown && tools.shown)
+        if (card.shown)
+            card.close()
+        else if (inkwell.shown && tools.shown)
             inkwell.shown = false
         else if (finding)
             finding = false
@@ -484,6 +533,8 @@ AppPage {
                 glide.stop()
                 raise.stop()
                 zooming.stop()
+                away = card.shown
+                card.close()
                 if (pen)
                     penSeen = true
                 else if (pdf.tool !== Reader.Select && App.penOnly)
@@ -494,8 +545,11 @@ AppPage {
             onDrawEnded: pdf.end()
             onDrawCancelled: pdf.cancel()
             property bool toggles: false  // the bars, by the last tap
+            property bool away: false     // from the card of a link, which this touch has closed
             onTapped: (x, y) => {
                 toggles = false
+                if (away && pdf.linkAt(view.docX(x), view.docY(y), 10 / view.zoom).box === undefined)
+                    return
                 if (inkwell.shown) {
                     inkwell.shown = false
                     return
@@ -686,6 +740,14 @@ AppPage {
                 IconButton { name: "copy"; label: qsTr("Copy"); iconSize: 22; onClicked: { pdf.copySelection(); window.say(qsTr("Copied")) } }
             }
         }
+    }
+
+    LinkCard {
+        id: card
+        reader: pdf
+        room: Qt.rect(view.clearLeft, bar.height, view.clear, view.height - bar.height - Math.max(window.safeBottom, 8))
+        onFollowed: link => view.follow(link)
+        Connections { target: window; function onPopupChanged() { if (window.popup) card.close() } }
     }
 
     // a quick way through a long document: a grip at the side while it moves
@@ -965,6 +1027,53 @@ AppPage {
             Tool { objectName: "tool-picture"; kind: Reader.Picture; colored: false; name: "picture"; label: qsTr("Picture") }
         }
     }
+    Item {  // the way back to where a link was followed from, and forward again
+        id: ways
+        objectName: "ways"
+        readonly property bool shown: pdf.ready && view.behind.length + view.ahead.length > 0 && (view.bars || view.offered) && pdf.tool === Reader.Select
+            && !view.finding && !pdf.hasSelection && !view.choosing && !translation.shown && !card.shown
+        x: 12 + window.safeLeft
+        y: (tools.shown ? tools.y : view.height - Math.max(window.safeBottom, 8)) - height - 12
+        Behavior on y { NumberAnimation { duration: 240; easing.type: Easing.OutCubic } }
+        width: wayRow.width
+        height: 44
+        visible: opacity > 0
+        enabled: shown
+        opacity: shown ? 1 : 0
+        Behavior on opacity { NumberAnimation { duration: Theme.quick } }
+        Float { anchors.fill: parent; radius: 22 }
+        component Way: T.AbstractButton {
+            id: way
+            property bool back
+            property var to: undefined
+            visible: to !== undefined
+            implicitWidth: words.width + 46
+            implicitHeight: 44
+            focusPolicy: Qt.NoFocus
+            Accessible.name: (back ? qsTr("Back to page %1") : qsTr("Forward to page %1")).arg(to ? pdf.pageLabel(to.page) : "")
+            onClicked: view.step(back)
+            contentItem: Item {
+                opacity: way.down ? 0.5 : 1
+                Icon { x: way.back ? 12 : parent.width - 28; anchors.verticalCenter: parent.verticalCenter; name: way.back ? "back" : "next"; size: 16; color: Theme.accent }
+                Text {
+                    id: words
+                    x: way.back ? 32 : 14
+                    anchors.verticalCenter: parent.verticalCenter
+                    text: way.to ? qsTr("p. %1").arg(pdf.pageLabel(way.to.page)) : ""
+                    textFormat: Text.PlainText
+                    color: Theme.accent
+                    font.pixelSize: Theme.small
+                    font.weight: Font.DemiBold
+                }
+            }
+        }
+        Row {
+            id: wayRow
+            Way { objectName: "wayBack"; back: true; to: view.behind[view.behind.length - 1] }
+            Rectangle { visible: view.behind.length > 0 && view.ahead.length > 0; width: 1; height: 20; anchors.verticalCenter: parent.verticalCenter; color: Theme.line }
+            Way { objectName: "wayForward"; back: false; to: view.ahead[view.ahead.length - 1] }
+        }
+    }
     Item {  // the tool's colours, and how thick the pen is
         id: inkwell
         objectName: "colors"
@@ -1164,7 +1273,7 @@ AppPage {
         readonly property int wanted: pdf.pageOf(pageNumber.text.trim())
         ready: wanted >= 0
         writes: pageNumber
-        onAccepted: view.goToPage(wanted)
+        onAccepted: { view.leavePlace(); view.goToPage(wanted) }
         Field {
             id: pageNumber
             objectName: "pageNumber"
@@ -1219,8 +1328,9 @@ AppPage {
         pdf: pdf
         page: view.page
         place: view.topY + flick.height * 0.3 / view.zoom
-        onGoTo: y => view.goTo(y)
+        onGoTo: y => { view.leavePlace(); view.goTo(y) }
         onChoose: (key, y) => {
+            view.leavePlace()
             pdf.tool = Reader.Select
             view.goTo(y)
             pdf.select(key)

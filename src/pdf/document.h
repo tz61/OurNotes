@@ -143,6 +143,9 @@ public:
     // "[12]", "[3, 4]", "[5-7]" on a page as links to those entries of the document's numbered
     // references, found in its text: "#citation=12" their uri. `except`: none over these.
     std::vector<Link> citationLinks(int page, const std::vector<Link>& except = {});
+    // From where to where the text goes, across, at a place a link leads to (NaN: not said) and in the
+    // lines under it: of two columns, the one there. With a little room; without text, the page.
+    std::pair<float, float> textAcross(int page, float x, float y);
 
     Point pdfToPage(int page, Point p);
     Point pageToPdf(int page, Point p);

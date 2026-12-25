@@ -2741,6 +2741,7 @@ TEST_CASE("pdf view: while the slider moves, a picture's white is the paper, and
         return img.pixelColor((view.pageToViewport(0, {x, y}) * img.devicePixelRatio()).toPoint());
     };
     REQUIRE(QTest::qWaitFor([&] { return view.renderedPages() > 0 && shownAt(180, 200) == pageToneColor(true, 0); }));
+    QTest::qWait(500);  // (drawn at its own size: a colour may be one off in an image of another)
     const auto photo = shownAt(300, 200), own = shownAt(200, 480);
     for (int tone : {70, 20}) {  // lighter, and darker
         setPageTone(true, tone);
@@ -2753,8 +2754,8 @@ TEST_CASE("pdf view: while the slider moves, a picture's white is the paper, and
             const int paper = pageToneColor(true, tone).red();
             CHECK(std::abs(shownAt(30, 200).red() - paper) <= 2);
             CHECK(std::abs(shownAt(180, 200).red() - paper) <= 2);  // (the drawing's white: no block)
-            CHECK(shownAt(300, 200) == photo);
-            CHECK(shownAt(200, 480) == own);
+            CHECK(shownAt(300, 200).name().toStdString() == photo.name().toStdString());
+            CHECK(shownAt(200, 480).name().toStdString() == own.name().toStdString());
         }
     }
     setPageTone(true, 0);
