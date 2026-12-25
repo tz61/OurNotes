@@ -48,6 +48,7 @@ or `$XDG_DATA_HOME/ournotesd`), `~/Library/Application Support/ournotesd` (macOS
 | `serve [--host ADDR] [--port N] [--cert FILE --key FILE] [--max-upload-mb N] [--trusted-proxy ADDR]` | run the server (default `0.0.0.0:8642`, uploads up to 1024 MiB) |
 | `useradd NAME [--admin] [--password PW]` | create a user; prompts twice without echo, or reads one line from a pipe |
 | `passwd NAME [--password PW]` | change a password; revokes all of the user's tokens |
+| `tokens NAME`, `revoke-token NAME ID` | the devices signed in, when each was last here; one of them signed out |
 | `translate-key [--limit N \| --status \| --remove]` | a key of Google's Cloud Translation API, asked for without echo: see [Translations](#translations) |
 | `userdel NAME [--delete-libraries]` | delete a user (refused while they own libraries, unless the flag is given) |
 | `users` | list users |

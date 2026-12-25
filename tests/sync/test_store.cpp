@@ -51,6 +51,25 @@ TEST_CASE("store: users, passwords and tokens")
     CHECK_FALSE(store.userForToken(token));
     CHECK(store.userForToken(second) == "alice");
 
+    // one by its id, of that user alone; the others stay
+    store.createUser("bob", "pw");
+    auto third = store.createToken("alice", "Claude"), bobs = store.createToken("bob", "laptop");
+    std::string id;
+    for (auto& t : store.tokens("alice"))
+        if (t["device"] == "Claude")
+            id = jstr(t, "id");
+    CHECK_FALSE(store.revokeTokenById("bob", id));
+    CHECK_FALSE(store.revokeTokenById("alice", jstr(store.tokens("bob").at(0), "id")));
+    for (auto bad : {"", "%", "____________", "x"})
+        CHECK_FALSE(store.revokeTokenById("alice", bad));
+    CHECK_FALSE(store.revokeTokenById("alice", id.substr(0, 11)));
+    CHECK(store.userForToken(third) == "alice");
+    CHECK(store.revokeTokenById("alice", id));
+    CHECK_FALSE(store.userForToken(third));
+    CHECK_FALSE(store.revokeTokenById("alice", id));
+    CHECK(store.userForToken(second) == "alice");
+    CHECK(store.userForToken(bobs) == "bob");
+
     // A new password revokes all tokens.
     store.setPassword("alice", "n3w");
     CHECK_FALSE(store.checkPassword("alice", "s3cret"));

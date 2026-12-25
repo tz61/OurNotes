@@ -136,7 +136,7 @@ Limits: push ≤ 1000 objects and ≤ 64 MiB of JSON; `changes` returns at most
 ### `GET /info` (no auth)
 
 ```json
-{"server": "ournotesd", "version": "0.3.5", "api": 1}
+{"server": "ournotesd", "version": "0.3.6", "api": 1}
 ```
 
 ### `POST /login` (no auth)
@@ -145,7 +145,7 @@ Limits: push ≤ 1000 objects and ≤ 64 MiB of JSON; `changes` returns at most
 {"username": "alice", "password": "secret", "device": "laptop (OurNotes 0.1)"}
 ```
 → `{"token": "64 hex chars", "username": "alice"}`. Tokens do not expire; they
-are revoked by `/logout`, by a password change, or by deleting the user. After
+are revoked by `/logout`, by `ournotesd revoke-token`, by a password change, or by deleting the user. After
 10 failed attempts from one address within 10 minutes, logins from it get 429.
 
 ### `POST /logout`

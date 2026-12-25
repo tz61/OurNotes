@@ -118,7 +118,9 @@ PDFs' text is not offered; reading a PDF is.
    Only [Anthropic's addresses](https://platform.claude.com/docs/en/api/ip-addresses) need to
    get there; every customer of theirs has the same, so the token is what counts.
 
-3. A token for Claude alone: `sudo ournotesd token alice --device Claude`.
+3. A token for Claude alone: `sudo ournotesd token alice --device Claude`. `sudo ournotesd tokens
+   alice` lists it, and `sudo ournotesd revoke-token alice ID` takes it back; Claude is out within a
+   minute, your devices stay signed in.
 
 4. On claude.ai, *Settings → Connectors → Add custom connector*: the address
    `https://…/mcp`, and as the way to sign in *API key*, sent as *Authorization: Bearer*, with

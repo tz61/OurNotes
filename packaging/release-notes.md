@@ -1,23 +1,34 @@
 ## What's new
 
-**Translations through your own server**
+**Your library in Claude, on the web and the phone**
 
-- Give your `ournotesd` server a key of Google's Cloud Translation API (`ournotesd
-  translate-key`), and every device signed in to it translates with that: the key is in one
-  place and in no app. At most 480,000 characters a month unless you say otherwise, a little
-  less than Google gives for nothing. See `docs/server.md`
-- How much of it is used this month is in the phone's settings, and in *Storage and Sync Status*
-  on the phone and the computer
-- Without such a key each device translates by itself as before: iPhones and iPads (iOS 18 and
-  later) on the device, the others as Google Translate's own page does. Google refuses that way
-  for the phone apps and the Mac app; with the server's key they translate again
+- `ournotes-cli mcp --http` beside your own `ournotesd` server is a custom connector for Claude on
+  claude.ai and in the phone apps. It finds papers and adds them with their PDFs (arXiv IDs, DOIs),
+  reads PDFs and looks at their pages, writes notes, marks passages and figures, and files and tags
+- It changes notes, items' fields and annotations too. What was there before is kept on the server
+  (the last 200 changes), and Claude puts it back when you ask. It cannot delete, trash or replace
+  items and PDFs
+- Claude signs in with a token of its own. `ournotesd tokens` lists the devices signed in, and
+  `ournotesd revoke-token` signs one of them out without the others. See `docs/mcp.md`
 
-**Browser extension**
+**Claude on the computer**
 
-- Where a page goes is chosen in a tree: collections are closed until you open one with the
-  arrow before it, and a field finds one by its name. Until now all of them were one flat list
+- It sees the pages of a PDF, with figures, tables and scanned text; marks an area of a page; puts
+  a figure into a note as a picture; and changes an annotation's comment and colour
 
-The server is to be updated for translations; for everything else 0.2.4 will do.
+**Text boxes on a PDF's page**
+
+- A word longer than its box is broken into lines. On the phone it went on beside the box, on the
+  computer it was cut off. A box is as high as its text at least
+- A box that reaches beside the page is taken hold of there too, and boxes no longer leave the page
+
+**Command line**
+
+- `render` writes JPEG files too (`-o page.jpg`, `--fit`, `--most`), and `--json` tells what part of
+  the page it is. In a note's Markdown `![caption](pdf:KEY?page=3&area=x0,y0,x1,y1)` is a picture of
+  that place
+
+The server is to be updated for the token commands; sync itself works with 0.2.4 and later.
 
 ## Downloads
 

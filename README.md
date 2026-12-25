@@ -399,7 +399,8 @@ at it. Changes go out with the app's next sync, and an open app shows them withi
 **A chat with Claude** (the desktop app, or another MCP client) can use the library too:
 `ournotes-cli mcp` is a local MCP server that searches items, reads PDFs and notes, shows
 your highlights, cites and exports, and with `--write` writes notes, tags, files and
-marks passages. [docs/mcp.md](docs/mcp.md) shows how to add it to Claude.
+marks passages. Beside your own `ournotesd` server, `ournotes-cli mcp --http` does the same for
+Claude on the web and the phone. [docs/mcp.md](docs/mcp.md) shows how to add either to Claude.
 
 ## Architecture
 

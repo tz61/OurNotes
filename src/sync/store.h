@@ -58,6 +58,8 @@ public:
     std::optional<std::string> userForToken(const std::string& token);
     void revokeToken(const std::string& token);
     std::vector<Json> tokens(const std::string& username);  // {id, device, created, lastUsed}
+    // One of them by its id, as tokens() has it; false when the user has none with it.
+    bool revokeTokenById(const std::string& username, const std::string& id);
 
     // --- libraries -----------------------------------------------------------------
     std::vector<RemoteLibrary> libraries(const std::string& username);  // owned + shared
