@@ -14015,11 +14015,11 @@ TEST_CASE("read aloud: a voice that does not tell its words, one that is late, o
     second.setDocument(doc.get());
     QObject::connect(&second, &ReadAloud::failed, [&](const QString& message) { failure = message; });
     REQUIRE(second.startAt(0, QPointF(80, 191)));
-    auto* far = FakeSpeaker::last();
-    REQUIRE(!far->systems);
-    far->say(3);
+    auto* online = FakeSpeaker::last();
+    REQUIRE(!online->systems);
+    online->say(3);
     CHECK(second.text() == "text");
-    emit far->failed("the network is gone");
+    emit online->failed("the network is gone");
     CHECK(failure.isEmpty());
     CHECK(second.state() == ReadAloud::Reading);
     auto* own = FakeSpeaker::last();
