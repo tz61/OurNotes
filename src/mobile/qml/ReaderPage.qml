@@ -251,7 +251,12 @@ AppPage {
             const t = Math.min(frameTime, 0.05), all = view.viewRect(limits)
             // (what is left of it beyond the edge, and a little room)
             const down = all.y + all.height + 12 - (view.height - view.bottomEdge), up = bar.height + 12 - all.y
-            const right = all.x + all.width + view.beside - (view.clearLeft + view.clear), left = view.clearLeft + view.beside - all.x
+            // (to the end of a line, the finger is near the edge as well: only at the very edge does it go
+            // on to the next column)
+            const other = finger.x < view.clearLeft + 10 || finger.x > view.clearLeft + view.clear - 10
+            const page = pdf.pagePlace(pdf.pageAt(limits.y)), text = view.span.width > 0 ? view.span : page
+            const wide = other ? view.viewRect(Qt.rect(Math.min(text.x, limits.x), limits.y, Math.max(text.x + text.width, limits.x + limits.width) - Math.min(text.x, limits.x), 0)) : all
+            const right = wide.x + wide.width + view.beside - (view.clearLeft + view.clear), left = view.clearLeft + view.beside - wide.x
             const dx = vx > 0 ? Math.min(vx * t, Math.max(0, right)) : Math.max(vx * t, -Math.max(0, left))
             const dy = vy > 0 ? Math.min(vy * t, Math.max(0, down)) : Math.max(vy * t, -Math.max(0, up))
             if (dx === 0 && dy === 0)

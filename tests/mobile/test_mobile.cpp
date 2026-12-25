@@ -878,6 +878,17 @@ TEST_CASE("reader: a selecting finger held at the edge brings the page along, on
     CHECK(rig.at(100, 792).y() > rig.window->height() / 2);  // the page's end, not the next one's middle
     CHECK(rig.find("flick")->property("contentX").toReal() == doctest::Approx(left).epsilon(0.02));  // (the column stays)
     rig.shot("edge-down");
+    // at the end of a line the column stays; at the very edge the next one comes
+    auto flickX = [&] { return rig.find("flick")->property("contentX").toReal(); };
+    const int middle = rig.window->height() / 2;
+    move(QPoint(rig.window->width() - 16, middle));
+    QTest::qWait(300);
+    const qreal column = flickX();
+    CHECK(column == doctest::Approx(left).epsilon(0.03));
+    move(QPoint(rig.window->width() - 3, middle));
+    CHECK(QTest::qWaitFor([&] { return rig.at(320, 0).x() < rig.window->width() - 100; }, 5000));
+    move(QPoint(3, middle));
+    CHECK(QTest::qWaitFor([&] { return rig.at(60, 0).x() > 0; }, 5000));
     // up again, without lifting it
     move(QPoint(low.x(), rig.window->height() / 2));
     const qreal still = topY();
