@@ -133,6 +133,7 @@
 #include "gui/reader/translation_popup.h"
 #include "gui/update_check.h"
 #include "gui/translation.h"
+#include "gui/voice_trial.h"
 #include "sync/local_transport.h"
 
 using namespace on;
@@ -14321,6 +14322,39 @@ TEST_CASE("preferences: with which voice PDFs are read aloud, and a few words to
     with->setCurrentIndex(0);
     CHECK_FALSE(GoogleSpeaker::isWanted());
     CHECK(voice->isHidden());
+}
+
+TEST_CASE("preferences: closed while a voice is heard, being fetched or speaking")
+{
+    app();
+    Env env;
+    FakeSound::InTests sounds;
+    FakeVoices google;
+    GoogleSpeaker::maker = [] { return GoogleSpeaker::Access{[](int64_t) { return std::string("key"); }, [](int64_t) {}, [](auto&) { return false; }}; };
+    for (const bool speaking : {false, true}) {
+        CAPTURE(speaking);
+        google.holds = !speaking;
+        SyncController controller;
+        auto dialog = std::make_unique<PreferencesDialog>(&controller);
+        dialog->show();
+        auto* hear = dialog->findChild<QToolButton*>("readAloudTry");
+        REQUIRE(hear);
+        hear->click();
+        CHECK(hear->toolTip() == "Stop");
+        if (speaking)
+            REQUIRE(QTest::qWaitFor([&] { return FakeSound::last() && FakeSound::last()->played.size() == 1; }, 5000));
+        auto* sample = dialog->findChild<VoiceTrial*>();
+        REQUIRE(sample);
+        // (nothing of a window that is going away is told: its parts are gone by then)
+        int told = 0;
+        QObject::connect(sample, &VoiceTrial::changed, qApp, [&] { ++told; });
+        dialog->close();
+        dialog.reset();
+        CHECK(told == 0);
+        CHECK(FakeSound::last() == nullptr);
+        google.holds = false;
+        QTest::qWait(50);
+    }
 }
 
 TEST_CASE("sound: the samples of a WAV file, and files that are none")

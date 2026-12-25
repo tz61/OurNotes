@@ -4,6 +4,10 @@
     android:versionCode="-- %%INSERT_VERSION_CODE%% --"
     android:versionName="-- %%INSERT_VERSION_NAME%% --">
     <uses-permission android:name="android.permission.INTERNET" />
+    <!-- a PDF read aloud goes on behind other apps (ReadingService) -->
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE_MEDIA_PLAYBACK" />
+    <uses-permission android:name="android.permission.WAKE_LOCK" />
     <!-- the voices that read PDFs aloud (Voice.java) -->
     <queries>
         <intent>
@@ -47,7 +51,16 @@
             <meta-data
                 android:name="android.app.arguments"
                 android:value="-- %%INSERT_APP_ARGUMENTS%% --" />
+            <!-- (Qt would stop the program's threads as soon as it is not seen) -->
+            <meta-data
+                android:name="android.app.background_running"
+                android:value="true" />
         </activity>
+        <service
+            android:name="org.ournotes.ReadingService"
+            android:foregroundServiceType="mediaPlayback"
+            android:stopWithTask="true"
+            android:exported="false" />
         <!-- "Share" and "Open With" of other apps, for PDFs; links -->
         <activity
             android:name="org.ournotes.ShareActivity"

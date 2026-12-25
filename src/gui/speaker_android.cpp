@@ -52,6 +52,11 @@ void interrupted(JNIEnv*, jclass, jlong to)
     tell(to, [](Speaker* s) { emit s->interrupted(); });
 }
 
+void commanded(JNIEnv*, jclass, jlong to, jboolean play)
+{
+    tell(to, [play](Speaker* s) { emit s->commanded(play); });
+}
+
 bool makeKnown()
 {
     static const bool known = [] {
@@ -61,6 +66,7 @@ bool makeKnown()
             {"finished", "(JI)V", reinterpret_cast<void*>(finished)},
             {"failed", "(JZ)V", reinterpret_cast<void*>(failed)},
             {"interrupted", "(J)V", reinterpret_cast<void*>(interrupted)},
+            {"commanded", "(JZ)V", reinterpret_cast<void*>(commanded)},
         };
         QJniEnvironment env;
         return env.registerNativeMethods(kVoice, methods, int(std::size(methods)));
@@ -106,11 +112,13 @@ public:
     void setUse(Use use) override
     {
         if (voice_.isValid())
-            voice_.callMethod<void>("use", "(Z)V", jboolean(use == Use::Reading));
+            voice_.callMethod<void>("use", "(ILjava/lang/String;)V", jint(use), QJniObject::fromString(title_).object<jstring>());
     }
+    void setTitle(const QString& title) override { title_ = title; }
 
 private:
     jlong number_ = 0;
+    QString title_;
     QJniObject voice_;
 };
 

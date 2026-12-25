@@ -177,10 +177,6 @@ Reader::Reader(QObject* parent) : QObject(parent), model_(this), main_(kPageCach
         connect(app, &QGuiApplication::applicationStateChanged, this, [this](Qt::ApplicationState state) {
             if (state != Qt::ApplicationActive && placeTimer_.isActive())
                 sharePlace();  // (the system may end it while it is away)
-#ifdef Q_OS_ANDROID
-            if (state == Qt::ApplicationSuspended)
-                readAloud_->pause();  // (nothing of the app runs behind others; iOS lets what is heard go on)
-#endif
             behind_ = state == Qt::ApplicationSuspended;
             heard_ = -1;
             // (the system ends it the sooner the more it holds; the textures go with the window's
