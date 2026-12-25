@@ -20,20 +20,24 @@ class Sound;
 class GoogleSpeaker : public Speaker {
     Q_OBJECT
 public:
-    // Where the key is, and who counts for all devices. Set by the program; called in other
-    // threads, and what they throw (an Error) ends the reading with this voice
+    // Who has the key, and counts for all devices: the server that is synced with (sync::GoogleAccess).
+    // Called in other threads; what they throw (an Error) ends the reading with this voice
     struct Access {
-        std::function<bool()> there;               // is there a key? At once, as far as is known
-        std::function<std::string(bool anew)> key;  // anew: Google did not take the one before
-        std::function<void(int64_t characters)> reserve;
+        // The key to ask Google with, so many characters counted; empty: there is none
+        std::function<std::string(int64_t characters)> reserve;
+        std::function<void(int64_t characters)> giveBack;   // nothing came of it
+        std::function<bool(const std::string& key)> refused;  // by Google. True: there is another by now
     };
-    static Access access;
-    static std::string origin;  // of Google's service; another for tests
+    static std::function<Access()> maker;  // for tests: another in its place
+
+    // Is there a key? At once, as far as is known; look() asks the server, and
+    // AppContext::googleVoicesChanged() tells of a change. sometimes: not if it was asked just now
+    static bool isAvailable();
+    static void look(bool sometimes = false);
 
     // The settings: with it if there is a key, or always the system's
     static bool isWanted();
     static void setWanted(bool wanted);
-    static bool isAvailable() { return access.there && access.there(); }
     // The voice for a language: its name ("en-US-Wavenet-F"); empty: none for that language. One is
     // chosen for English of whatever country: a paper does not say of which it is
     static QString voiceFor(const QString& language);
@@ -50,6 +54,7 @@ public:
     ~GoogleSpeaker() override;
 
     bool isSystems() const override { return false; }
+    bool isStale() const override;  // another server is in use by now
     void say(int id, const QString& text, const QString& language, double rate) override;
     void stop() override;
     int lettersAhead() const override { return 260; }

@@ -16,7 +16,7 @@ std::shared_ptr<Speaker> Speaker::shared()
     if (!maker && !google)
         return systems();
     auto speaker = g_shared.lock();
-    if (!speaker)
+    if (!speaker || speaker->isStale())
         g_shared = speaker = maker ? maker() : std::make_unique<GoogleSpeaker>();
     return speaker;
 }

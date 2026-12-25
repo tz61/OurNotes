@@ -32,7 +32,6 @@ public:
     Q_INVOKABLE void choose(const QString& language, const QString& code);  // and it is heard
     Q_INVOKABLE void chooseDevice();
     Q_INVOKABLE void hush() { trial_.stop(); }
-    Q_INVOKABLE void look() { tell(); }  // whether there is a key by now
 
 signals:
     void changed();

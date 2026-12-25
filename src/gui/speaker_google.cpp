@@ -1,5 +1,7 @@
 #include "gui/speaker_google.h"
 
+#include <QCoreApplication>
+#include <QElapsedTimer>
 #include <QLocale>
 
 #include <algorithm>
@@ -7,6 +9,7 @@
 #include <list>
 #include <map>
 #include <mutex>
+#include <optional>
 #include <set>
 #include <thread>
 
@@ -15,17 +18,53 @@
 #include "gui/app_context.h"
 #include "gui/common.h"
 #include "gui/sound.h"
+#include "gui/translation.h"
+#include "sync/google_access.h"
+#include "sync/http_transport.h"
 
 namespace on::gui {
 
-GoogleSpeaker::Access GoogleSpeaker::access;
-std::string GoogleSpeaker::origin = "https://texttospeech.googleapis.com";
+std::function<GoogleSpeaker::Access()> GoogleSpeaker::maker;
 
 namespace {
 constexpr int kThreads = 2;
 constexpr size_t kKept = 60;  // sentences; some hundred kilobytes each at most
 constexpr const char* kVoice = "/readAloud/voice";    // "system", else Google's if there is a key
 constexpr const char* kVoices = "/readAloud/voices";  // of Google's: {"en": "en-US-Wavenet-F"}
+constexpr const char* kServer = "/readAloud/server";  // {"url", "key"}: whether that one had a key when it was asked last
+
+// The server that is synced with, if it is one that can have a key
+std::optional<SyncTarget> serverInUse()
+{
+    auto* ctx = AppContext::tryGet();
+    auto target = ctx ? ctx->config().activeTarget() : std::nullopt;
+    return target && target->kind == "remote" ? target : std::nullopt;
+}
+
+void remember(const std::string& url, bool key)
+{
+    auto* ctx = AppContext::tryGet();
+    if (!ctx)
+        return;
+    const Json now = {{"url", url}, {"key", key}};
+    if (ctx->config().get(kServer, Json()) == now)
+        return;
+    ctx->config().set(kServer, now);
+    ctx->config().save();
+    emit ctx->googleVoicesChanged();
+}
+
+GoogleSpeaker::Access accessNow()
+{
+    if (GoogleSpeaker::maker)
+        return GoogleSpeaker::maker();
+    auto server = serverInUse();
+    if (!server)
+        return {};
+    auto google = std::make_shared<sync::GoogleAccess>(*server);
+    return {[google](int64_t n) { return google->reserve(sync::GoogleUse::Speech, n).value_or(std::string()); },
+            [google](int64_t n) { google->giveBack(sync::GoogleUse::Speech, n); }, [google](const std::string& key) { return google->refused(key); }};
+}
 } // namespace
 
 // Fetches sentences in threads of its own. They may outlive the speaker: one that waits for Google
@@ -46,9 +85,9 @@ struct GoogleSpeaker::Shop : std::enable_shared_from_this<Shop> {
     std::map<std::string, Good> goods;
     std::deque<std::string> order;  // of the goods, the oldest first
     int threads = 0, idle = 0;
-    std::string key;
-    const Access access = GoogleSpeaker::access;
-    const std::string origin = GoogleSpeaker::origin;
+    const Access access = accessNow();
+    const std::optional<SyncTarget> server = maker ? std::nullopt : serverInUse();
+    const std::string origin = sync::googleAddresses().speech;
 
     static std::string nameOf(const Request& r) { return r.voice + "|" + std::to_string(r.rate) + "|" + r.text; }
 
@@ -109,32 +148,58 @@ struct GoogleSpeaker::Shop : std::enable_shared_from_this<Shop> {
 
     formats::Speech ask(formats::SpeechService& service, const Request& request)
     {
-        std::string with;
-        {
-            std::lock_guard lock(mutex);
-            with = key;
-        }
-        if (with.empty())
-            with = access.key(false);
-        if (access.reserve)
-            access.reserve(formats::speechCharacters(request));
-        formats::Speech speech;
-        try {
-            speech = service.ask(with, request);
-        } catch (const formats::SpeechError& e) {
-            if (e.kind != formats::SpeechError::Key)
+        const auto n = formats::speechCharacters(request);
+        for (bool again = false;; again = true) {
+            const auto key = access.reserve ? access.reserve(n) : std::string();
+            if (key.empty()) {
+                if (server)
+                    QMetaObject::invokeMethod(qApp, [url = server->url] { remember(url, false); }, Qt::QueuedConnection);
+                throw Error(ss(tr("Your server has no key for Google's voices.")));
+            }
+            try {
+                return service.ask(key, request);
+            } catch (const formats::SpeechError& e) {
+                access.giveBack(n);
+                // (another device may have given the server a new one meanwhile)
+                if (again || e.kind != formats::SpeechError::Key || !access.refused(key))
+                    throw;
+            } catch (...) {
+                access.giveBack(n);
                 throw;
-            const auto anew = access.key(true);  // (another device may have set a new one)
-            if (anew == with)
-                throw;
-            with = anew;
-            speech = service.ask(with, request);
+            }
         }
-        std::lock_guard lock(mutex);
-        key = with;
-        return speech;
     }
 };
+
+bool GoogleSpeaker::isAvailable()
+{
+    if (maker)
+        return true;
+    const auto server = serverInUse();
+    if (!server)
+        return false;
+    const auto known = AppContext::get().config().get(kServer, Json());
+    return known.is_object() && jstr(known, "url") == server->url && known.value("key", false);
+}
+
+void GoogleSpeaker::look(bool sometimes)
+{
+    static QElapsedTimer since;
+    static std::string asked;
+    const auto server = maker ? std::nullopt : serverInUse();
+    if (!server || (sometimes && asked == server->url && since.isValid() && since.elapsed() < 10 * 60 * 1000))
+        return;
+    asked = server->url;
+    since.start();
+    std::thread([server = *server] {
+        try {
+            const auto status = sync::HttpTransport(server.url, server.token, server.verifyTls).status();
+            const bool key = status && speechAllowance(*status);
+            QMetaObject::invokeMethod(qApp, [url = server.url, key] { remember(url, key); }, Qt::QueuedConnection);
+        } catch (const std::exception&) {  // (out of reach: as it was)
+        }
+    }).detach();
+}
 
 bool GoogleSpeaker::isWanted()
 {
@@ -231,6 +296,14 @@ QString GoogleSpeaker::sampleOf(const QString& language)
     };
     const auto it = samples.find(primaryOf(qs(formats::speechLanguage(ss(language)))));
     return it != samples.end() ? QString::fromUtf8(it->second) : QString("1, 2, 3, 4, 5.");  // (said in any language)
+}
+
+bool GoogleSpeaker::isStale() const
+{
+    if (maker)
+        return false;
+    const auto now = serverInUse();
+    return !now || !shop_->server || now->url != shop_->server->url || now->token != shop_->server->token;
 }
 
 GoogleSpeaker::GoogleSpeaker() : shop_(std::make_shared<Shop>()), sound_(Sound::create())

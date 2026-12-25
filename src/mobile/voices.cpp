@@ -1,5 +1,6 @@
 #include "mobile/voices.h"
 
+#include "gui/app_context.h"
 #include "gui/speaker_google.h"
 
 namespace on::mobile {
@@ -10,6 +11,8 @@ Voices::Voices(QObject* parent) : QObject(parent)
 {
     connect(&trial_, &gui::VoiceTrial::changed, this, &Voices::tell);
     connect(&trial_, &gui::VoiceTrial::failed, this, &Voices::failed);
+    connect(&gui::AppContext::get(), &gui::AppContext::googleVoicesChanged, this, &Voices::tell);
+    GoogleSpeaker::look();
 }
 
 void Voices::tell()

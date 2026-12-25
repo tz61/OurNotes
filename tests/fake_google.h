@@ -15,6 +15,7 @@
 #include "core/json.h"
 #include "gui/sound.h"
 #include "gui/speaker_google.h"
+#include "sync/google_service.h"
 
 // A sound whose time the test tells
 class FakeSound : public on::gui::Sound {
@@ -49,7 +50,7 @@ public:
 };
 
 // Google's service, as it answers: the sound is the text itself, a word begins every second
-struct FakeGoogle {
+struct FakeVoices {
     httplib::Server server;
     std::thread thread;
     std::mutex mutex;
@@ -58,9 +59,10 @@ struct FakeGoogle {
     std::vector<on::Json> bodies;
     std::string good = "key";
     std::atomic<bool> holds{false};
+    std::string before;
     int port = 0;
 
-    FakeGoogle()
+    FakeVoices()
     {
         server.Post("/v1beta1/text:synthesize", [this](const httplib::Request& q, httplib::Response& a) {
             while (holds)
@@ -94,15 +96,15 @@ struct FakeGoogle {
         port = server.bind_to_any_port("127.0.0.1");
         thread = std::thread([this] { server.listen_after_bind(); });
         server.wait_until_ready();
-        on::gui::GoogleSpeaker::origin = "http://127.0.0.1:" + std::to_string(port);
+        before = std::exchange(on::sync::googleAddresses().speech, "http://127.0.0.1:" + std::to_string(port));
     }
-    ~FakeGoogle()
+    ~FakeVoices()
     {
         holds = false;
         server.stop();
         thread.join();
-        on::gui::GoogleSpeaker::origin = "https://texttospeech.googleapis.com";
-        on::gui::GoogleSpeaker::access = {};
+        on::sync::googleAddresses().speech = before;
+        on::gui::GoogleSpeaker::maker = nullptr;
     }
     size_t count()
     {

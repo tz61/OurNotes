@@ -30,11 +30,14 @@ struct Translated {
 };
 using Translate = std::function<formats::Translation(const std::string& text, const std::string& target)>;
 // What translates, as things are now (to be called on the main thread, the result on another):
-// the ournotesd server in use, if it has a key for that, so that every device gives the same;
-// where it has none or is out of reach, `otherwise`: Google Translate as its own page asks it,
-// unless told.
+// Google, asked by this device with the key of the ournotesd server in use, so that every device
+// gives the same; where Google does not take that key from here or is out of reach from here, the
+// server asks it; where the server has no key or is out of reach, `otherwise`: Google Translate as
+// its own page asks it, unless told.
 Translate usualTranslate(Translate otherwise = {});
-// What the server in use has translated this month with its key, of what it may
+// The server has another key, or none: what was found out about the one before no longer holds.
+void googleKeyChanged();
+// What was translated, or read aloud, this month with the server's key by all its devices, of what may be
 struct TranslationAllowance {
     qint64 used = 0, limit = 0;  // characters
     double part() const { return limit > 0 ? double(used) / double(limit) : used > 0 ? 1 : 0; }
@@ -42,6 +45,7 @@ struct TranslationAllowance {
     static QString startsAnew();  // the day it does: "1 January"
 };
 std::optional<TranslationAllowance> translationAllowance(const Json& status);  // of its /status; none: it has no key
+std::optional<TranslationAllowance> speechAllowance(const Json& status);
 
 // Goes online: from a worker thread. What is in `target` already is translated into `other`
 // (empty: there is none).

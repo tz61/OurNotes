@@ -4,6 +4,7 @@
 #include <chrono>
 
 #include "core/hash.h"
+#include "core/login_link.h"
 
 namespace on::sync {
 
@@ -31,6 +32,12 @@ CREATE TABLE IF NOT EXISTS tokens (
     last_used  TEXT
 );
 CREATE INDEX IF NOT EXISTS tokens_username ON tokens(username);
+CREATE TABLE IF NOT EXISTS login_codes (
+    code_hash TEXT PRIMARY KEY,
+    username  TEXT NOT NULL,
+    made_with TEXT NOT NULL DEFAULT '',  -- the hash of the token of the device that asked for it
+    expires   INTEGER NOT NULL           -- seconds since 1970
+);
 CREATE TABLE IF NOT EXISTS libraries (
     uid     TEXT PRIMARY KEY,
     name    TEXT NOT NULL,
@@ -244,12 +251,7 @@ void deleteLibraryRows(sql::Db& db, const std::string& uid)
 
 bool isValidUsername(const std::string& name)
 {
-    if (name.empty() || name.size() > 64)
-        return false;
-    return std::all_of(name.begin(), name.end(), [](char c) {
-        return (c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') || c == '_' || c == '.' ||
-               c == '-';
-    });
+    return isUserName(name);
 }
 
 Store::Store(const fs::path& root, bool wal) : root_(root)
@@ -334,6 +336,7 @@ void Store::setPassword(const std::string& username, const std::string& password
     db_.run("UPDATE users SET pw_salt = ?, pw_hash = ?, iterations = ? WHERE username = ?", salt, hash,
             kPasswordIterations, username);
     db_.run("DELETE FROM tokens WHERE username = ?", username);
+    db_.run("DELETE FROM login_codes WHERE username = ?", username);
     txn.commit();
 }
 
@@ -352,6 +355,7 @@ void Store::deleteUser(const std::string& username, bool deleteOwnedLibraries)
     for (auto& uid : owned)
         deleteLibraryRows(db_, uid);
     db_.run("DELETE FROM tokens WHERE username = ?", username);
+    db_.run("DELETE FROM login_codes WHERE username = ?", username);
     db_.run("DELETE FROM members WHERE username = ?", username);
     db_.run("DELETE FROM users WHERE username = ?", username);
     txn.commit();
@@ -408,21 +412,67 @@ bool Store::checkPassword(const std::string& username, const std::string& passwo
     return constantTimeEquals(hashPassword(password, *salt, iterations), *hash);
 }
 
-std::string Store::createToken(const std::string& username, const std::string& device)
+static std::string addToken(sql::Db& db, const std::string& username, const std::string& device)
 {
     auto dev = trim(device);
     if (dev.size() > kMaxDeviceBytes)
         dev.resize(kMaxDeviceBytes);
     auto token = randomToken(32);
     auto now = nowIso();
+    db.run("INSERT INTO tokens (token_hash, username, device, created, last_used) VALUES (?, ?, ?, ?, ?)",
+           sha256Hex(token), username, dev, now, now);
+    return token;
+}
 
+std::string Store::createToken(const std::string& username, const std::string& device)
+{
     std::lock_guard lock(mutex_);
     Txn txn(db_, true);
     requireUser(username);
-    db_.run("INSERT INTO tokens (token_hash, username, device, created, last_used) VALUES (?, ?, ?, ?, ?)",
-            sha256Hex(token), username, dev, now, now);
+    auto token = addToken(db_, username, device);
     txn.commit();
     return token;
+}
+
+std::string Store::createLoginCode(const std::string& username, const std::string& madeWith)
+{
+    auto code = randomToken(16);  // (128 bits: not to be found by trying in ten minutes, or in ten thousand years)
+    const auto now = isoToEpoch(nowIso());
+    std::lock_guard lock(mutex_);
+    Txn txn(db_, true);
+    requireUser(username);
+    db_.run("DELETE FROM login_codes WHERE expires <= ?", now);
+    db_.run("DELETE FROM login_codes WHERE username = ?1 AND code_hash NOT IN"
+            " (SELECT code_hash FROM login_codes WHERE username = ?1 ORDER BY expires DESC, rowid DESC LIMIT ?2)",
+            username, kMostLoginCodes - 1);
+    db_.run("INSERT INTO login_codes (code_hash, username, made_with, expires) VALUES (?, ?, ?, ?)", sha256Hex(code), username,
+            madeWith.empty() ? std::string() : sha256Hex(madeWith), now + kLoginCodeSeconds);
+    txn.commit();
+    return code;
+}
+
+std::optional<Store::SignedIn> Store::useLoginCode(const std::string& code, const std::string& device)
+{
+    if (code.empty() || code.size() > 128)
+        return std::nullopt;
+    const auto hash = sha256Hex(code);
+    std::lock_guard lock(mutex_);
+    Txn txn(db_, true);  // (of two that come with it at once, one gets in)
+    std::string username;
+    int64_t expires = 0;
+    {
+        auto st = db_.query("SELECT username, expires FROM login_codes WHERE code_hash = ?", hash);
+        if (!st.step())
+            return std::nullopt;
+        username = st.str(0);
+        expires = st.i64(1);
+    }
+    db_.run("DELETE FROM login_codes WHERE code_hash = ?", hash);
+    std::optional<SignedIn> out;
+    if (expires > isoToEpoch(nowIso()))
+        out = SignedIn{username, addToken(db_, username, device)};
+    txn.commit();
+    return out;
 }
 
 std::optional<std::string> Store::userForToken(const std::string& token)
@@ -449,7 +499,11 @@ std::optional<std::string> Store::userForToken(const std::string& token)
 void Store::revokeToken(const std::string& token)
 {
     std::lock_guard lock(mutex_);
-    db_.run("DELETE FROM tokens WHERE token_hash = ?", sha256Hex(token));
+    Txn txn(db_, true);
+    const auto hash = sha256Hex(token);
+    db_.run("DELETE FROM login_codes WHERE made_with = ?", hash);
+    db_.run("DELETE FROM tokens WHERE token_hash = ?", hash);
+    txn.commit();
 }
 
 std::vector<Json> Store::tokens(const std::string& username)
@@ -471,7 +525,10 @@ bool Store::revokeTokenById(const std::string& username, const std::string& id)
         return false;
     if (!db_.scalarInt("SELECT 1 FROM tokens WHERE username = ? AND substr(token_hash, 1, 12) = ?", username, id))
         return false;
+    Txn txn(db_, true);
+    db_.run("DELETE FROM login_codes WHERE username = ? AND substr(made_with, 1, 12) = ?", username, id);
     db_.run("DELETE FROM tokens WHERE username = ? AND substr(token_hash, 1, 12) = ?", username, id);
+    txn.commit();
     return true;
 }
 

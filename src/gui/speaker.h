@@ -24,6 +24,7 @@ public:
     static std::shared_ptr<Speaker> shared();
     static std::shared_ptr<Speaker> systems();  // when that one fails and is not the system's
     virtual bool isSystems() const { return true; }
+    virtual bool isStale() const { return false; }  // another is to be made in its place
     // For tests: others in their place
     static std::function<std::unique_ptr<Speaker>()> maker, systemsMaker;
 

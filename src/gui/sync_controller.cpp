@@ -14,6 +14,7 @@
 #include "ournotes/version.h"
 #include "gui/app_context.h"
 #include "gui/common.h"
+#include "gui/speaker_google.h"
 #include "sync/change_watcher.h"
 #include "sync/http_transport.h"
 #include "sync/local_transport.h"
@@ -245,6 +246,8 @@ void SyncController::ended(bool ok, const QString& summary, const std::optional<
     AppContext::get().endOwnWrites();
     AppContext::get().library().notifyRefresh();
     emit AppContext::get().syncFinished();
+    if (ok)
+        GoogleSpeaker::look(true);  // (another device may have given the server a key)
     emit finished(ok, summary);
     if (files)
         emit filesDownloaded();

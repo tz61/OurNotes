@@ -4999,8 +4999,8 @@ TEST_CASE("settings: with which voice PDFs are read aloud: this device's, or for
     rig.call("back");
     QTest::qWait(450);
 
-    FakeGoogle google;
-    gui::GoogleSpeaker::access = {[] { return true; }, [](bool) { return std::string("key"); }, {}};
+    FakeVoices google;
+    gui::GoogleSpeaker::maker = [] { return gui::GoogleSpeaker::Access{[](int64_t) { return std::string("key"); }, [](int64_t) {}, [](auto&) { return false; }}; };
     auto* row = open();
     CHECK(row->isEnabled());
     CHECK(row->property("value").toString() == "Google, US F");

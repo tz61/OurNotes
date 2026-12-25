@@ -10,6 +10,8 @@
 
 #include "gui/app_context.h"
 #include "gui/common.h"
+#include "gui/speaker_google.h"
+#include "sync/google_access.h"
 #include "sync/http_transport.h"
 
 namespace on::gui {
@@ -106,12 +108,97 @@ QString TranslationAllowance::startsAnew()
     return QLocale(QLocale::English).toString(QDate(today.year(), today.month(), 1).addMonths(1), "d MMMM");
 }
 
-std::optional<TranslationAllowance> translationAllowance(const Json& status)
+static std::optional<TranslationAllowance> allowance(const Json& status, const char* use)
 {
-    if (!status.is_object() || !status.contains("translation") || !status["translation"].is_object())
+    if (!status.is_object() || !status.contains(use) || !status[use].is_object())
         return std::nullopt;
-    auto& t = status["translation"];
+    auto& t = status[use];
     return TranslationAllowance{(qint64)jint(t, "used"), (qint64)jint(t, "limit")};
+}
+
+std::optional<TranslationAllowance> translationAllowance(const Json& status) { return allowance(status, "translation"); }
+std::optional<TranslationAllowance> speechAllowance(const Json& status) { return allowance(status, "speech"); }
+
+namespace {
+
+using Clock = std::chrono::steady_clock;
+
+// Servers that are not asked (for something) again for a while
+class Pause {
+public:
+    bool over(const std::string& url)
+    {
+        std::lock_guard lock(mutex_);
+        auto it = until_.find(url);
+        return it == until_.end() || Clock::now() >= it->second;
+    }
+    void begin(const std::string& url, std::chrono::seconds time)
+    {
+        std::lock_guard lock(mutex_);
+        until_[url] = Clock::now() + time;
+    }
+    void end()
+    {
+        std::lock_guard lock(mutex_);
+        until_.clear();
+    }
+
+private:
+    std::mutex mutex_;
+    std::map<std::string, Clock::time_point> until_;
+};
+
+Pause& noKeyThere()  // or out of reach
+{
+    static Pause p;
+    return p;
+}
+Pause& notFromHere()  // the server has no key, Google does not take it from here, or is not reached
+{
+    static Pause p;
+    return p;
+}
+
+// Google asked by this device, with the server's key. nullopt: the server is to do it.
+std::optional<formats::Translation> askGoogleHere(const SyncTarget& server, const std::string& text, const std::string& target)
+{
+    if (!notFromHere().over(server.url))
+        return std::nullopt;
+    sync::GoogleAccess google(server);
+    const auto n = sync::googleCharacters(text);
+    for (int tries = 0; tries < 2; ++tries) {
+        auto key = google.reserve(sync::GoogleUse::Translate, n);
+        if (!key)
+            break;
+        try {
+            auto answer = sync::askGoogle(sync::googleAddresses().translate, *key, text, target);
+            formats::Translation t;
+            t.text = answer.text;
+            t.source = answer.source;
+            t.target = target;
+            return t;
+        } catch (const sync::GoogleError& e) {
+            google.giveBack(sync::GoogleUse::Translate, n);
+            if (!e.aboutKey)
+                return std::nullopt;
+            if (!google.refused(*key))
+                break;
+        } catch (const sync::SyncError&) {
+            google.giveBack(sync::GoogleUse::Translate, n);
+            break;
+        }
+    }
+    notFromHere().begin(server.url, std::chrono::minutes(10));
+    return std::nullopt;
+}
+
+} // namespace
+
+void googleKeyChanged()
+{
+    noKeyThere().end();
+    notFromHere().end();
+    GoogleSpeaker::look();
 }
 
 Translate usualTranslate(Translate otherwise)
@@ -123,22 +210,12 @@ Translate usualTranslate(Translate otherwise)
     if (!server || server->kind != "remote")
         return otherwise;
     return [server = *server, otherwise](const std::string& text, const std::string& target) {
-        // One that has no key, or is out of reach, is not asked again for a while
-        using Clock = std::chrono::steady_clock;
-        static std::mutex mutex;
-        static std::map<std::string, Clock::time_point> notUntil;
-        auto notFor = [&](std::chrono::seconds time) {
-            std::lock_guard lock(mutex);
-            notUntil[server.url] = Clock::now() + time;
-        };
-        bool ask = [&] {
-            std::lock_guard lock(mutex);
-            auto it = notUntil.find(server.url);
-            return it == notUntil.end() || Clock::now() >= it->second;
-        }();
+        auto& pause = noKeyThere();
         std::string said;
-        if (ask) {
+        if (pause.over(server.url)) {
             try {
+                if (auto t = askGoogleHere(server, text, target))
+                    return *t;
                 if (auto answer = sync::HttpTransport(server.url, server.token, server.verifyTls).translate(text, target)) {
                     formats::Translation t;
                     t.text = answer->text;
@@ -146,10 +223,10 @@ Translate usualTranslate(Translate otherwise)
                     t.target = target;
                     return t;
                 }
-                notFor(std::chrono::minutes(2));
+                pause.begin(server.url, std::chrono::minutes(2));
             } catch (const sync::SyncError& e) {
                 if (e.status == 0)
-                    notFor(std::chrono::seconds(30));
+                    pause.begin(server.url, std::chrono::seconds(30));
                 else
                     said = e.what();  // (that the server is away is known, or shown elsewhere)
             }

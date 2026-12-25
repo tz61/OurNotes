@@ -79,6 +79,7 @@
 
 #include "../core/test_helpers.h"
 #include "../fake_google.h"
+#include "../sync/served.h"
 #include "../fake_speaker.h"
 #include "../pdf/sample_pdf.h"
 #include "core/config.h"
@@ -14054,9 +14055,9 @@ TEST_CASE("google's voice: sentences are fetched ahead, their words told by the 
     app();
     Env env;
     FakeSound::InTests sounds;
-    FakeGoogle google;
+    FakeVoices google;
     std::atomic<int64_t> counted{0};
-    GoogleSpeaker::access = {[] { return true; }, [](bool) { return std::string("key"); }, [&](int64_t n) { counted += n; }};
+    GoogleSpeaker::maker = [&] { return GoogleSpeaker::Access{[&](int64_t n) { counted += n; return std::string("key"); }, [&](int64_t n) { counted -= n; }, [](auto&) { return false; }}; };
     GoogleSpeaker speaker;
     auto* sound = FakeSound::last();
     REQUIRE(sound);
@@ -14120,19 +14121,24 @@ TEST_CASE("google's voice: a key that is not good any more is asked for anew, on
     app();
     Env env;
     FakeSound::InTests sounds;
-    FakeGoogle google;
+    FakeVoices google;
     google.good = "new";
     std::atomic<int> anew{0};
+    std::atomic<int64_t> counted{0};
     std::atomic<bool> full{false};
-    GoogleSpeaker::access = {[] { return true; },
-                             [&](bool again) {
-                                 anew += again;
-                                 return std::string(again ? "new" : "old");
-                             },
-                             [&](int64_t) {
-                                 if (full)
-                                     throw Error("Used up for this month.");
-                             }};
+    GoogleSpeaker::maker = [&] {
+        return GoogleSpeaker::Access{[&](int64_t n) {
+                                         if (full)
+                                             throw Error("Used up for this month.");
+                                         counted += n;
+                                         return std::string(anew > 0 ? "new" : "old");
+                                     },
+                                     [&](int64_t n) { counted -= n; },
+                                     [&](const std::string& key) {
+                                         ++anew;
+                                         return key == "old";
+                                     }};
+    };
     GoogleSpeaker speaker;
     int began = 0;
     QString failure;
@@ -14141,6 +14147,7 @@ TEST_CASE("google's voice: a key that is not good any more is asked for anew, on
     speaker.say(1, "One.", "en-US", 1);
     REQUIRE(QTest::qWaitFor([&] { return began == 1; }, 5000));
     CHECK(anew == 1);
+    CHECK(counted == 4 + 15);  // (once: what Google refused is given back)
     speaker.stop();
     speaker.say(2, "Two.", "en-US", 1);
     REQUIRE(QTest::qWaitFor([&] { return began == 2; }, 5000));
@@ -14168,9 +14175,9 @@ TEST_CASE("google's voice: read with if there is a key and the settings want it,
     Env env;
     FakeSound::InTests sounds;
     Speaker::systemsMaker = [] { return std::make_unique<FakeSpeaker>(); };
-    GoogleSpeaker::access = {[] { return false; }, {}, {}};
-    CHECK(Speaker::shared()->isSystems());
-    GoogleSpeaker::access.there = [] { return true; };
+    CHECK(Speaker::shared()->isSystems());  // (no server)
+    CHECK_FALSE(GoogleSpeaker::isAvailable());
+    GoogleSpeaker::maker = [] { return GoogleSpeaker::Access{}; };
     CHECK_FALSE(Speaker::shared()->isSystems());
     GoogleSpeaker::setWanted(false);
     CHECK(Speaker::shared()->isSystems());
@@ -14200,7 +14207,79 @@ TEST_CASE("google's voice: read with if there is a key and the settings want it,
     CHECK(GoogleSpeaker::voices("en")[0].name == "US A, male");
     CHECK(GoogleSpeaker::voices("it")[0].name == "E, female");
     CHECK(GoogleSpeaker::voices("cmn").size() == 7);
-    GoogleSpeaker::access = {};
+    GoogleSpeaker::maker = nullptr;
+    Speaker::systemsMaker = nullptr;
+}
+
+TEST_CASE("google's voice: with the key of the server that is synced with, which counts for all its devices")
+{
+    app();
+    Env env;
+    TempDir dir;
+    FakeSound::InTests sounds;
+    Speaker::systemsMaker = [] { return std::make_unique<FakeSpeaker>(); };
+    test::Ournotesd server(dir.path);
+    FakeVoices google;
+    auto& config = AppContext::get().config();
+    config.upsertTarget(server.target());
+    config.setActiveTarget("t");
+    int told = 0;
+    QObject guard;
+    QObject::connect(&AppContext::get(), &AppContext::googleVoicesChanged, &guard, [&] { ++told; });
+
+    GoogleSpeaker::look();
+    REQUIRE(QTest::qWaitFor([&] { return told == 1; }, 5000));
+    CHECK_FALSE(GoogleSpeaker::isAvailable());
+    CHECK(Speaker::shared()->isSystems());
+    server.google->setKey("key");
+    GoogleSpeaker::look();
+    REQUIRE(QTest::qWaitFor([&] { return told == 2; }, 5000));
+    CHECK(GoogleSpeaker::isAvailable());
+
+    auto speaker = Speaker::shared();
+    REQUIRE_FALSE(speaker->isSystems());
+    int began = 0;
+    QString failure;
+    QObject::connect(speaker.get(), &Speaker::started, &guard, [&](int id) { began = id; });
+    QObject::connect(speaker.get(), &Speaker::failed, &guard, [&](const QString& m) { failure = m; });
+    auto reads = [&](int id, const QString& text) {
+        failure.clear();
+        speaker->stop();
+        speaker->say(id, text, "en-US", 1);
+        REQUIRE(QTest::qWaitFor([&] { return began == id || !failure.isEmpty(); }, 5000));
+        return began == id;
+    };
+    CHECK(reads(1, "One."));
+    CHECK(server.google->used(sync::GoogleUse::Speech) == 4 + 15);
+    CHECK(server.google->used(sync::GoogleUse::Translate) == 0);
+    // Another key, given to the server by another device: this one goes on with it by itself
+    google.good = "another";
+    server.google->setKey("another");
+    CHECK(reads(2, "Two."));
+    CHECK(google.keys.back() == "another");
+    CHECK(server.google->used(sync::GoogleUse::Speech) == 2 * (4 + 15));
+    // The month's are used up
+    server.google->setLimit(sync::GoogleUse::Speech, 40);
+    CHECK_FALSE(reads(3, "Three."));
+    CHECK(failure.contains("40"));
+    CHECK(server.google->used(sync::GoogleUse::Speech) == 2 * (4 + 15));
+    server.google->setLimit(sync::GoogleUse::Speech, 4000);
+    // One that Google does not take is not counted
+    google.good = "yet another";
+    CHECK_FALSE(reads(4, "Four."));
+    CHECK(failure.contains("API key not valid"));
+    CHECK(server.google->used(sync::GoogleUse::Speech) == 2 * (4 + 15));
+    // None any more
+    server.google->setKey("");
+    CHECK_FALSE(reads(5, "Five."));
+    CHECK(failure.contains("no key"));
+    REQUIRE(QTest::qWaitFor([&] { return told == 3; }, 5000));
+    CHECK_FALSE(GoogleSpeaker::isAvailable());
+    // Signed out: nothing is asked of that server any more
+    CHECK_FALSE(speaker->isStale());
+    config.removeTarget("t");
+    CHECK(speaker->isStale());
+    CHECK_FALSE(GoogleSpeaker::isAvailable());
     Speaker::systemsMaker = nullptr;
 }
 
@@ -14209,7 +14288,6 @@ TEST_CASE("preferences: with which voice PDFs are read aloud, and a few words to
     app();
     Env env;
     FakeSound::InTests sounds;
-    GoogleSpeaker::access = {};
     {
         PreferencesDialog none(nullptr);
         auto* with = none.findChild<QComboBox*>("readAloudVoice");
@@ -14218,8 +14296,8 @@ TEST_CASE("preferences: with which voice PDFs are read aloud, and a few words to
         CHECK(with->itemText(1).contains("once your server has a key"));
         CHECK(none.findChild<QComboBox*>("readAloudVoices")->isHidden());
     }
-    FakeGoogle google;
-    GoogleSpeaker::access = {[] { return true; }, [](bool) { return std::string("key"); }, {}};
+    FakeVoices google;
+    GoogleSpeaker::maker = [] { return GoogleSpeaker::Access{[](int64_t) { return std::string("key"); }, [](int64_t) {}, [](auto&) { return false; }}; };
     PreferencesDialog dialog(nullptr);
     auto* with = dialog.findChild<QComboBox*>("readAloudVoice");
     auto* language = dialog.findChild<QComboBox*>("readAloudLanguage");

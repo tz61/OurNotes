@@ -41,7 +41,9 @@ set(OURNOTES_GUI_SOURCES
     speaker.cpp
     speaker_google.cpp
     voice_trial.cpp
+    server_dialogs.cpp
     side_pane.cpp
+    signing_in.cpp
     sync_controller.cpp
     sync_history.cpp
     sync_texts.cpp

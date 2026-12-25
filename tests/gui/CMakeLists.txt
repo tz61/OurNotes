@@ -1,6 +1,6 @@
 # The GUI tests need their own main() so the QApplication is owned by main.
 find_package(Qt6 REQUIRED COMPONENTS Test)
-add_executable(test_gui test_gui.cpp)
+add_executable(test_gui test_gui.cpp test_servers.cpp)
 if(MSVC)
     target_compile_options(test_gui PRIVATE /bigobj)  # (more sections than an object file holds by default)
 endif()

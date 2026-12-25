@@ -39,6 +39,8 @@
 #include "gui/read_aloud.h"
 #include "gui/reader/translation_popup.h"
 #include "gui/speaker_google.h"
+#include "gui/server_dialogs.h"
+#include "gui/signing_in.h"
 #include "gui/sync_controller.h"
 #include "gui/theme.h"
 #include "gui/ui_scale.h"
@@ -111,8 +113,7 @@ void addVoices(QFormLayout* form, QWidget* page)
         with->setCurrentIndex(google ? 1 : 0);
         if (auto* model = qobject_cast<QStandardItemModel*>(with->model()))
             model->item(1)->setEnabled(there);  // (without a key there are none)
-        if (!there)
-            with->setItemText(1, PreferencesDialog::tr("Google's voices (WaveNet), once your server has a key"));
+        with->setItemText(1, there ? PreferencesDialog::tr("Google's voices (WaveNet)") : PreferencesDialog::tr("Google's voices (WaveNet), once your server has a key"));
         form->setRowVisible(row, google);
         hear->setIcon(icon(trial->isOn() ? "pause" : "play"));
         hear->setToolTip(trial->isOn() ? PreferencesDialog::tr("Stop") : PreferencesDialog::tr("Hear this voice"));
@@ -134,8 +135,10 @@ void addVoices(QFormLayout* form, QWidget* page)
     QObject::connect(hear, &QToolButton::clicked, page, [language, trial] { trial->isOn() ? trial->stop() : trial->play(language->currentData().toString()); });
     QObject::connect(trial, &VoiceTrial::changed, page, follow);
     QObject::connect(trial, &VoiceTrial::failed, page, [hear](const QString& message) { QToolTip::showText(hear->mapToGlobal(QPoint(0, hear->height())), message, hear, {}, 7000); });
+    QObject::connect(&AppContext::get(), &AppContext::googleVoicesChanged, page, follow);
     fill();
     follow();
+    GoogleSpeaker::look();
 }
 
 // A label that explains, smaller and softer than what it explains
@@ -515,6 +518,25 @@ QWidget* PreferencesDialog::syncPage()
     row->addWidget(makeActive);
     row->addWidget(remove);
     v->addLayout(row);
+    auto* serverRow = new QHBoxLayout;  // of the server selected
+    auto* another = new QPushButton(tr("Sign In Another Device…"), page);
+    another->setObjectName("signInAnother");
+    another->setToolTip(tr("A code that signs a phone or another computer in to this server, without the password"));
+    auto* google = new QPushButton(tr("Key for Google…"), page);
+    google->setObjectName("googleKeyOfServer");
+    google->setToolTip(tr("One key for translation and for reading aloud, used by every device signed in to this server"));
+    serverRow->addWidget(another);
+    serverRow->addWidget(google);
+    serverRow->addStretch();
+    v->addLayout(serverRow);
+    connect(another, &QPushButton::clicked, this, [this] {
+        if (auto t = chosenServer())
+            SignInCodeDialog(*t, this).exec();
+    });
+    connect(google, &QPushButton::clicked, this, [this] {
+        if (auto t = chosenServer())
+            GoogleKeyDialog(*t, this).exec();
+    });
     connect(addServer, &QPushButton::clicked, this, &PreferencesDialog::addServer);
     connect(addFolder, &QPushButton::clicked, this, &PreferencesDialog::addFolder);
     connect(makeActive, &QPushButton::clicked, this, [this] {
@@ -546,8 +568,11 @@ QWidget* PreferencesDialog::syncPage()
         sync_->reloadSettings();
     });
 
-    auto follow = [this, makeActive, remove] {  // (they are for the one selected)
+    auto follow = [this, makeActive, remove, another, google] {  // (they are for the one selected)
         auto* item = targets_->currentItem();
+        const bool server = chosenServer().has_value();
+        another->setEnabled(server);
+        google->setEnabled(server);
         remove->setEnabled(item);
         makeActive->setEnabled(item && !item->data(Qt::UserRole + 1).toBool());
     };
@@ -654,11 +679,24 @@ void PreferencesDialog::reloadTargets()
         targets_->setCurrentRow(0);
 }
 
+std::optional<SyncTarget> PreferencesDialog::chosenServer() const
+{
+    auto* item = targets_->currentItem();
+    auto t = item ? AppContext::get().config().target(ss(item->data(Qt::UserRole).toString())) : std::nullopt;
+    return t && t->kind == "remote" ? t : std::nullopt;
+}
+
 void PreferencesDialog::addServer()
 {
     QDialog dlg(this);
     dlg.setWindowTitle(tr("Add ournotesd Server"));
     auto* form = new QFormLayout(&dlg);
+    auto* link = new QLineEdit(&dlg);
+    link->setObjectName("signInLink");
+    link->setPlaceholderText(tr("ournotes://login?… instead of all the rest"));
+    link->setToolTip(tr("A device that is signed in makes one: Sign In Another Device"));
+    form->addRow(tr("Sign-in link:"), link);
+    dlg.setMinimumWidth(440);
     auto* name = new QLineEdit(&dlg);
     auto* url = new QLineEdit(&dlg);
     url->setPlaceholderText("https://example.org:8642");
@@ -677,10 +715,51 @@ void PreferencesDialog::addServer()
     form->addRow(tr("Password:"), pass);
     form->addRow(QString(), verify);
     form->addRow(help);
+    name->setObjectName("serverName");
+    url->setObjectName("serverUrl");
+    user->setObjectName("serverUser");
+    pass->setObjectName("serverPassword");
+    verify->setObjectName("serverVerify");
+    auto* about = new QLabel(&dlg);  // what the link does: read before one agrees to it
+    about->setObjectName("signInLinkAbout");
+    about->setWordWrap(true);
+    about->setTextFormat(Qt::PlainText);
+    about->hide();
+    form->addRow(about);
     auto* buttons = new QDialogButtonBox(QDialogButtonBox::Ok | QDialogButtonBox::Cancel, &dlg);
     buttons->button(QDialogButtonBox::Ok)->setText(tr("Sign In"));
     form->addRow(buttons);
     connect(buttons, &QDialogButtonBox::rejected, &dlg, &QDialog::reject);
+    std::optional<LoginLink> with;
+    auto followLink = [&] {
+        const auto text = ss(link->text());
+        const bool one = isLoginLink(trim(text));
+        with = parseLoginLink(text);
+        if (with) {
+            url->setText(qs(with->server));
+            user->setText(qs(with->user));
+            verify->setChecked(with->verifyTls);
+            pass->clear();
+        }
+        for (QWidget* w : {(QWidget*)url, (QWidget*)user, (QWidget*)pass, (QWidget*)verify})
+            w->setEnabled(!with);
+        pass->setPlaceholderText(with ? tr("not needed") : QString());
+        const bool first = AppContext::get().config().targets().empty();
+        about->setText(with ? QStringList{signInQuestion(*with), first ? tr("Your library here is synced with that server then.") : QString(),
+                                          signInWarning(*with)}.join(' ').simplified()
+                            : one ? tr("This link is damaged: copy it again, or make another one.") : QString());
+        about->setVisible(!about->text().isEmpty());
+        help->setVisible(!with);
+        fitHeight(&dlg);
+        buttons->button(QDialogButtonBox::Ok)->setEnabled(with || trim(text).empty());
+    };
+    connect(link, &QLineEdit::textChanged, &dlg, followLink);
+    connect(url, &QLineEdit::textChanged, &dlg, [&] {
+        if (auto pasted = url->text(); !with && isLoginLink(trim(ss(pasted)))) {  // (into the wrong place: that is where it goes)
+            url->clear();
+            link->setText(pasted.trimmed());
+        }
+    });
     connect(buttons, &QDialogButtonBox::accepted, &dlg, [&] {
         auto u = url->text().trimmed();
         if (!u.contains("://"))
@@ -688,8 +767,9 @@ void PreferencesDialog::addServer()
         try {
             QApplication::setOverrideCursor(Qt::WaitCursor);
             auto device = QSysInfo::machineHostName();
-            auto token = sync::HttpTransport::login(ss(u), ss(user->text().trimmed()), ss(pass->text()),
-                                                    ss("OurNotes on " + device), verify->isChecked());
+            auto token = with ? signInWith(*with, ss("OurNotes on " + device)).token
+                              : sync::HttpTransport::login(ss(u), ss(user->text().trimmed()), ss(pass->text()),
+                                                           ss("OurNotes on " + device), verify->isChecked());
             QApplication::restoreOverrideCursor();
             SyncTarget t;
             t.id = AppContext::get().config().accountId(ss(u), ss(user->text().trimmed()));
