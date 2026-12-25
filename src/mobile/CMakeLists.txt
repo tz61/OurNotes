@@ -84,6 +84,7 @@ qt_add_qml_module(ournotes_mobile
         qml/Icon.qml
         qml/IconButton.qml
         qml/ListRow.qml
+        qml/Paces.qml
         qml/PartRow.qml
         qml/PillButton.qml
         qml/PopMenu.qml

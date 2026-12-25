@@ -57,6 +57,8 @@
 #include "gui/note_html.h"
 #include "gui/note_text.h"
 #include "core/reading_log.h"
+#include "fake_speaker.h"
+#include "gui/read_aloud.h"
 #include "mobile/adder.h"
 #include "mobile/app.h"
 #include "mobile/items_model.h"
@@ -969,6 +971,179 @@ TEST_CASE("reader: a held word is selected, its ends moved, and marked")
     REQUIRE(rig.annotations(pdf).size() == 1);
     CHECK(jstr(rig.annotations(pdf)[0], "annotationType") == "underline");
     CHECK_FALSE(rig.reader->hasSelection());
+}
+
+TEST_CASE("reader: a PDF is read aloud: a bar in the place of the tools, a tap on a word, the page goes along")
+{
+    FakeSpeaker::Use fake;
+    Rig rig;
+    auto file = rig.dir / "paper.pdf";
+    writePaperPdf(file);
+    auto pdf = jstr(rig.lib.importAttachment(rig.library, file, ""), "key");
+    rig.openPdf(pdf);
+    auto* reader = rig.reader;
+    auto* bar = rig.find("readAloudBar");
+    auto shown = [&](const char* name) { return rig.find(name)->property("shown").toBool(); };
+    CHECK(shown("tools"));
+    CHECK_FALSE(shown("readAloudBar"));
+    CHECK(reader->voice() == Reader::Silent);
+
+    // from the reader's menu: from the first sentence in sight
+    rig.touch("readerMenu");
+    rig.waitOpened();
+    rig.shot("read-aloud-menu");
+    rig.touch("readAloudRow");
+    REQUIRE(QTest::qWaitFor([&] { return reader->voice() != Reader::Silent; }));
+    auto* voice = FakeSpeaker::last();
+    REQUIRE(voice);
+    CHECK(shown("readAloudBar"));
+    CHECK_FALSE(shown("tools"));
+    voice->say(15);
+    CHECK(reader->voice() == Reader::Speaking);
+    CHECK(reader->reading()->text() == "spoken");
+    CHECK(reader->spokenWord().size() == 2);  // (broken at the end of a line)
+    CHECK(rig.all("spokenWord").size() == 2);
+    CHECK(reader->spokenSentence().size() == 3);
+    QTest::qWait(350);
+    rig.shot("read-aloud");
+    // the marks are where the word is
+    {
+        const auto word = reader->spokenWord()[1].toRectF();
+        const auto mark = rig.place(rig.all("spokenWord")[1]);
+        CHECK(mark.contains(QPointF(rig.at(word.center().x(), word.center().y()))));
+    }
+    // it stays when the other bars go away
+    rig.view()->setProperty("bars", false);
+    QTest::qWait(300);
+    CHECK(shown("readAloudBar"));
+    CHECK(rig.place(bar).bottom() < rig.window->height());
+
+    // pause, and on; a sentence on, and back
+    rig.touch("readAloudPlay");
+    CHECK(reader->voice() == Reader::Paused);
+    rig.touch("readAloudPlay");
+    CHECK(reader->voice() == Reader::Speaking);
+    rig.touch("readAloudOn");
+    CHECK(reader->reading()->text() == "All");
+    rig.touch("readAloudBack");
+    CHECK(reader->reading()->text() == "Each");
+
+    // a touch on a word: on from there, and the bars stay as they are
+    REQUIRE(reader->voice() != Reader::Paused);
+    rig.touch(rig.at(330, 135));
+    CHECK(QTest::qWaitFor([&] { return reader->reading()->text() == "The"; }));
+    CHECK_FALSE(rig.view()->property("bars").toBool());
+    // beside the text: the bars, as ever
+    rig.touch(rig.at(300, 500));
+    CHECK(QTest::qWaitFor([&] { return rig.view()->property("bars").toBool(); }));
+    CHECK(reader->reading()->text() == "The");
+
+    // how fast: for every PDF, or this one alone, kept
+    rig.touch("readAloudSpeed");
+    REQUIRE(QTest::qWaitFor([&] { return rig.find("paceBox")->opacity() == 1; }));
+    rig.shot("read-aloud-speed");
+    auto pace = [&](const QString& name) {
+        for (auto* item : rig.all("pace"))
+            if (item->property("text") == name)
+                return rig.tap(item);
+        FAIL("no such speed");
+    };
+    pace(gui::ReadAloud::speedName(1.5));
+    CHECK(gui::ReadAloud::defaultSpeed() == 1.5);
+    CHECK(reader->speed() == 1.5);
+    CHECK_FALSE(reader->ownSpeed());
+    rig.touch("readAloudOwnSpeed");
+    CHECK(reader->ownSpeed());
+    pace(gui::ReadAloud::speedName(2));
+    CHECK(reader->speed() == 2);
+    CHECK(gui::ReadAloud::defaultSpeed() == 1.5);
+    CHECK(rig.lib.readerState(pdf).value("readAloudSpeed", 0.0) == 2);
+    rig.touch("readAloudSpeed");
+    CHECK(QTest::qWaitFor([&] { return !rig.find("paceBox")->isVisible(); }));
+    REQUIRE(QTest::qWaitFor([&] { return !voice->texts.empty() && voice->texts[0].rate == 2; }));
+
+    // zoomed in, the page goes along with the words, down and across
+    auto inSight = [&] {
+        const auto word = reader->spokenWord().value(0).toRectF();
+        const QPointF at = rig.at(word.center().x(), word.center().y());
+        return at.x() > 0 && at.x() < rig.window->width() && at.y() > 60 && at.y() < rig.place(bar).top();
+    };
+    rig.view()->setProperty("bars", false);
+    QMetaObject::invokeMethod(rig.view(), "zoomInto", Q_ARG(QVariant, rig.at(150, 170).x()), Q_ARG(QVariant, rig.at(150, 170).y()));
+    QTest::qWait(500);
+    REQUIRE(reader->readAloudAt(80, 191));
+    CHECK(QTest::qWaitFor(inSight));
+    rig.touch("readAloudOn");  // the next column
+    CHECK(reader->reading()->text() == "The");
+    CHECK(QTest::qWaitFor(inSight, 2000));
+    QTest::qWait(400);
+    rig.shot("read-aloud-zoomed");
+    while (reader->spokenWord().value(0).toRectF().top() < reader->pageTop(1))
+        REQUIRE(voice->next());
+    voice->say(12);
+    CHECK(QTest::qWaitFor(inSight, 2000));
+    QTest::qWait(400);
+    // scrolled away by a finger: it stays there, until a button of the bar is touched
+    rig.drag({200, 250}, {200, 700}, 8, 60);
+    rig.drag({200, 250}, {200, 700}, 8, 60);
+    REQUIRE_FALSE(inSight());
+    QTest::qWait(200);
+    const auto stood = rig.find("flick")->property("contentY").toReal();
+    voice->say(3);
+    QTest::qWait(400);
+    CHECK(rig.find("flick")->property("contentY").toReal() == stood);
+    rig.touch("readAloudOn");
+    CHECK(QTest::qWaitFor(inSight, 2000));
+
+    // Back (the system's) ends it first, and the tools are there again
+    QTest::keyClick(rig.window, Qt::Key_Back);
+    CHECK(reader->voice() == Reader::Silent);
+    CHECK(reader->spokenWord().isEmpty());
+    CHECK(rig.all("spokenWord").isEmpty());
+    rig.view()->setProperty("bars", true);
+    CHECK(QTest::qWaitFor([&] { return shown("tools"); }));
+    CHECK_FALSE(shown("readAloudBar"));
+
+    // from chosen words; no voice: it is said
+    QMetaObject::invokeMethod(rig.view(), "zoomTo", Q_ARG(QVariant, 200), Q_ARG(QVariant, 300), Q_ARG(QVariant, rig.view()->property("fitZoom")));
+    QTest::qWait(400);
+    QMetaObject::invokeMethod(rig.view(), "scrollTo", Q_ARG(QVariant, 0), Q_ARG(QVariant, 0));
+    QTest::qWait(200);
+    reader->selectWord(112, 191);
+    REQUIRE(reader->hasSelection());
+    QTest::qWait(250);
+    rig.shot("read-aloud-selection");
+    rig.touch("readSelection");
+    CHECK(reader->voice() != Reader::Silent);
+    CHECK_FALSE(reader->hasSelection());
+    CHECK(reader->reading()->text() == "text");
+    emit FakeSpeaker::last()->failed("There is no voice");
+    CHECK(reader->voice() == Reader::Silent);
+
+    // dark pages, on a small phone turned on its side
+    reader->setDark(true);
+    rig.window->resize(640, 340);
+    QTest::qWait(500);
+    REQUIRE(reader->readAloudAt(125, 191));
+    FakeSpeaker::last()->say(3);
+    QTest::qWait(500);
+    CHECK(inSight());
+    rig.shot("read-aloud-dark");
+    // left while it reads
+    QMetaObject::invokeMethod(rig.window, "leave");
+    REQUIRE(QTest::qWaitFor([&] { return rig.find("readerPage") == nullptr; }));
+    CHECK(QTest::qWaitFor([&] { return !FakeSpeaker::last() || FakeSpeaker::last()->texts.empty(); }));
+    // its own speed is there again, and that of all in the settings
+    rig.window->resize(420, 860);
+    rig.openPdf(pdf);
+    CHECK(rig.reader->ownSpeed());
+    CHECK(rig.reader->speed() == 2);
+    QMetaObject::invokeMethod(rig.window, "openSettings");
+    REQUIRE(QTest::qWaitFor([&] { return rig.find("readAloudSpeeds") != nullptr; }));
+    CHECK(rig.find("readAloudSpeeds")->property("current").toReal() == 1.5);
+    rig.app->setReadAloudSpeed(1.25);
+    CHECK(rig.find("readAloudSpeeds")->property("current").toReal() == 1.25);
+    CHECK(rig.reader->speed() == 2);
 }
 
 TEST_CASE("reader: chosen words are translated, at the bottom of the page")

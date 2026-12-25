@@ -25,6 +25,10 @@
 #include "mobile/page_renderer.h"
 #include "pdf/document.h"
 
+namespace on::gui {
+class ReadAloud;
+}
+
 namespace on::mobile {
 
 // The pages near what is shown, for a Repeater: a page's place in the document (points, all
@@ -83,10 +87,18 @@ class Reader : public QObject {
     Q_PROPERTY(QRectF dragFrame READ dragFrame NOTIFY dragChanged)
     Q_PROPERTY(QRectF foundPlace READ foundPlace NOTIFY findChanged)
     Q_PROPERTY(QString findStatus READ findStatus NOTIFY findChanged)
+    // Read aloud (gui/read_aloud.h): the boxes of the word that is said, and of its sentence
+    Q_PROPERTY(Voice voice READ voice NOTIFY voiceChanged)
+    Q_PROPERTY(QVariantList spokenWord READ spokenWord NOTIFY spokenChanged)
+    Q_PROPERTY(QVariantList spokenSentence READ spokenSentence NOTIFY spokenSentenceChanged)
+    Q_PROPERTY(qreal speed READ speed WRITE setSpeed NOTIFY speedChanged)  // for every PDF, or this one's own
+    Q_PROPERTY(bool ownSpeed READ ownSpeed WRITE setOwnSpeed NOTIFY speedChanged)
 
 public:
     enum Tool { Select, Highlight, Underline, Ink, Eraser, Text, Note, Picture };
     Q_ENUM(Tool)
+    enum Voice { Silent, GettingReady, Speaking, Paused };
+    Q_ENUM(Voice)
 
     explicit Reader(QObject* parent = nullptr);
     ~Reader() override;
@@ -206,6 +218,23 @@ public:
     Q_INVOKABLE void clearFind();
     QRectF foundPlace() const { return foundPlace_; }
     QString findStatus() const { return findStatus_; }
+
+    // --- reading aloud -----------------------------------------------------------------------
+    Voice voice() const;
+    QVariantList spokenWord() const { return spokenWord_; }
+    QVariantList spokenSentence() const { return spokenSentence_; }
+    qreal speed() const;
+    void setSpeed(qreal speed);
+    bool ownSpeed() const;
+    void setOwnSpeed(bool own);
+    // From where it was ended, or the first sentence, in what is seen of a page
+    Q_INVOKABLE void readAloud(const QRectF& seen);
+    Q_INVOKABLE bool readAloudAt(qreal x, qreal y);  // the word there; false: none
+    Q_INVOKABLE void readSelectionAloud();           // from its first word on
+    Q_INVOKABLE void pauseReading();                 // or go on
+    Q_INVOKABLE void stepReading(int by);            // sentences
+    Q_INVOKABLE void endReading();
+    gui::ReadAloud* reading() const { return readAloud_; }
     qint64 imageBytes() const;  // held for the pages, not counting the textures (PageItem::textureBytes)
     // The page's text, to be read out or tested
     pdf::Document* document() const { return doc_.get(); }
@@ -223,6 +252,10 @@ signals:
     void dragChanged();
     void strokeChanged();
     void findChanged();
+    void voiceChanged();
+    void spokenChanged();
+    void spokenSentenceChanged();
+    void speedChanged();
     void pageChanged(int page);  // its image; -1: all
     void smallChanged(int page);  // -1: all
     void goTo(qreal y);
@@ -341,6 +374,10 @@ private:
     QElapsedTimer findSince_;
     void sayFound();
     QRectF foundPlace_;
+
+    void spoken();  // another word
+    gui::ReadAloud* readAloud_;
+    QVariantList spokenWord_, spokenSentence_;
 };
 
 } // namespace on::mobile
