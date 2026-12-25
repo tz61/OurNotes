@@ -13,6 +13,7 @@
 #include <vector>
 
 #include "core/json.h"
+#include "gui/page_colors.h"
 #include "gui/reader/picture_source.h"
 #include "pdf/document.h"
 
@@ -135,7 +136,6 @@ public:
     // Dark mode for the pages themselves (see darkPdfPages()); follows the theme.
     bool darkPages() const { return darkPages_; }
     void setDarkPages(bool dark);
-    void setLinksMarked(bool on);
 
 signals:
     void darkPagesChanged(bool dark);
@@ -205,7 +205,7 @@ private:
     struct Cached {
         QImage image;
         double scale = 0;
-        quint64 generation = 0;  // what it was asked for with
+        PageLook look;
     };
 
     // geometry
@@ -225,7 +225,8 @@ private:
     // MuPDF caches; they come back when it is shown again.
     void releaseMemory();
     void startWorker();
-    void onRendered(int page, double scale, quint64 generation, bool thumbnail, bool dark, const QImage& image);
+    void onRendered(int page, double scale, quint64 generation, bool thumbnail, const PageLook& shown, const QImage& image);
+    PageLook look() const;  // as the pages are to be shown
 
     // annotations
     AnnView makeView(const Json& data) const;
@@ -297,8 +298,7 @@ private:
     quint64 generation_ = 0;
     double renderDpr_ = 0;  // the devicePixelRatioF() pages were last asked for at
     bool darkPages_ = false;
-    bool linksMarked_ = false;
-    quint64 linksSince_ = 0;  // images asked for before have links marked otherwise
+    bool linksMarked_ = false, adaptColors_ = true;
     int tone_ = 0;  // the page colour (pageTone) for darkPages_
     std::map<int, Cached> cache_;
     int lastPage_ = -1;
@@ -348,6 +348,11 @@ private:
     // the link to a page under a point of the viewport: its page and index there (-1s: none)
     std::pair<int, int> pageLinkAt(QPointF pos);
     void hoverLink(int page, int index);
+    void lightLink(int page, int index);
+    void paintHoveredLink(QPainter& p, int page);
+    int litPage_ = -1, litIndex_ = -1;  // the link under the pointer
+    PagePhotos photos_;
+    std::vector<QRectF> lit_;           // where its letters are (page points)
     void showLinkPreview();
     void hideLinkPreview();
     QImage drawnPart(int page, const QRectF& area, double scale);  // as the page is drawn (dark, its colour)

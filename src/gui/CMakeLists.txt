@@ -43,6 +43,7 @@ set(OURNOTES_GUI_SOURCES
     tab_widget.cpp
     tag_selector.cpp
     theme.cpp
+    page_colors.cpp
     translation.cpp
     ui_scale.cpp
     update_check.cpp

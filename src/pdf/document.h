@@ -113,10 +113,14 @@ public:
 
     // Page contents without the file's own annotations (those are shown from the
     // library database, see embeddedAnnotations()).
-    // markLinks: the text of links (links(), citations too) bold, and blue where it is black or
-    // gray, as not every PDF marks them. The letters themselves are drawn so, from their outlines.
-    Image render(int page, float scale, bool markLinks = false);
-    Image renderClip(int page, float scale, const Rect& clip, bool markLinks = false);  // clip in page space
+    // markLinks: the text of links (links(), citations too) blue where it is black or gray, as not
+    // every PDF marks them. The letters themselves are drawn so; a link with colours keeps them.
+    // darkenText: text in a colour too light to be read well on white, as pure green, is as much
+    // darker as it needs, where it is on white (for pages that are shown on another paper, where a
+    // colour is as far from it as it was from white; text cannot be told from a tint any more then).
+    Image render(int page, float scale, bool markLinks = false, bool darkenText = false);
+    Image renderClip(int page, float scale, const Rect& clip, bool markLinks = false, bool darkenText = false);  // clip in page space
+    Rect linkLetters(int page, const Rect& box);  // where a link's text is, which its box may cut
     // Where raster images are drawn on a page (page space, within their clipping), e.g.
     // to leave photos alone when recolouring a page. Images in patterns are left out.
     std::vector<Rect> imageRects(int page);

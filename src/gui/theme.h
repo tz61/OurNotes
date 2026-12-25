@@ -35,7 +35,11 @@ QColor formulaColor(const QColor& textColor);
 // default) and "/reader/darkPagesInLightMode" (light by default).
 bool darkPdfPages();
 void setDarkPdfPages(bool dark);  // for the current theme; every PDF follows
-// Links in PDFs marked, bold and (black ones) blue (on unless turned off); every PDF follows.
+// Their colours adjusted to the paper, dark or gray, so that they are told apart and read on it
+// (page_colors.h; on unless turned off: then turned around alone); every PDF follows.
+bool adaptPageColors();
+void setAdaptPageColors(bool on);
+// Links in PDFs marked: black ones blue (on unless turned off); every PDF follows.
 bool highlightPdfLinks();
 void setHighlightPdfLinks(bool on);
 // The page colour, 0..100, for light pages (white .. gray) and dark ones (black .. gray),

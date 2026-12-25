@@ -312,6 +312,7 @@ struct LinkText {
     struct One {
         Rect box;
         std::vector<Line> lines;
+        Rect letters;           // where they are; empty: it has none (a picture's)
         bool coloured = false;  // letters of it have a colour of their own
     };
     std::vector<One> links;
@@ -485,15 +486,17 @@ static Image toImage(fz_context* ctx, fz_pixmap* pix)
 
 namespace {
 
-constexpr float kLinkBlue[3] = {20 / 255.f, 100 / 255.f, 235 / 255.f};
-constexpr float kLinkBold = 0.03f;  // how much thicker, of the letters' size
+// (seen beside black, and quiet: 5.9 to 1 on white)
+constexpr float kLinkBlue[3] = {38 / 255.f, 101 / 255.f, 171 / 255.f};
 
 // What marks the links while a page is drawn: the draw device's own functions, called with the
 // text of links apart from the rest. MuPDF's callbacks have no pointer to pass: one a thread.
 struct LinkPainter {
     LinkText* text = nullptr;
+    fz_pixmap* darkenOn = nullptr;  // text in light colours darkened, where this is white
     float scale = 1;
-    bool looking = false;  // only which letters are links', and whether they are coloured
+    bool looking = false;    // only which letters are links', and whether they are coloured
+    bool measuring = false;  // then: where all of each link's letters are
     void (*fill)(fz_context*, fz_device*, const fz_text*, fz_matrix, fz_colorspace*, const float*, float, fz_color_params) = nullptr;
     void (*stroke)(fz_context*, fz_device*, const fz_text*, const fz_stroke_state*, fz_matrix, fz_colorspace*, const float*, float,
                    fz_color_params) = nullptr;
@@ -531,7 +534,7 @@ LinkText::One* linkOf(fz_context* ctx, const fz_text_span* span, const fz_text_i
                 link.lines.push_back(line);
             return &link;
         }
-    if (p.looking)
+    if (p.looking && !p.measuring)
         return nullptr;
     for (auto& link : p.text->links)
         if (std::any_of(link.lines.begin(), link.lines.end(), alike)) {
@@ -550,6 +553,34 @@ bool isColoured(const float* rgb) { return std::max({rgb[0], rgb[1], rgb[2]}) - 
 // (white or light text, as on a dark box, stays as it is: blue it would not be read there)
 bool isLight(const float* rgb) { return 0.299f * rgb[0] + 0.587f * rgb[1] + 0.114f * rgb[2] > 0.62f; }
 
+// `rgb` as dark as it takes to be read on white (3.6 to 1), its hue kept
+void darkened(float* rgb)
+{
+    auto linear = [](float v) { return v <= 0.04045f ? v / 12.92f : std::pow((v + 0.055f) / 1.055f, 2.4f); };
+    auto shine = [&](float by) { return 0.2126f * linear(rgb[0] * by) + 0.7152f * linear(rgb[1] * by) + 0.0722f * linear(rgb[2] * by); };
+    constexpr float most = 1.05f / 3.6f - 0.05f;
+    if (shine(1) <= most)
+        return;
+    float low = 0, high = 1;
+    for (int i = 0; i < 10; ++i) {
+        float mid = (low + high) / 2;
+        (shine(mid) > most ? high : low) = mid;
+    }
+    for (int i = 0; i < 3; ++i)
+        rgb[i] *= low;
+}
+
+// Whether the first letter of a text is on white (as far as the page is drawn yet)
+bool onWhite(fz_context* ctx, const fz_text* text, fz_matrix ctm, fz_pixmap* pix)
+{
+    fz_rect r = fz_bound_text(ctx, text, nullptr, ctm);
+    int x = (int)std::floor(r.x0) - 1 - pix->x, y = (int)((r.y0 + r.y1) / 2) - pix->y;
+    if (x < 0 || y < 0 || x >= pix->w || y >= pix->h || pix->n < 3)
+        return true;
+    auto* px = pix->samples + (ptrdiff_t)y * pix->stride + (ptrdiff_t)x * pix->n;
+    return std::min({px[0], px[1], px[2]}) > 200;
+}
+
 void drawLinkedText(fz_context* ctx, fz_device* dev, const fz_text* text, const fz_stroke_state* pen, fz_matrix ctm, fz_colorspace* cs,
                     const float* color, float alpha, fz_color_params params)
 {
@@ -566,17 +597,33 @@ void drawLinkedText(fz_context* ctx, fz_device* dev, const fz_text* text, const 
     const bool coloured = isColoured(rgb), light = !coloured && isLight(rgb);
     if (p.looking) {
         for (auto* span = text->head; span; span = span->next)
-            for (int i = 0; i < span->len; ++i)
-                if (auto* link = linkOf(ctx, span, span->items[i], ctm); link && coloured)
+            for (int i = 0; i < span->len; ++i) {
+                auto* link = linkOf(ctx, span, span->items[i], ctm);
+                if (link && coloured)
                     link->coloured = true;
+                if (!link || !p.measuring || span->items[i].gid < 0)
+                    continue;
+                fz_matrix trm = span->trm;
+                trm.e = span->items[i].x;
+                trm.f = span->items[i].y;
+                fz_rect r = fz_bound_glyph(ctx, span->font, span->items[i].gid, fz_concat(trm, ctm));
+                if (!fz_is_empty_rect(r))
+                    link->letters = link->letters.isEmpty() ? toRect(r) : toRect(fz_union_rect(toFz(link->letters), r));
+            }
         return;
     }
-    // the letters of links, in blue or in the text's colour, and the others
-    fz_text* parts[3] = {nullptr, nullptr, nullptr};
-    fz_stroke_state* bold = nullptr;
-    enum { Other, Blue, Own };
-    float size = 0;
-    fz_var(bold);
+    if (coloured && p.darkenOn && onWhite(ctx, text, ctm, p.darkenOn)) {
+        darkened(rgb);
+        draw(text, fz_device_rgb(ctx), rgb);
+        return;
+    }
+    if (coloured || light || !p.text) {
+        draw(text, cs, color);
+        return;
+    }
+    // the letters of links in blue, and the others (a link with coloured letters keeps its colours)
+    fz_text* parts[2] = {nullptr, nullptr};
+    enum { Other, Blue };
     fz_try(ctx)
     {
         for (auto& part : parts)
@@ -584,39 +631,26 @@ void drawLinkedText(fz_context* ctx, fz_device* dev, const fz_text* text, const 
         for (auto* span = text->head; span; span = span->next)
             for (int i = 0; i < span->len; ++i) {
                 auto& item = span->items[i];
-                auto* link = light ? nullptr : linkOf(ctx, span, item, ctm);
+                auto* link = linkOf(ctx, span, item, ctm);
                 fz_matrix trm = span->trm;
                 trm.e = item.x;
                 trm.f = item.y;
-                if (link)
-                    size = std::max(size, fz_matrix_expansion(trm));
-                fz_show_glyph_aux(ctx, parts[!link ? Other : coloured || link->coloured ? Own : Blue], span->font, trm, item.adv,
-                                  item.gid, item.ucs, item.cid, span->wmode, span->bidi_level, (fz_bidi_direction)span->markup_dir,
+                fz_show_glyph_aux(ctx, parts[link && !link->coloured ? Blue : Other], span->font, trm, item.adv, item.gid, item.ucs,
+                                  item.cid, span->wmode, span->bidi_level, (fz_bidi_direction)span->markup_dir,
                                   (fz_text_language)span->language);
             }
-        if (!parts[Blue]->head && !parts[Own]->head) {
+        if (!parts[Blue]->head) {
             draw(text, cs, color);
         } else {
-            bold = fz_new_stroke_state(ctx);
-            bold->linewidth = size * kLinkBold;
-            bold->linejoin = FZ_LINEJOIN_ROUND;
             if (parts[Other]->head)
                 draw(parts[Other], cs, color);
-            if (parts[Blue]->head) {
-                draw(parts[Blue], fz_device_rgb(ctx), kLinkBlue);
-                p.stroke(ctx, dev, parts[Blue], bold, ctm, fz_device_rgb(ctx), kLinkBlue, alpha, params);
-            }
-            if (parts[Own]->head) {
-                draw(parts[Own], cs, color);
-                p.stroke(ctx, dev, parts[Own], bold, ctm, cs, color, alpha, params);
-            }
+            draw(parts[Blue], fz_device_rgb(ctx), kLinkBlue);
         }
     }
     fz_always(ctx)
     {
         for (auto* part : parts)
             fz_drop_text(ctx, part);
-        fz_drop_stroke_state(ctx, bold);
     }
     fz_catch(ctx) { fz_rethrow(ctx); }
 }
@@ -643,7 +677,7 @@ LinkText* Document::linkText(int n)
     LinkText found;
     for (auto& link : links(n))
         if (!link.rect.isEmpty())
-            found.links.push_back({link.rect, {}, false});
+            found.links.push_back({link.rect, {}, {}, false});
     if (!found.links.empty()) {
         auto* page = (fz_page*)loadPage(n);
         auto ctx = d_->ctx;
@@ -655,11 +689,16 @@ LinkText* Document::linkText(int n)
         t_links = &painter;
         fz_try(ctx)
         {
-            dev = fz_new_derived_device(ctx, fz_device);  // (of all there is on the page, the text)
-            dev->fill_text = linkedFillText;
-            dev->stroke_text = linkedStrokeText;
-            fz_run_page_contents(ctx, page, dev, fz_identity, nullptr);
-            fz_close_device(ctx, dev);
+            for (bool measuring : {false, true}) {
+                painter.measuring = measuring;
+                dev = fz_new_derived_device(ctx, fz_device);  // (of all there is on the page, the text)
+                dev->fill_text = linkedFillText;
+                dev->stroke_text = linkedStrokeText;
+                fz_run_page_contents(ctx, page, dev, fz_identity, nullptr);
+                fz_close_device(ctx, dev);
+                fz_drop_device(ctx, dev);
+                dev = nullptr;
+            }
         }
         fz_always(ctx)
         {
@@ -671,11 +710,20 @@ LinkText* Document::linkText(int n)
     return &(d_->linkTexts[n] = std::move(found));
 }
 
-Image Document::renderClip(int n, float scale, const Rect& clip, bool markLinks)
+Rect Document::linkLetters(int n, const Rect& box)
+{
+    for (auto& link : linkText(n)->links)
+        if (link.box.x0 == box.x0 && link.box.y0 == box.y0 && link.box.x1 == box.x1 && link.box.y1 == box.y1)
+            return link.letters.isEmpty() ? box : link.letters;
+    return box;
+}
+
+Image Document::renderClip(int n, float scale, const Rect& clip, bool markLinks, bool darkenText)
 {
     LinkPainter painter;
     if (markLinks)
-        painter.text = linkText(n);
+        if (auto* found = linkText(n); !found->links.empty())
+            painter.text = found;
     painter.scale = scale;
     auto* page = (fz_page*)loadPage(n);
     auto ctx = d_->ctx;
@@ -692,7 +740,9 @@ Image Document::renderClip(int n, float scale, const Rect& clip, bool markLinks)
         pix = fz_new_pixmap_with_bbox(ctx, fz_device_rgb(ctx), bbox, nullptr, 0);
         fz_clear_pixmap_with_value(ctx, pix, 0xff);
         dev = fz_new_draw_device(ctx, fz_identity, pix);
-        if (painter.text && !painter.text->links.empty()) {
+        if (darkenText)
+            painter.darkenOn = pix;
+        if (painter.text || painter.darkenOn) {
             painter.fill = dev->fill_text;
             painter.stroke = dev->stroke_text;
             dev->fill_text = linkedFillText;
@@ -718,7 +768,10 @@ Image Document::renderClip(int n, float scale, const Rect& clip, bool markLinks)
     return img;
 }
 
-Image Document::render(int n, float scale, bool markLinks) { return renderClip(n, scale, Rect{}, markLinks); }
+Image Document::render(int n, float scale, bool markLinks, bool darkenText)
+{
+    return renderClip(n, scale, Rect{}, markLinks, darkenText);
+}
 
 namespace {
 

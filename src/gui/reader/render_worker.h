@@ -8,6 +8,7 @@
 #include <mutex>
 #include <thread>
 
+#include "gui/page_colors.h"
 #include "core/util.h"
 
 namespace on::gui {
@@ -23,8 +24,7 @@ public:
         double scale = 1;  // device pixels per point
         quint64 generation = 0;
         bool thumbnail = false;
-        bool dark = false;  // recolour for dark mode
-        bool links = false;  // the text of links marked
+        PageLook look;
     };
 
     explicit RenderWorker(const fs::path& path, QObject* parent = nullptr);
@@ -35,7 +35,7 @@ public:
     void addRequests(const std::deque<Request>& requests);
 
 signals:
-    void rendered(int page, double scale, quint64 generation, bool thumbnail, bool dark, const QImage& image);
+    void rendered(int page, double scale, quint64 generation, bool thumbnail, const on::gui::PageLook& look, const QImage& image);
 
 private:
     void run();

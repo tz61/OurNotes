@@ -38,7 +38,7 @@ void RenderWorker::setQueue(std::deque<Request> requests)
             requests.erase(std::remove_if(requests.begin(), requests.end(),
                                           [this](const Request& r) {
                                               return r.page == busy_.page && r.thumbnail == busy_.thumbnail &&
-                                                     r.dark == busy_.dark && r.links == busy_.links && std::abs(r.scale - busy_.scale) < 1e-9;
+                                                     r.look == busy_.look && std::abs(r.scale - busy_.scale) < 1e-9;
                                           }),
                            requests.end());
         queue_ = std::move(requests);
@@ -66,6 +66,7 @@ void RenderWorker::addRequests(const std::deque<Request>& requests)
 void RenderWorker::run()
 {
     std::unique_ptr<pdf::Document> doc;
+    PagePhotos photos;
     try {
         doc = pdf::Document::open(path_);
     } catch (const std::exception&) {
@@ -92,15 +93,16 @@ void RenderWorker::run()
         if (req.page < 0 || req.page >= doc->pageCount())
             continue;
         try {
-            auto img = doc->render(req.page, (float)req.scale, req.links);
+            auto img = doc->render(req.page, (float)req.scale, req.look.links, req.look.changesPage() && req.look.adapt);
             QImage image = QImage(img.pixels.data(), img.width, img.height, img.stride, QImage::Format_RGB888).copy();
-            if (req.dark)
-                darkenPage(image, doc->imageRects(req.page), req.scale, doc->pageSize(req.page));
-            emit rendered(req.page, req.scale, req.generation, req.thumbnail, req.dark, image);
+            if (req.look.changesPage())
+                showPage(image, req.look, photos.of(*doc, req.page, image, req.scale), doc->imageRects(req.page), req.scale,
+                         doc->pageSize(req.page));
+            emit rendered(req.page, req.scale, req.generation, req.thumbnail, req.look, image);
         } catch (const std::exception&) {
             QImage blank(1, 1, QImage::Format_RGB888);
-            blank.fill(req.dark ? darkPageColor() : QColor(Qt::white));
-            emit rendered(req.page, req.scale, req.generation, req.thumbnail, req.dark, blank);
+            blank.fill(pageToneColor(req.look.dark, req.look.tone));
+            emit rendered(req.page, req.scale, req.generation, req.thumbnail, req.look, blank);
         }
     }
 }
