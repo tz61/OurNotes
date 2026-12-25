@@ -9,7 +9,7 @@ Sheet {
     required property Voices voices
     title: qsTr("Read Aloud With")
     list: rows
-    onAboutToShow: rows.positionViewAtBeginning()  // (the list's own head is above its first row)
+    onAboutToShow: rows.positionViewAtBeginning()
     onClosed: voices.hush()
     ListView {
         id: rows
@@ -18,34 +18,35 @@ Sheet {
         clip: true
         maximumFlickVelocity: 8000
         bottomMargin: window.safeBottom + 12
-        model: sheet.voices.all
-        header: Column {
-            width: rows.width
-            MenuRow {
-                objectName: "voiceOfDevice"
-                width: parent.width
-                menu: null
-                text: qsTr("This Device's Voice")
-                chosen: !sheet.voices.google
-                onClicked: sheet.voices.chooseDevice()
-            }
-            Text {
-                x: 18
-                width: parent.width - 36
-                topPadding: 8
-                bottomPadding: 4
-                wrapMode: Text.Wrap
-                textFormat: Text.PlainText
-                text: qsTr("Google's voices (WaveNet) are online: the text that is read goes to Google.")
-                color: Theme.soft
-                font.pixelSize: 13
-            }
-        }
+        model: [{ code: "device" }, { code: "remark" }].concat(sheet.voices.all)
         delegate: Loader {
             id: row
             required property var modelData
             width: rows.width
-            sourceComponent: modelData.code === "" ? head : voice
+            sourceComponent: ({ "": head, "device": device, "remark": remark })[modelData.code] ?? voice
+            Component {
+                id: device
+                MenuRow {
+                    objectName: "voiceOfDevice"
+                    menu: null
+                    text: qsTr("This Device's Voice")
+                    chosen: !sheet.voices.google
+                    onClicked: sheet.voices.chooseDevice()
+                }
+            }
+            Component {
+                id: remark
+                Text {
+                    leftPadding: 18
+                    rightPadding: 18
+                    topPadding: 8
+                    wrapMode: Text.Wrap
+                    textFormat: Text.PlainText
+                    text: qsTr("Google's voices (WaveNet) are online: the text that is read goes to Google.")
+                    color: Theme.soft
+                    font.pixelSize: 13
+                }
+            }
             Component {
                 id: head
                 Text {
