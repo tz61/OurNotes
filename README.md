@@ -59,7 +59,7 @@ Windows, with an app for Android, iPhone and iPad to read, annotate, write notes
   gear beside the colour button changes them, for every PDF), F fits the width (twice: the
   page), H goes back to the library, `[` and `]` show or hide the left and right panels
   (in every PDF, and for the next start too), I and N open Info and Notes, and L turns the pages dark or back to the PDF's own
-  colours (in a light theme too), T translates the selection; Ctrl+Shift+T reopens a closed tab. `=`
+  colours (in a light theme too), T translates the selection, R reads aloud; Ctrl+Shift+T reopens a closed tab. `=`
   puts the tabs in one row (the library, the last ones and the one in front, the others in
   the list of the `⋯` button), and all of them back; anywhere but in
   a field or the library's list of items, where it expands all like `+`. A slider in the
@@ -70,6 +70,15 @@ Windows, with an app for Android, iPhone and iPad to read, annotate, write notes
   word with how it is said and its meanings by part of speech. The language to translate into
   is chosen there and kept (text already in it is put into English); in Preferences the
   selection can be translated as soon as it is made. What is translated is sent to Google.
+- **Reading aloud** — R in a PDF, the loudspeaker in the toolbar or *Read Aloud from Here* in the
+  page's menu: the text is read from there on, sentence by sentence and page after page, and
+  the word that is said is marked, its page kept in sight. A click on another word goes on
+  from that one; Space pauses, Esc ends it. A bar over the page goes back and on by sentences
+  and sets the speed, from half to three times as fast, for all PDFs or for this one. Page
+  numbers, running heads, citations, tables and long formulas are left out. The voices are the
+  system's own, and nothing is sent anywhere by OurNotes: macOS and Windows have them (better
+  ones can be added in their settings), Linux needs Speech Dispatcher, which most desktops
+  bring along (`sudo apt install speech-dispatcher speech-dispatcher-espeak-ng`).
 - **Updates** — at each start OurNotes asks GitHub for the latest release, and says so if there
   is a newer one, with its download page. "Don't Remind Me Again" there, or Preferences, turns
   this off; Help → Check for Updates… looks at any time. Nothing is installed by itself.
@@ -355,7 +364,8 @@ certificate*). A PDF is downloaded when it is first opened and stays on the devi
 - PDFs: scroll, pinch to zoom, find (with which place it is of how many), contents, all pages at a glance, links, dark pages, the
   paper as bright as you like it, a selected sentence translated (by Google Translate through your server, if you give it a key, or by the
   device itself on iOS 18 and later; into which language is in *Settings*). A held word is selected, and more as the finger goes on. Two taps make the column under them as wide as the screen, and
-  *Fit to Text* leaves out the margins of every page. The buttons go away as one reads, and a tap on the page shows them.
+  *Fit to Text* leaves out the margins of every page. *Read Aloud* in the menu reads on from what is seen, or from the word
+  that is touched, with the device's own voice; on an iPhone or iPad also with the screen locked or another app in front. The buttons go away as one reads, and a tap on the page shows them.
   Each opens at the page it was left at, on the computer as well,
   and the time read counts together with the computer's. *Share…* sends a PDF with its
   annotations in it.
