@@ -150,13 +150,15 @@ QVariantList Translator::languages() const
     return out;
 }
 
-QVariantMap Translator::allowanceOf(const Json& status)
+static QVariantMap told(const std::optional<gui::TranslationAllowance>& a)
 {
-    auto a = gui::translationAllowance(status);
     if (!a)
         return {};
     return {{"said", a->inWords()}, {"part", a->part()}, {"again", a->startsAnew()}};
 }
+
+QVariantMap Translator::allowanceOf(const Json& status) { return told(gui::translationAllowance(status)); }
+QVariantMap Translator::spokenOf(const Json& status) { return told(gui::speechAllowance(status)); }
 
 void Translator::askAllowance()
 {
@@ -165,16 +167,19 @@ void Translator::askAllowance()
     if (!server || server->kind != "remote")
         return;
     std::thread([self = QPointer<Translator>(this), server = *server] {
-        QVariantMap out;
+        QVariantMap out, spoken;
         try {
-            if (auto s = gui::makeTransport(server)->status())
+            if (auto s = gui::makeTransport(server)->status()) {
                 out = allowanceOf(*s);
+                spoken = spokenOf(*s);
+            }
         } catch (const std::exception&) {  // (out of reach: nothing is said of it)
         }
-        QMetaObject::invokeMethod(QCoreApplication::instance(), [self, out] {
-            if (!self || self->allowance_ == out)
+        QMetaObject::invokeMethod(QCoreApplication::instance(), [self, out, spoken] {
+            if (!self || (self->allowance_ == out && self->spoken_ == spoken))
                 return;
             self->allowance_ = out;
+            self->spoken_ = spoken;
             emit self->allowanceChanged();
         }, Qt::QueuedConnection);
     }).detach();

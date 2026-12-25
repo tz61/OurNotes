@@ -30,6 +30,8 @@
     <key>CADisableMinimumFrameDurationOnPhone</key><true/>
     <key>NSLocalNetworkUsageDescription</key>
     <string>To sync with an OurNotes server in your own network.</string>
+    <key>NSCameraUsageDescription</key>
+    <string>To read the code with which another device signs this one in to your server.</string>
     <key>CFBundleDocumentTypes</key>
     <array>
         <dict>

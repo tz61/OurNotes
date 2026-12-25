@@ -59,6 +59,17 @@ std::string idBefore(const Config& config, const SyncTarget& account)
     return it != all.end() ? jstr(*it, "id") : std::string();
 }
 
+static bool isFree(const Json& all, const std::string& dir)
+{
+    return std::none_of(all.begin(), all.end(), [&](const Json& a) { return jstr(a, "dir") == dir; });
+}
+
+bool takesShown(const Config& config, const SyncTarget& account)
+{
+    auto all = object(config, kLibraries);
+    return !all.contains(keyOf(account)) && isFree(all, libraryDir(config));
+}
+
 bool show(Config& config, const SyncTarget& account)
 {
     auto all = object(config, kLibraries);
@@ -66,7 +77,7 @@ bool show(Config& config, const SyncTarget& account)
     std::string dir;
     if (auto it = all.find(key); it != all.end() && isName(jstr(*it, "dir")))
         dir = jstr(*it, "dir");
-    else if (std::none_of(all.begin(), all.end(), [&](const Json& a) { return jstr(a, "dir") == now; }))
+    else if (isFree(all, now))
         dir = now;
     else
         dir = "library-" + key;

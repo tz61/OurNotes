@@ -61,7 +61,7 @@ SignInCode makeSignInCode(const SyncTarget& target)
         out.link = qs(loginLinkUrl({*address, code.username, code.code, target.verifyTls}));
         out.seconds = code.seconds;
         if (isThisComputer(*address))
-            out.warning = QObject::tr("This computer reaches the server as %1, which no other device does: sign in there with "
+            out.warning = QObject::tr("This device reaches the server as %1, which no other device does: sign in with "
                                       "the address it has in the network.").arg(qs(*address));
     } catch (const std::exception& e) {
         out.error = qs(e.what());

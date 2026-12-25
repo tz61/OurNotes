@@ -4,6 +4,11 @@
     android:versionCode="-- %%INSERT_VERSION_CODE%% --"
     android:versionName="-- %%INSERT_VERSION_NAME%% --">
     <uses-permission android:name="android.permission.INTERNET" />
+    <!-- for the code that signs this device in, and only then (ScanActivity); a device without one will do -->
+    <uses-permission android:name="android.permission.CAMERA" />
+    <uses-feature android:name="android.hardware.camera" android:required="false" />
+    <uses-feature android:name="android.hardware.camera.any" android:required="false" />
+    <uses-feature android:name="android.hardware.camera.autofocus" android:required="false" />
     <supports-screens
         android:anyDensity="true"
         android:largeScreens="true"
@@ -65,6 +70,13 @@
                 <data android:scheme="ournotes" />
             </intent-filter>
         </activity>
+        <!-- the camera, for the code of another device (src/mobile/code_scanner.h) -->
+        <activity
+            android:name="org.ournotes.ScanActivity"
+            android:label="OurNotes"
+            android:theme="@android:style/Theme.DeviceDefault.NoActionBar"
+            android:configChanges="orientation|screenLayout|screenSize|smallestScreenSize|uiMode|density"
+            android:exported="false" />
         <provider
             android:name="androidx.core.content.FileProvider"
             android:authorities="${applicationId}.qtprovider"
