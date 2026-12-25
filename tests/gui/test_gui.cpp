@@ -78,6 +78,7 @@
 #endif
 
 #include "../core/test_helpers.h"
+#include "../fake_speaker.h"
 #include "../pdf/sample_pdf.h"
 #include "core/config.h"
 #include "core/library.h"
@@ -119,9 +120,11 @@
 #include "gui/theme.h"
 #include "gui/ui_scale.h"
 #include "gui/wrap_toolbar.h"
+#include "gui/read_aloud.h"
 #include "gui/reader/annotation_sidebar.h"
 #include "gui/reader/comment_bubble.h"
 #include "gui/reader/pdf_view.h"
+#include "gui/reader/read_aloud_bar.h"
 #include "gui/reader/reader_tab.h"
 #include "gui/reader/translation_popup.h"
 #include "gui/update_check.h"
@@ -13743,4 +13746,514 @@ TEST_CASE("updates: a newer release is told at each start until reminders are tu
         CHECK(box->informativeText().contains("no network") == v.empty());
         close(box, nullptr);
     }
+}
+
+// --- reading aloud ----------------------------------------------------------------------------------
+
+TEST_CASE("read aloud: from a word on, sentence by sentence, over the ends of the pages, and the word that is said")
+{
+    app();
+    Env env;
+    FakeSpeaker::Use fake;
+    TempDir tmp;
+    auto file = tmp.path / "paper.pdf";
+    writePaperPdf(file);
+    auto doc = pdf::Document::open(file);
+    ReadAloud reader;
+    reader.setDocument(doc.get());
+    CHECK(reader.state() == ReadAloud::Off);
+    CHECK(!FakeSpeaker::last());  // (no voice is fetched before it is needed)
+
+    auto characterOf = [&](int page, const char* word) {
+        auto& text = doc->text(page);
+        std::string all;
+        for (auto& c : text.chars)
+            all += c.c < 0x80 ? (char)c.c : '?';
+        return (int)all.find(word);
+    };
+    REQUIRE(reader.start(0, characterOf(0, "column is read")));
+    CHECK(reader.state() == ReadAloud::Reading);
+    auto* voice = FakeSpeaker::last();
+    REQUIRE(voice);
+    CHECK(voice->awake);
+    // what comes next is with the voice already; the first from the word on alone
+    REQUIRE(voice->texts.size() >= 2);
+    CHECK(voice->texts[0].text == "column is read before that of the next one, which goes on up there.");
+    CHECK(voice->texts[0].language.startsWith("en"));
+    CHECK(voice->texts[0].rate == 1);
+    CHECK(voice->texts[1].text == "The second column comes after the first, as one reads it; see for more.");
+    CHECK(reader.text() == "column");
+
+    voice->say(3);
+    CHECK(reader.text() == "read");
+    REQUIRE(reader.word().size() == 1);
+    CHECK(reader.word()[0].page == 0);
+    CHECK(std::abs(reader.word()[0].box.center().y() - 191) < 6);
+    CHECK(reader.sentence().size() == 2);  // its lines
+    voice->say(12);
+    CHECK(reader.text() == "The");
+    CHECK(reader.word()[0].box.left() > 315);  // in the next column
+
+    // the sentence broken by the page's end is said whole, with words on both pages
+    while (reader.text() != "next")
+        REQUIRE(voice->next());
+    CHECK(voice->texts[0].text == "Its last sentence is not yet at its end here, since it goes on and on over to the next page of this paper, where it ends at last.");
+    CHECK(reader.word()[0].page == 1);
+    std::set<int> pages;
+    for (auto& place : reader.sentence())
+        pages.insert(place.page);
+    CHECK(pages == std::set<int>{0, 1});
+
+    // a word broken at a line's end has two places
+    REQUIRE(reader.startAt(0, QPointF(80, 167)));  // "ken word"
+    CHECK(reader.text() == "spoken");
+    CHECK(reader.word().size() == 2);
+
+    // to the end of the document, once each
+    REQUIRE(reader.start(0, 0));
+    voice->all = voice->texts;
+    voice->say(1000);
+    CHECK(reader.state() == ReadAloud::Off);
+    CHECK(!voice->awake);
+    CHECK(voice->texts.empty());
+    CHECK(reader.word().empty());
+    CHECK(reader.sentence().empty());
+    CHECK(voice->all.size() >= 10);
+    CHECK(voice->all.back().text == "This is the end of a very short paper, in one sentence that is as long as others.");
+
+    // a page without text after it: what is next is read; none at all: it is said
+    QString failure;
+    QObject::connect(&reader, &ReadAloud::failed, [&](const QString& message) { failure = message; });
+    auto blank = tmp.path / "blank.pdf";
+    writeTextPdf(blank, {{}, {}});
+    auto none = pdf::Document::open(blank);
+    reader.setDocument(none.get());
+    CHECK(!reader.start(0, 0));
+    CHECK(!failure.isEmpty());
+    CHECK(!reader.isOn());
+    reader.setDocument(nullptr);
+    CHECK(!reader.start(0, 0));
+}
+
+TEST_CASE("read aloud: pause, on by sentences, and how fast")
+{
+    app();
+    Env env;
+    FakeSpeaker::Use fake;
+    TempDir tmp;
+    auto file = tmp.path / "paper.pdf";
+    writePaperPdf(file);
+    auto doc = pdf::Document::open(file);
+    ReadAloud reader;
+    reader.setDocument(doc.get());
+    REQUIRE(reader.startAt(0, QPointF(80, 191)));  // "All the text"
+    auto* voice = FakeSpeaker::last();
+    voice->say(6);
+    CHECK(reader.text() == "column");
+
+    // a voice that cannot wait within a word: said again from the word on
+    reader.pause();
+    CHECK(reader.state() == ReadAloud::Paused);
+    CHECK(voice->texts.empty());
+    CHECK(!voice->awake);
+    CHECK(reader.text() == "column");
+    reader.toggle();
+    CHECK(reader.state() == ReadAloud::Reading);
+    REQUIRE(!voice->texts.empty());
+    CHECK(voice->texts[0].text.startsWith("column is read"));
+    // one that can
+    voice->say(2);
+    voice->pauses = true;
+    const int stops = voice->stops;
+    reader.pause();
+    CHECK(voice->paused);
+    CHECK(voice->stops == stops);
+    reader.resume();
+    CHECK(!voice->paused);
+    voice->say(1);
+    CHECK(reader.text() == "read");
+    CHECK(voice->stops == stops);
+
+    // sentences: on; back: this one again, or the one before when it has just begun
+    reader.step(1);
+    CHECK(reader.text() == "The");
+    CHECK(voice->texts[0].text.startsWith("The second column"));
+    voice->say(7);
+    reader.step(-1);
+    CHECK(voice->texts[0].text.startsWith("The second column"));
+    reader.step(-1);
+    CHECK(voice->texts[0].text.startsWith("All the text"));
+    reader.step(-1);
+    CHECK(voice->texts[0].text.startsWith("Each spoken word"));
+    // also while it is paused; then it goes on from there
+    voice->say(1);
+    reader.pause();
+    reader.step(1);
+    CHECK(reader.state() == ReadAloud::Paused);
+    CHECK(reader.text() == "All");
+    reader.resume();
+    CHECK(voice->texts[0].text.startsWith("All the text"));
+    // the first and the last
+    REQUIRE(reader.start(0, 0));
+    reader.step(-1);
+    CHECK(reader.text() == "A");
+    REQUIRE(reader.start(2, 0));
+    reader.step(5);
+    reader.step(1);
+    CHECK(reader.isOn());
+
+    // the speed: for every PDF, or this one's own
+    REQUIRE(reader.startAt(0, QPointF(80, 191)));
+    voice->say(3);
+    int told = 0;
+    QObject::connect(&reader, &ReadAloud::speedChanged, [&] { ++told; });
+    reader.setSpeed(1.5);
+    CHECK(told == 1);
+    CHECK(ReadAloud::defaultSpeed() == 1.5);
+    CHECK(env.config.get("/readAloud/speed", 0.0) == 1.5);
+    REQUIRE(QTest::qWaitFor([&] { return !voice->texts.empty() && voice->texts[0].rate == 1.5; }, 2000));
+    CHECK(voice->texts[0].text.startsWith("text of a column"));  // on from the word
+    reader.setOwnSpeed(2);
+    CHECK(reader.speed() == 2);
+    ReadAloud::setDefaultSpeed(1.25);
+    CHECK(reader.speed() == 2);
+    reader.setSpeed(0.75);
+    CHECK(ReadAloud::defaultSpeed() == 1.25);
+    CHECK(reader.ownSpeed() == 0.75);
+    reader.setOwnSpeed(std::nullopt);
+    CHECK(reader.speed() == 1.25);
+    reader.setSpeed(20);
+    CHECK(reader.speed() == 3);
+    CHECK(ReadAloud::speedName(1.25) == QString("1.25") + QChar(0xD7));
+    CHECK(ReadAloud::speedName(2) == QString("2") + QChar(0xD7));
+
+    // another PDF that is read ends this one
+    auto second = pdf::Document::open(file);
+    ReadAloud other;
+    other.setDocument(second.get());
+    REQUIRE(other.start(0, 0));
+    CHECK(reader.state() == ReadAloud::Off);
+    CHECK(other.state() == ReadAloud::Reading);
+    voice->say(1);
+    CHECK(other.text() == "A");
+    // its document goes away
+    other.setDocument(nullptr);
+    CHECK(!other.isOn());
+    CHECK(voice->texts.empty());
+}
+
+TEST_CASE("read aloud: a voice that does not tell its words, one that is late, one that fails")
+{
+    app();
+    Env env;
+    TempDir tmp;
+    auto file = tmp.path / "paper.pdf";
+    writePaperPdf(file);
+    auto doc = pdf::Document::open(file);
+    FakeSpeaker::Use fake;
+    QString failure;
+    {
+        ReadAloud reader;
+        reader.setDocument(doc.get());
+        REQUIRE(reader.startAt(0, QPointF(80, 191)));
+        auto* voice = FakeSpeaker::last();
+        // it has not begun: after a moment that is shown
+        CHECK(!reader.isGettingReady());
+        CHECK(QTest::qWaitFor([&] { return reader.isGettingReady(); }, 2000));
+        CHECK(reader.state() == ReadAloud::Reading);
+        const int id = voice->texts[0].id;
+        emit voice->started(id);
+        CHECK(!reader.isGettingReady());
+        // no word is told: the word is where it must be by now
+        CHECK(reader.text() == "All");
+        CHECK(QTest::qWaitFor([&] { return reader.text() != "All"; }, 4000));
+        const auto next = voice->texts[1];
+        emit voice->finished(id);
+        emit voice->started(next.id);
+        CHECK(reader.text() == "The");
+        CHECK(reader.sentence().size() == 3);
+        // what is told of a text that is no longer wanted does nothing
+        reader.step(1);
+        emit voice->word(next.id, 4, 6);
+        emit voice->finished(next.id);
+        CHECK(reader.text() == "Its");
+
+        // the system's voice fails: it is told, and that is all
+        QObject::connect(&reader, &ReadAloud::failed, [&](const QString& message) { failure = message; });
+        emit voice->failed("no voice");
+        CHECK(failure == "no voice");
+        CHECK(!reader.isOn());
+    }
+
+    // another voice than the system's (over the network) fails: the system's goes on from the word
+    failure.clear();
+    Speaker::maker = [] {
+        auto other = std::make_unique<FakeSpeaker>();
+        other->systems = false;
+        return other;
+    };
+    ReadAloud second;
+    second.setDocument(doc.get());
+    QObject::connect(&second, &ReadAloud::failed, [&](const QString& message) { failure = message; });
+    REQUIRE(second.startAt(0, QPointF(80, 191)));
+    auto* far = FakeSpeaker::last();
+    REQUIRE(!far->systems);
+    far->say(3);
+    CHECK(second.text() == "text");
+    emit far->failed("the network is gone");
+    CHECK(failure.isEmpty());
+    CHECK(second.state() == ReadAloud::Reading);
+    auto* own = FakeSpeaker::last();
+    REQUIRE(own->systems);
+    REQUIRE(!own->texts.empty());
+    CHECK(own->texts[0].text.startsWith("text of a column"));
+    own->say(2);
+    CHECK(second.text() == "of");
+}
+
+TEST_CASE("read aloud: the language is told by the letters, and Chinese is said by a few of them")
+{
+    CHECK(ReadAloud::languageOf("The policy is learned.", true, false).startsWith("en"));
+    CHECK(ReadAloud::languageOf(QString::fromUtf8("我们提出了 Transformer 模型。"), false, false).startsWith("zh"));
+    CHECK(ReadAloud::languageOf(QString::fromUtf8("これは論文です。"), false, false) == "ja-JP");
+    CHECK(ReadAloud::languageOf(QString::fromUtf8("결과는 다음과 같다."), false, false) == "ko-KR");
+    const auto text = QString::fromUtf8("我们提出了模型，它 works 很好。");
+    const auto words = Speaker::words(text);
+    REQUIRE(words.size() > 4);
+    int end = 0;
+    for (auto [offset, length] : words) {
+        CHECK(offset >= end);
+        CHECK(length > 0);
+        CHECK(length <= 6);
+        end = offset + length;
+    }
+    CHECK(end == text.size());
+    CHECK(Speaker::words("one two  three.").size() == 3);
+}
+
+TEST_CASE("reader: a PDF is read aloud with the mouse and the keys, and the page goes along")
+{
+    app();
+    Env env;
+    FakeSpeaker::Use fake;
+    TempDir tmp;
+    auto file = tmp.path / "paper.pdf";
+    writePaperPdf(file);
+    auto parent = env.library.createItem(env.lib, Json{{"itemType", "journalArticle"}, {"title", "A Paper to Be Read Aloud"}});
+    auto key = qs(jstr(env.library.importAttachment(env.lib, file, jstr(parent, "key")), "key"));
+    const auto snapshots = qEnvironmentVariable("OURNOTES_TEST_SNAPSHOT_DIR");
+    {
+        ReaderTab tab(env.lib, key);
+        tab.resize(1500, 700);
+        tab.show();
+        QTest::qWait(50);
+        auto* view = tab.view();
+        auto* reader = view->readAloud();
+        auto* bar = tab.findChild<ReadAloudBar*>("readAloudBar");
+        REQUIRE(bar);
+        CHECK(!bar->isVisible());
+        auto* button = tab.findChild<QAction*>("readAloud");
+        REQUIRE(button);
+        int along = 0;
+        QObject::connect(&tab, &ReaderTab::readAlong, [&] { ++along; });
+
+        // the button in the toolbar: from the first sentence in sight on
+        view->goToPage(0);
+        button->trigger();
+        CHECK(button->isChecked());
+        CHECK(reader->state() == ReadAloud::Reading);
+        CHECK(bar->isVisible());
+        CHECK(view->viewport()->rect().contains(bar->geometry()));
+        CHECK(reader->text() == "A");
+        auto* voice = FakeSpeaker::last();
+        REQUIRE(voice);
+        voice->say(15);
+        CHECK(along > 0);
+        QTest::qWait(30);
+        if (!snapshots.isEmpty()) {
+            view->grab().save(snapshots + "/read-aloud.png");
+            tab.grab().save(snapshots + "/read-aloud-tab.png");
+        }
+        // the word is marked: the page there is another colour than without
+        const auto word = view->pageToViewport(0, reader->word()[0].box.center()).toPoint();
+        auto around = [&] {
+            const auto image = view->viewport()->grab(QRect(word - QPoint(3, 3), QSize(7, 7))).toImage();
+            int blue = 0;
+            for (int y = 0; y < image.height(); ++y)
+                for (int x = 0; x < image.width(); ++x)
+                    blue += qBlue(image.pixel(x, y)) - qRed(image.pixel(x, y)) > 25;
+            return blue;
+        };
+        CHECK(around() > 10);
+
+        // Space pauses and goes on; it does not turn the page meanwhile
+        view->setFocus();
+        const int at = view->verticalScrollBar()->value();
+        QTest::keyClick(view, Qt::Key_Space);
+        CHECK(reader->state() == ReadAloud::Paused);
+        CHECK(view->verticalScrollBar()->value() == at);
+        auto* play = bar->findChild<QToolButton*>("readAloudPlay");
+        play->click();
+        CHECK(reader->state() == ReadAloud::Reading);
+        bar->findChild<QToolButton*>("readAloudOn")->click();
+        CHECK(reader->state() == ReadAloud::Reading);
+
+        // a click on a word: on from there; also when it was paused, and on a highlight
+        auto click = [&](int page, QPointF where) { QTest::mouseClick(view->viewport(), Qt::LeftButton, {}, view->pageToViewport(page, where).toPoint()); };
+        QTest::keyClick(view, Qt::Key_Space);
+        click(0, {330, 159});  // "for more."
+        CHECK(reader->text() == "for");
+        CHECK(reader->state() == ReadAloud::Reading);
+        env.library.createItem(env.lib, Json{{"itemType", "annotation"},
+                                             {"parentItem", ss(key)},
+                                             {"annotationType", "highlight"},
+                                             {"annotationText", "All the text"},
+                                             {"annotationColor", "#ffd400"},
+                                             {"annotationSortIndex", "00000|000200|00186"},
+                                             {"annotationPosition", {{"pageIndex", 0}, {"rects", Json::array({{72, 595, 280, 608}})}}}});
+        QTest::qWait(80);
+        click(0, {80, 191});
+        CHECK(reader->text() == "All");
+        CHECK(!view->selectedAnnotation().isEmpty());
+        click(0, {80, 191});
+        CHECK(!view->commentBubble()->isEditing());
+        // on the margin: nothing
+        click(0, {30, 500});
+        CHECK(reader->text() == "All");
+
+        // the page goes along with the voice, until it is scrolled away from it
+        while (reader->word().empty() || reader->word()[0].page != 1)
+            REQUIRE(voice->next());
+        auto inSight = [&] {
+            const auto place = reader->word().at(0);
+            return QRectF(view->viewport()->rect()).contains(view->pageToViewport(place.page, place.box.center()));
+        };
+        CHECK(QTest::qWaitFor(inSight, 2000));
+        QTest::qWait(400);
+        view->verticalScrollBar()->setValue(0);
+        CHECK(!inSight());
+        voice->say(3);
+        QTest::qWait(100);
+        CHECK(view->verticalScrollBar()->value() == 0);
+        // the bar's buttons bring it back
+        bar->findChild<QToolButton*>("readAloudOn")->click();
+        CHECK(QTest::qWaitFor(inSight, 2000));
+        QTest::qWait(400);
+
+        // zoomed in, a word at the side comes into sight as well
+        view->setZoom(4);
+        click(0, {-1, -1});
+        REQUIRE(reader->startAt(0, {330, 135}));
+        view->verticalScrollBar()->setValue(0);
+        view->horizontalScrollBar()->setValue(0);
+        bar->findChild<QToolButton*>("readAloudBack")->click();
+        bar->findChild<QToolButton*>("readAloudOn")->click();
+        CHECK(QTest::qWaitFor(inSight, 2000));
+        QTest::qWait(400);
+        view->fitWidth();
+
+        // selected text: from its first word on
+        reader->stop();
+        CHECK(!bar->isVisible());
+        CHECK(!button->isChecked());
+        view->goToPage(0);
+        drag(view->viewport(), view->pageToViewport(0, {106, 179}), view->pageToViewport(0, {200, 179}));
+        REQUIRE(view->hasTextSelection());
+        QTest::keyClick(view, Qt::Key_R);
+        CHECK(reader->isOn());
+        CHECK(!view->hasTextSelection());
+        CHECK(voice->texts[0].text.startsWith("while"));  // (the citation is not read)
+        // Esc ends it, and a click is a click again
+        QTest::keyClick(view, Qt::Key_Escape);
+        CHECK(!reader->isOn());
+        click(0, {330, 159});
+        CHECK(!reader->isOn());
+        // on where it was ended
+        QTest::keyClick(view, Qt::Key_R);
+        CHECK(reader->text() == "while");
+        QTest::keyClick(view, Qt::Key_R);
+        CHECK(!reader->isOn());
+
+        // the page's menu
+        QString chosen;
+        QTimer::singleShot(100, [&] {
+            if (auto* menu = qobject_cast<QMenu*>(QApplication::activePopupWidget()))
+                for (auto* a : menu->actions())
+                    if (a->objectName() == "readAloudFromHere") {
+                        chosen = a->text();
+                        a->trigger();
+                    }
+            while (auto* popup = QApplication::activePopupWidget())
+                popup->close();
+        });
+        const auto place = view->pageToViewport(0, {330, 135}).toPoint();
+        QContextMenuEvent menu(QContextMenuEvent::Mouse, place, view->viewport()->mapToGlobal(place));
+        QApplication::sendEvent(view->viewport(), &menu);
+        CHECK(chosen == "Read Aloud from Here");
+        CHECK(reader->text() == "The");
+        CHECK(reader->isOn());
+
+        // the speed of this PDF, in the bar's menu
+        auto* speeds = bar->findChild<QToolButton*>("readAloudSpeed")->menu();
+        emit speeds->aboutToShow();
+        auto entry = [&](const QString& text) -> QAction* {
+            for (auto* a : speeds->actions())
+                if (a->text() == text)
+                    return a;
+            return nullptr;
+        };
+        REQUIRE(entry("For This PDF Only"));
+        CHECK(entry(ReadAloud::speedName(1))->isChecked());
+        entry("For This PDF Only")->trigger();
+        entry(ReadAloud::speedName(2))->trigger();
+        CHECK(reader->speed() == 2);
+        CHECK(ReadAloud::defaultSpeed() == 1);
+        CHECK(bar->findChild<QToolButton*>("readAloudSpeed")->text() == ReadAloud::speedName(2));
+    }  // (closed while it reads)
+    CHECK(!FakeSpeaker::last());
+    {
+        ReaderTab tab(env.lib, key);
+        CHECK(tab.view()->readAloud()->ownSpeed() == 2);
+        // the file is replaced meanwhile
+        tab.resize(1000, 700);
+        tab.show();
+        QTest::qWait(50);
+        REQUIRE(tab.view()->readAloud()->start(0, 0));
+        tab.view()->reopen(file);
+        CHECK(!tab.view()->readAloud()->isOn());
+        REQUIRE(tab.view()->readAloud()->start(0, 0));
+        CHECK_THROWS(tab.view()->reopen(tmp.path / "none.pdf"));
+        CHECK(tab.view()->readAloud()->start(0, 0));
+        // dark pages
+        tab.view()->setDarkPages(true);
+        FakeSpeaker::last()->say(12);
+        QTest::qWaitFor([&] { return tab.view()->isSharp(); }, 3000);
+        QTest::qWait(400);
+        if (!snapshots.isEmpty())
+            tab.view()->grab().save(snapshots + "/read-aloud-dark.png");
+        // no voice: said in a window, with what to do about it
+        emit FakeSpeaker::last()->failed("There is no voice. sudo apt install one");
+        auto* box = tab.findChild<QMessageBox*>();
+        REQUIRE(box);
+        CHECK(box->text().contains("apt install"));
+        CHECK(!tab.view()->readAloud()->isOn());
+        box->close();
+    }
+}
+
+TEST_CASE("preferences: how fast PDFs are read aloud")
+{
+    app();
+    Env env;
+    SyncController sync;
+    PreferencesDialog preferences(&sync);
+    auto* box = preferences.findChild<QComboBox*>("readAloudSpeed");
+    REQUIRE(box);
+    CHECK(box->currentText() == ReadAloud::speedName(1));
+    ReadAloud reader;
+    int told = 0;
+    QObject::connect(&reader, &ReadAloud::speedChanged, [&] { ++told; });
+    box->setCurrentText(ReadAloud::speedName(1.5));
+    CHECK(reader.speed() == 1.5);
+    CHECK(told == 1);
 }

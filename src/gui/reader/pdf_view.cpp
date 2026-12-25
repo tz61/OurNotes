@@ -415,6 +415,7 @@ PdfView::PdfView(QWidget* parent) : QAbstractScrollArea(parent)
         verticalScrollBar()->setValue(int(std::lround(at.y())));
         movedForReadAloud_ = false;
     });
+    connect(readAloudWay_, &QVariantAnimation::finished, this, &PdfView::followReadAloud);  // (another word meanwhile)
     connect(readAloudBar_, &ReadAloudBar::used, this, [this] { followsReadAloud_ = true; });
     connect(readAloud_, &ReadAloud::stateChanged, this, [this] {
         const bool on = readAloud_->isOn();

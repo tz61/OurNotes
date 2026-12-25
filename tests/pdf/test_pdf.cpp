@@ -1,6 +1,8 @@
 #include <utility>
 #include <doctest.h>
 
+#include <algorithm>
+#include <cctype>
 #include <cmath>
 #include <fstream>
 #include <vector>
@@ -9,6 +11,7 @@
 
 #include "../core/test_helpers.h"
 #include "pdf/document.h"
+#include "pdf/spoken_text.h"
 
 using namespace on;
 using namespace on::pdf;
@@ -494,4 +497,72 @@ TEST_CASE("a page drawn in parts by several threads at once is the page as it is
     CHECK(failed == 0);
     CHECK(other < whole.width * whole.height * 3 * kRounds / 200);
     CHECK_THROWS(doc->renderPrepared(1, scale, 0, 0, 10, 10));  // (not prepared)
+}
+
+namespace {
+std::vector<std::string> spokenSentences(const pdf::SpokenPage& page)
+{
+    std::vector<std::string> out(1);
+    for (auto& w : page.words) {
+        out.back() += (out.back().empty() || w.joined ? "" : " ") + w.text;
+        if (w.ends)
+            out.emplace_back();
+    }
+    if (out.back().empty())
+        out.pop_back();
+    return out;
+}
+} // namespace
+
+TEST_CASE("read aloud: the words of a paper in reading order, without what is not read")
+{
+    TempDir tmp;
+    auto file = tmp.path / "paper.pdf";
+    writePaperPdf(file);
+    auto doc = pdf::Document::open(file);
+    auto one = pdf::spokenPage(*doc, 0);
+    CHECK(spokenSentences(one) ==
+          std::vector<std::string>{"A Paper to Be Read Aloud", "1 Introduction", "Papers can be read aloud.",
+                                   "Each spoken word is marked where it stands on this page, while it is heard.",
+                                   "All the text of a column is read before that of the next one, which goes on up there.",
+                                   "The second column comes after the first, as one reads it; see for more.",
+                                   "Its last sentence is not yet at its end here, since it goes on and on over to the"});
+    CHECK(one.goesOn);
+    CHECK(!one.broken);
+    auto two = pdf::spokenPage(*doc, 1);
+    CHECK(two.fromBefore);
+    CHECK(!two.goesOn);
+    CHECK(spokenSentences(two) ==
+          std::vector<std::string>{"next page of this paper, where it ends at last.",
+                                   "Figure 1: What a caption says is read after the sentence it is in the middle of.",
+                                   "Then comes another one which says that x equals 5 here.",
+                                   "The last words of the second page are these."});
+    REQUIRE(two.first < (int)two.words.size());
+    CHECK(two.words[(size_t)two.first].text == "next");
+    CHECK(spokenSentences(pdf::spokenPage(*doc, 2)) ==
+          std::vector<std::string>{"2 Conclusion", "This is the end of a very short paper, in one sentence that is as long as others."});
+    CHECK(pdf::spokenPage(*doc, 3).words.empty());
+
+    // each word leads back to where it is; one broken at a line's end to both of its places
+    auto& text = doc->text(0);
+    for (auto& w : one.words) {
+        REQUIRE(w.from >= 0);
+        REQUIRE(w.to >= w.from);
+        REQUIRE(!w.boxes.empty());
+        CHECK(w.boxes.size() == (w.text == "spoken" ? 2 : 1));
+        CHECK(std::tolower((int)text.chars[(size_t)w.from].c) == std::tolower((unsigned char)w.text[w.text.find_first_not_of('(')]));
+    }
+    auto spoken = std::find_if(one.words.begin(), one.words.end(), [](auto& w) { return w.text == "spoken"; });
+    REQUIRE(spoken != one.words.end());
+    CHECK(spoken->boxes[0].x0 > 200);
+    CHECK(spoken->boxes[1].x0 < 80);
+    CHECK(spoken->boxes[1].y0 > spoken->boxes[0].y0 + 8);
+}
+
+TEST_CASE("read aloud: a word broken at the end of a line is one again")
+{
+    CHECK(pdf::joinBroken("imple-", "mentation") == "implementation");
+    CHECK(pdf::joinBroken("peg-in-", "hole") == "peg-in-hole");
+    CHECK(pdf::joinBroken("imple\xC2\xAD", "mentation.") == "implementation.");
+    CHECK(pdf::joinBroken("whole", "word") == "wholeword");
 }
