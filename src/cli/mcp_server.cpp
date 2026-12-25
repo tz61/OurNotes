@@ -9,6 +9,7 @@
 #include <sstream>
 #include <streambuf>
 
+#include "core/links.h"
 #include "core/hash.h"
 #include "core/json.h"
 #include "core/util.h"
@@ -598,7 +599,7 @@ const std::vector<Tool>& tools()
                      }});
         t.push_back({"get_link", "Get a link into OurNotes",
                      "A Markdown link that opens an item, a note, an annotation or a page of an item's PDF in "
-                     "OurNotes, such as [(Smith, 2020, p. 3)](ournotes://...); with a quote, the words before it. "
+                     "OurNotes, such as [(Smith, 2020, p. 3)](...); with a quote, the words before it. "
                      "Put it in a reply or a note so the user can go to the source with a click.",
                      schema({{"key", prop("string", "The key of an item, note, attachment or annotation")},
                              {"page", prop("integer", "A page of the item's PDF")},
@@ -1020,6 +1021,28 @@ private:
 
 } // namespace
 
+namespace {
+
+std::string replaced(std::string s, std::string_view from, std::string_view to)
+{
+    for (size_t at = 0; (at = s.find(from, at)) != std::string::npos; at += to.size())
+        s.replace(at, from.size(), to);
+    return s;
+}
+
+// In every text of a tool's arguments: a link that was given out by way of the page is one of the
+// library's own again, as notes keep them
+void ownLinks(Json& j, const std::string& page)
+{
+    if (j.is_string())
+        j = replaced(j.get<std::string>(), page, kItemLinkPrefix);
+    else if (j.is_structured())
+        for (auto& part : j)
+            ownLinks(part, page);
+}
+
+} // namespace
+
 std::optional<Json> answerMcp(CommandMap& commands, const McpOptions& options, const Json& m)
 {
     auto fail = [](const Json& id, int code, const std::string& message) {
@@ -1070,6 +1093,8 @@ std::optional<Json> answerMcp(CommandMap& commands, const McpOptions& options, c
                                                                                 "`ournotes-cli mcp --write` to offer it");
             Json args = params.contains("arguments") && params["arguments"].is_object() ? params["arguments"]
                                                                                         : Json::object();
+            if (!options.links.empty())
+                ownLinks(args, options.links);
             std::vector<std::string> words;
             try {
                 if (options.remote)
@@ -1105,6 +1130,8 @@ std::optional<Json> answerMcp(CommandMap& commands, const McpOptions& options, c
             }
             if (!remark.empty())
                 answer.text += "\n" + remark;
+            if (!options.links.empty())
+                answer.text = replaced(std::move(answer.text), kItemLinkPrefix, options.links);
             auto result = toolResult(answer.text, !answer.ok, options.remote ? kMaxAnswerElsewhere : kMaxAnswer);
             if (tool->picture && answer.ok)
                 result["content"].insert(result["content"].begin(),

@@ -30,8 +30,8 @@ void releaseFontTables();  // what shaping a text has copied out of the fonts; m
 #ifdef Q_OS_IOS
 // As many pictures a second as the screen shows; to be called before the QApplication is made
 void askForScreenRate();
-void watchScreenBuffers();  // for the next but one; to be called before a window is made
-void hideHomeLine();  // iOS: the line at the bottom, away while the screen is not touched
+void watchScreenBuffers();  // what dropScreenBuffers() lets go; to be called before a window is made
+void hideHomeLine();        // the line at the bottom, away while the screen is not touched
 void dropScreenBuffers(QWindow* window, std::function<bool()> stillAway);  // a moment after the app is left
 #endif
 

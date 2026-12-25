@@ -17,6 +17,10 @@ struct McpOptions {
     // library those that add to it and those whose doing can be put back (kept_changes.h), and none
     // that names a file or needs one of this computer.
     bool remote = false;
+    // Apps that show the chat may not follow links of other kinds than https:, as Claude's do not
+    // (ournotes://item/...). The address of a page that does (mcp_http.h), which then stands in
+    // links in place of ournotes://item/ and ends with '#'; empty: links stay as they are.
+    std::string links = {};
     // Around each tool that is run: its name, its arguments; whether it may have changed something,
     // and what is to be said of that in the answer
     std::function<void(const std::string& tool, const on::Json& args)> before = {};

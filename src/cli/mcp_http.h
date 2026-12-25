@@ -25,6 +25,10 @@ struct McpHttpOptions {
     std::chrono::milliseconds fresh{3000};   // so long a copy is not synced again before reading
     std::chrono::milliseconds known{60000};  // so long a token is not asked about again
     size_t keptFiles = 8;                   // PDFs of a user kept here, those read last
+    // Where a browser finds this server's page that opens links in OurNotes, such as
+    // "https://example.org/o/": links are given out by way of it, since Claude's apps follow no
+    // others. Empty: as ournotes://item/...
+    std::string links = {};
     bool log = false;                       // a line for each request: who and which tool, not what
 };
 
@@ -39,5 +43,5 @@ private:
     std::unique_ptr<State> state_;
 };
 
-// mcp --http [HOST:]PORT --server URL [--insecure] [--data-dir DIR]
+// mcp --http [HOST:]PORT --server URL [--insecure] [--links URL] [--data-dir DIR]
 int serveMcpHttp(Args& args);

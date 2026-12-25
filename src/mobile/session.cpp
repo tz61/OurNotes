@@ -69,7 +69,7 @@ void Session::open()
                 engine->collectGarbage();
                 engine->trimComponentCache();
                 releaseFontTables();
-                gui::releaseFreedMemory();
+                gui::giveBackMemory();
             };
             auto stillAway = [] { return QGuiApplication::applicationState() == Qt::ApplicationSuspended; };
             if (!window->isExposed())
@@ -81,7 +81,8 @@ void Session::open()
                 });
 #ifdef Q_OS_IOS
             dropScreenBuffers(window, [stillAway] {  // (whichever of the two it heard first)
-                gui::releaseFreedMemory();
+                if (stillAway())
+                    gui::giveBackMemory();
                 return stillAway();
             });
 #endif

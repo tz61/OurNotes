@@ -35,15 +35,19 @@ QString Voices::said() const
     return tr("Google");
 }
 
+// (once: QML asks for the whole list again for each of its entries)
 QVariantList Voices::all() const
 {
-    QVariantList out;
-    for (auto& language : GoogleSpeaker::languages()) {
-        out << QVariantMap{{"language", language.code}, {"code", QString()}, {"name", language.name}};
-        for (auto& voice : GoogleSpeaker::voices(language.code))
-            out << QVariantMap{{"language", language.code}, {"code", voice.code}, {"name", voice.name}};
-    }
-    return out;
+    static const QVariantList list = [] {
+        QVariantList out;
+        for (auto& language : GoogleSpeaker::languages()) {
+            out << QVariantMap{{"language", language.code}, {"code", QString()}, {"name", language.name}};
+            for (auto& voice : GoogleSpeaker::voices(language.code))
+                out << QVariantMap{{"language", language.code}, {"code", voice.code}, {"name", voice.name}};
+        }
+        return out;
+    }();
+    return list;
 }
 
 bool Voices::isChosen(const QString& language, const QString& code, int) const { return google() && GoogleSpeaker::voiceFor(language) == code; }

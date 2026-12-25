@@ -18,7 +18,9 @@ Sheet {
         clip: true
         maximumFlickVelocity: 8000
         bottomMargin: window.safeBottom + 12
-        model: [{ code: "device" }, { code: "remark" }].concat(sheet.voices.all)
+        property bool wanted: false  // (not before it is seen for the first time)
+        Connections { target: sheet; function onAboutToShow() { rows.wanted = true } }
+        model: wanted ? [{ code: "device" }, { code: "remark" }].concat(sheet.voices.all) : []
         delegate: Loader {
             id: row
             required property var modelData

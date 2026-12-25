@@ -54,7 +54,7 @@ struct Setup {
     std::string token, session;
     Library computer{dir.path / "computer"};
 
-    explicit Setup(size_t keptFiles = 8)
+    explicit Setup(size_t keptFiles = 8, const std::string& links = {})
     {
         store.createUser("ada", "pw");
         store.createUser("bob", "pw");
@@ -67,6 +67,7 @@ struct Setup {
         o.fresh = std::chrono::milliseconds(0);
         o.known = std::chrono::milliseconds(0);
         o.keptFiles = keptFiles;
+        o.links = links;
         mcp = std::make_unique<McpHttpServer>(commands, o);
         mcp->mount(web.http);
         web.start();
@@ -759,4 +760,56 @@ TEST_CASE("cli: the key for Google that every device uses")
     CHECK(laptop.run({"google-key", "--status"}).first == 1);
     CHECK(laptop.run({"login-code"}).first == 1);
     setConfined(false);
+}
+
+TEST_CASE("links are given out by way of a page that opens them in OurNotes, and are the library's own again in notes")
+{
+    Setup s(8, "https://example.org/some.where/o");
+    const auto paper = jstr(s.computer.createItem(s.library(), Json{{"itemType", "journalArticle"}, {"title", "On links"}, {"date", "2020"}}), "key");
+    s.sync();
+    const auto [link, bad] = s.call("get_link", Json{{"key", paper}, {"quote", "as it is"}});
+    CHECK_FALSE(bad);
+    const auto uid = s.computer.library(s.library())->uid;
+    const std::string way = "https://example.org/some.where/o/#" + urlEncode(uid) + "/" + paper;
+    CHECK(link.find("](" + way + ")") != std::string::npos);
+    CHECK(link.find("ournotes://") == std::string::npos);
+
+    // in a note, and read again from there
+    const auto [added, failed] = s.call("add_note", Json{{"text", "See " + link + "."}, {"item_key", paper}});
+    CHECK_FALSE(failed);
+    s.sync();
+    const auto notes = s.computer.children(s.library(), paper, "note");
+    REQUIRE(notes.size() == 1);
+    const auto html = jstr(notes[0], "note");
+    CHECK(html.find("ournotes://item/" + urlEncode(uid) + "/" + paper) != std::string::npos);
+    CHECK(html.find("example.org") == std::string::npos);
+    const auto [read, wrong] = s.call("get_item", Json{{"key", jstr(notes[0], "key")}});
+    CHECK_FALSE(wrong);
+    CHECK(read.find(way) != std::string::npos);
+
+    // the page, for anybody: it has nothing of a library
+    httplib::Client c(s.web.url());
+    auto page = c.Get("/some.where/o/");
+    REQUIRE(page);
+    CHECK(page->status == 200);
+    CHECK(page->get_header_value("Content-Type").find("text/html") == 0);
+    CHECK(page->get_header_value("Content-Security-Policy").find("default-src 'none'") == 0);
+    CHECK(page->body.find("ournotes://item/") != std::string::npos);
+    for (const char* other : {"/some.where/o/x", "/someXwhere/o/", "/", "/o/"}) {
+        CAPTURE(other);
+        auto none = c.Get(other);
+        REQUIRE(none);
+        CHECK(none->status == 404);
+    }
+    // without the option all is as before, and one that is no address is told
+    Setup plain;
+    httplib::Client d(plain.web.url());
+    CHECK(d.Get("/some.where/o/")->status == 404);
+    for (const char* none : {"example.org/o", "https:///o", "ftp://example.org/o", "https://example.org/o?x"}) {
+        CAPTURE(none);
+        McpHttpOptions o;
+        o.dir = plain.dir.path / "copies";
+        o.links = none;
+        CHECK_THROWS_AS(McpHttpServer(plain.commands, o), Error);
+    }
 }

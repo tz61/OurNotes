@@ -9,5 +9,6 @@ namespace on::gui {
 void configureAllocator();  // once, before threads start
 void releaseFreedMemory();  // after large frees (tabs closed, caches dropped); batched
                             // and run a moment later
+void giveBackMemory();      // the same, and all that can be had: for an app that is not seen any more
 
 } // namespace on::gui

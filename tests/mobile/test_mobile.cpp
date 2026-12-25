@@ -4649,6 +4649,29 @@ TEST_CASE("memory" * doctest::skip())
     say("library");
 }
 
+// How long pages take to be made: test_mobile -tc="timing: pages" -ns
+TEST_CASE("timing: pages" * doctest::skip())
+{
+    Rig rig;
+    rig.config.set("/sync/targets", Json::array());
+    auto* stack = rig.window->findChild<QObject*>("stack");
+    for (int i = 0; i < qEnvironmentVariableIntValue("OURNOTES_TIMES"); ++i) {  // (to look at with a debugger)
+        QMetaObject::invokeMethod(rig.window, "openSettings");
+        QMetaObject::invokeMethod(rig.window, "back");
+        QTest::qWait(1);
+    }
+    for (const char* page : {"SettingsPage", "ToolsPage", "SettingsPage", "StoragePage", "SettingsPage"}) {
+        QElapsedTimer t;
+        t.start();
+        QMetaObject::invokeMethod(rig.window, "openTool", Q_ARG(QVariant, page), Q_ARG(QVariant, QVariant()));
+        const auto made = t.nsecsElapsed() / 1e6;
+        QTest::qWait(700);
+        std::printf("%-16s %.1f ms, %d objects\n", page, made, (int)stack->property("currentItem").value<QQuickItem*>()->findChildren<QObject*>().size());
+        QMetaObject::invokeMethod(rig.window, "back");
+        QTest::qWait(700);
+    }
+}
+
 // Touches, writing and changes at random, to find what breaks: nothing may crash or complain.
 // OURNOTES_FUZZ=<seed> OURNOTES_FUZZ_SECONDS=<60> OURNOTES_DEMO=<a library's directory, copied
 // first> test_mobile -tc=fuzz -ns
