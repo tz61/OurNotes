@@ -424,6 +424,34 @@ int cmdToken(const Args& a)
     return 0;
 }
 
+int cmdTokens(const Args& a)
+{
+    Store store(dataDir(a));
+    auto& name = a.positional[0];
+    if (!store.userExists(name))
+        throw SyncError("no such user '" + name + "'", 404);
+    auto tokens = store.tokens(name);
+    if (tokens.empty()) {
+        std::printf("no tokens\n");
+        return 0;
+    }
+    std::printf("%-14s %-21s %-21s %s\n", "ID", "LAST USED", "CREATED", "DEVICE");
+    for (auto& t : tokens)
+        std::printf("%-14s %-21s %-21s %s\n", jstr(t, "id").c_str(), jstr(t, "lastUsed").c_str(), jstr(t, "created").c_str(),
+                    jstr(t, "device").c_str());
+    return 0;
+}
+
+int cmdRevokeToken(const Args& a)
+{
+    Store store(dataDir(a));
+    if (!store.revokeTokenById(a.positional[0], a.positional[1]))
+        throw SyncError("user '" + a.positional[0] + "' has no token " + a.positional[1] + " (see: ournotesd tokens " +
+                            a.positional[0] + ")", 404);
+    std::printf("revoked %s\n", a.positional[1].c_str());
+    return 0;
+}
+
 int cmdLibraries(const Args& a)
 {
     Store store(dataDir(a));
@@ -534,6 +562,9 @@ const std::vector<Command>& commands()
         {"users", "users", "List users.", {}, {}, 0, 0, cmdUsers},
         {"token", "token NAME [--device D]", "Create an access token for a user and print it.", {"device"}, {}, 1, 1,
          cmdToken},
+        {"tokens", "tokens NAME", "List a user's access tokens: a device signed in has one each.", {}, {}, 1, 1, cmdTokens},
+        {"revoke-token", "revoke-token NAME ID",
+         "Take one token back (its ID from `tokens`): that device is signed out, the others stay.", {}, {}, 2, 2, cmdRevokeToken},
         {"libraries", "libraries [--user NAME]", "List all libraries, or those a user can access.", {"user"}, {}, 0, 0,
          cmdLibraries},
         {"share", "share UID USER [--role read|write]", "Give a user access to a library (default role: write).",

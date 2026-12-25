@@ -71,7 +71,66 @@ claude mcp add ournotes -- ~/.local/bin/ournotes-cli mcp
 ```
 
 (Claude Code can also run `ournotes-cli` itself: see [agents.md](agents.md).) The
-claude.ai website cannot start programs on your computer, so it cannot use this server.
+claude.ai website and the phone app cannot start programs on your computer: for them there
+is the next section.
+
+## On the web and the phone
+
+Claude on the web and in the phone app reaches a *custom connector* over the internet, from
+Anthropic's own addresses. If you have an [ournotesd server](server.md), `ournotes-cli mcp
+--http` beside it is one: you ask for papers on a subject, and those you want are in your
+library with their PDFs, on all your devices.
+
+It offers the tools that read (pages as pictures too), those that **add** (papers, notes, marks
+in PDFs, collections, tags), and those that change notes, items' fields and annotations or delete
+annotations. What was there before such a change is kept on the server (the last 200):
+ask Claude what it changed, or to undo it, and it uses `list_changes` and `undo_change`; what
+you wrote since is not written over unless you say so. Items, notes and PDFs cannot be
+deleted, moved to the trash or replaced (Claude's research mode uses a connector's tools
+without asking each time).
+Who asks shows a token of your ournotesd server, which you give Claude and can take back; the
+service itself keeps none. Paths of files and addresses of pictures are refused, so that a
+text Claude has read cannot send it to the server's own files or network. Searching the
+PDFs' text is not offered; reading a PDF is.
+
+1. On the server, put `ournotes-cli` in `/usr/local/bin` and start the service, which listens
+   on 127.0.0.1:8643 only:
+
+   ```sh
+   sudo install -m 644 packaging/ournotes-mcp.service /etc/systemd/system/
+   sudo systemctl daemon-reload
+   sudo systemctl enable --now ournotes-mcp
+   ```
+
+2. A reverse proxy passes `/mcp` on to it, under a name of its own on port 443 (Claude takes
+   no other port). For nginx:
+
+   ```nginx
+   location = /mcp {
+       proxy_pass http://127.0.0.1:8643;
+       proxy_http_version 1.1;
+       proxy_buffering off;
+       proxy_read_timeout 300s;
+       client_max_body_size 8m;
+   }
+   ```
+
+   Only [Anthropic's addresses](https://platform.claude.com/docs/en/api/ip-addresses) need to
+   get there; every customer of theirs has the same, so the token is what counts.
+
+3. A token for Claude alone: `sudo ournotesd token alice --device Claude`. `sudo ournotesd tokens
+   alice` lists it, and `sudo ournotesd revoke-token alice ID` takes it back; Claude is out within a
+   minute, your devices stay signed in.
+
+4. On claude.ai, *Settings → Connectors → Add custom connector*: the address
+   `https://…/mcp`, and as the way to sign in *API key*, sent as *Authorization: Bearer*, with
+   that token. The phone app has the connector then as well.
+
+`journalctl -u ournotes-mcp` tells which tool was used when, not with what.
+
+Claude does not hand the files of a chat (one you gave it, a PDF it made) to a connector that is
+added by its address. On the phone, *Share → OurNotes* takes such a PDF; or ask for a note
+instead.
 
 ## The tools
 
@@ -84,6 +143,7 @@ Reading (always offered):
 | `search_items` | items by words (titles and authors; every field and the notes; or the PDFs' text too), collection, tags, unfiled or in the trash; 50 at a time unless asked for more |
 | `get_item` | one item's fields, notes and attachments |
 | `read_text` | a PDF's text, 20 pages at a time from any page, or a note's |
+| `view_page` | a PDF's page, or a part of it, as a picture with its annotations: figures, tables, scanned pages |
 | `get_annotations` | your highlights, underlines, notes and drawings in an item's PDFs |
 | `list_tags`, `get_related` | tags; the items marked as related |
 | `format_citations` | a bibliography or in-text citations in a style (APA, IEEE, ...) |
@@ -98,7 +158,8 @@ Changing (with `--write`):
 | `set_fields` | an item's title, date, abstract, DOI and other fields |
 | `tag_items`, `file_items` | tags added and removed; items put into a collection |
 | `create_collection` | a new collection |
-| `annotate_pdf` | a highlight, underline or note on a passage of a PDF, found by its words |
+| `annotate_pdf` | a highlight, underline or note on a passage of a PDF, found by its words; or an area of a page marked |
+| `edit_annotation` | an annotation's comment or colour |
 | `replace_file` | a PDF's file replaced by a new version (a path on your computer), its annotations, links and page kept; or the previous file put back |
 | `add_items` | items by DOI, arXiv ID, ISBN or PMID (looked up online) |
 | `trash_items` | items, notes or attachments moved to the trash |
@@ -106,7 +167,9 @@ Changing (with `--write`):
 
 Notes are written in Markdown; coloured text is `<span style="color: #ff6666">...</span>`
 in it (the app's colours: red `#ff6666`, blue `#2ea8e5`, green `#5fb236`, ...), and
-`<u>`, `<s>`, `<sub>`, `<sup>` work too. To change a note you formatted, Claude reads its
+`<u>`, `<s>`, `<sub>`, `<sup>` work too. A figure or any place of a PDF's page is put in as a picture
+with `![caption](pdf:KEY?page=3&area=72,90,540,300)` (points from the page's top left; without
+`area`, the whole page). To change a note you formatted, Claude reads its
 HTML with `get_item`, changes what it should, and sends it back whole with `format: html`,
 so your colours stay. If the note is open in OurNotes when Claude changes it, Ctrl+Z in
 the note takes the change back (and Ctrl+Shift+Z brings it again), while it stays open.

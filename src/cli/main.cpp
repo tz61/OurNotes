@@ -12,6 +12,7 @@
 #include "ournotes/version.h"
 
 #include "cli/commands.h"
+#include "cli/mcp_http.h"
 
 #ifdef _WIN32
 #ifndef NOMINMAX
@@ -119,7 +120,8 @@ Annotations (KEY: a PDF, or the item it is under; X,Y: points from the page's to
   note-from-annotations KEY [--to NOTE]
                                     a note quoting an item's, a PDF's, or one annotation
   export-pdf KEY [-o FILE]          a copy of the PDF with its annotations in it
-  render KEY [--page N] [--rect X0,Y0,X1,Y1] [--dpi D] [--no-page] [-o FILE.png]
+  render KEY [--page N] [--rect X0,Y0,X1,Y1] [--dpi D | --fit PIXELS] [--no-page]
+         [-o FILE.png | FILE.jpg [--most BYTES]] [--json]
                                     a page with its annotations as a picture; KEY an
                                     annotation (a doodle): its place on the page, --margin M
                                     around it; --no-page: the annotations alone, on clear
@@ -163,6 +165,9 @@ For a chat with Claude (or another MCP client):
   mcp [--write]                     a Model Context Protocol server on standard input and
                                     output: tools to search and read the library (--write:
                                     and to change it); see docs/mcp.md
+  mcp --http [HOST:]PORT --server URL [--insecure] --data-dir DIR
+                                    the same over HTTP, beside an ournotesd server, for Claude
+                                    on the web and the phone: reading, and adding to it
 
 The data directory defaults to the one configured in the desktop app
 (~/OurNotes unless changed); OURNOTES_DATA_DIR overrides it.
@@ -267,6 +272,8 @@ int main(int argc, char** argv)
         auto dataDir = args.option("--data-dir");
         if (dataDir.empty())
             migrateFromFreePen();
+        if (args.command == "mcp" && args.flag("--http"))
+            return serveMcpHttp(args);
         Config config;
         Library lib(dataDir.empty() ? config.dataDir() : u8path(dataDir));
         lib.setOrigin("ournotes-cli");  // the app's sync history tells its changes apart

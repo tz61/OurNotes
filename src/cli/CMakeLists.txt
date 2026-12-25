@@ -5,6 +5,8 @@ add_library(ournotes_cli STATIC
     edit_commands.cpp
     annotation_commands.cpp
     mcp_server.cpp
+    mcp_http.cpp
+    kept_changes.cpp
 )
 target_link_libraries(ournotes_cli PUBLIC ournotes_core ournotes_sync ournotes_pdf ournotes_formats)
 # docs/agents.md, built in for `ournotes-cli guide`: as raw string literals of at most 12000

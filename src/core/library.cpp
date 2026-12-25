@@ -1418,7 +1418,7 @@ fs::path Library::attachmentFile(int64_t lib, const Json& att)
         }
         return file;
     }
-    if (mode == "linked_file") {
+    if (mode == "linked_file" && followsLinks_) {
         auto path = jstr(att, "path");
         return path.empty() ? fs::path() : u8path(path);
     }

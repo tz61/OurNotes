@@ -785,6 +785,89 @@ TEST_CASE("pdf view: area annotations resize from any edge or corner")
     CHECK(r[2] == doctest::Approx(right).epsilon(0.005));
 }
 
+TEST_CASE("pdf view: a text box holds its text, stays on the page, and is taken hold of beside it")
+{
+    app();
+    TempDir tmp;
+    auto file = tmp.path / "sample.pdf";
+    writeSamplePdf(file);  // (612 by 792 points)
+    PdfView view;
+    view.resize(1400, 1000);
+    view.open(file);
+    view.show();
+    QApplication::processEvents();
+    view.fitPage();  // (room beside it)
+    std::vector<Json> changed;
+    QObject::connect(&view, &PdfView::annotationChanged, [&](const Json& d) {
+        changed.push_back(d);
+        view.setAnnotations({d});
+    });
+    auto textBox = [](std::array<double, 4> r, const std::string& text) {
+        return Json{{"key", "TEXT2345"}, {"itemType", "annotation"}, {"annotationType", "text"}, {"annotationColor", "#ff6666"},
+                    {"annotationComment", text},
+                    {"annotationPosition", Json{{"pageIndex", 0}, {"fontSize", 14}, {"rotation", 0}, {"rects", Json::array({r})}}}};
+    };
+    auto box = [](const Json& d) {
+        auto r = d["annotationPosition"]["rects"][0];
+        return std::array<double, 4>{r[0].get<double>(), r[1].get<double>(), r[2].get<double>(), r[3].get<double>()};
+    };
+    auto at = [&](double x, double y) { return view.pageToViewport(0, {x, y}); };
+
+    // one that reaches beside the page (x 400 to 700; from its top, y 200 to 230)
+    view.setAnnotations({textBox({400, 562, 700, 592}, "asaddasd")});
+    REQUIRE(at(700, 215).x() < view.viewport()->width());
+    QTest::mouseClick(view.viewport(), Qt::LeftButton, {}, at(660, 215).toPoint());  // (selected out there)
+    QTest::mouseMove(view.viewport(), at(680, 215).toPoint());
+    CHECK(view.viewport()->cursor().shape() == Qt::SizeAllCursor);
+    QTest::mouseMove(view.viewport(), at(700, 215).toPoint());
+    CHECK(view.viewport()->cursor().shape() == Qt::SizeHorCursor);
+    QTest::mouseMove(view.viewport(), at(700, 200).toPoint());
+    CHECK(view.viewport()->cursor().shape() == Qt::SizeBDiagCursor);
+    // its corner out there is dragged; no farther out than it is, and back onto the page
+    drag(view.viewport(), at(700, 200), at(740, 200));
+    CHECK(changed.empty());
+    drag(view.viewport(), at(700, 200), at(550, 190));
+    REQUIRE(changed.size() == 1);
+    CHECK(box(changed.back())[2] == doctest::Approx(550).epsilon(0.005));
+    CHECK(box(changed.back())[3] == doctest::Approx(602).epsilon(0.005));
+    // on the page now, it is neither moved nor made larger past the page's edges
+    drag(view.viewport(), at(450, 210), at(800, 210));
+    REQUIRE(changed.size() == 2);
+    CHECK(box(changed.back())[2] == doctest::Approx(612).epsilon(0.002));
+    CHECK(box(changed.back())[2] - box(changed.back())[0] == doctest::Approx(150).epsilon(0.01));
+    drag(view.viewport(), at(462, 210), at(300, 210));
+    REQUIRE(changed.size() == 3);
+    drag(view.viewport(), at(612, 210), at(680, 210));
+    CHECK(changed.size() == 3);
+
+    // narrower than its word, the box grows in height, and nothing is drawn beside it
+    changed.clear();
+    view.setAnnotations({textBox({100, 562, 300, 592}, "shshxjsjsshshxjsjs")});
+    view.selectAnnotation("TEXT2345", false);
+    drag(view.viewport(), at(300, 215), at(150, 215));
+    REQUIRE(changed.size() == 1);
+    auto r = box(changed.back());
+    CHECK(r[2] == doctest::Approx(150).epsilon(0.01));
+    CHECK(r[3] == doctest::Approx(592).epsilon(0.005));
+    CHECK(r[3] - r[1] > 45);  // (three lines and more)
+    view.selectAnnotation({}, false);
+    QApplication::processEvents();
+    auto image = view.viewport()->grab().toImage();
+    auto red = [&](QRectF part) {
+        int n = 0;
+        QRectF v(at(part.left(), part.top()), at(part.right(), part.bottom()));
+        for (int y = int(v.top()); y < int(v.bottom()); ++y)
+            for (int x = int(v.left()); x < int(v.right()); ++x) {
+                QColor c = image.pixelColor(QPoint(x, y) * image.devicePixelRatio());
+                n += c.red() > 200 && c.green() < 170 && c.blue() < 170;
+            }
+        return n;
+    };
+    CHECK(red(QRectF(100, 200, 52, r[3] - r[1])) > 50);
+    CHECK(red(QRectF(154, 200, 300, 200)) == 0);
+    CHECK(red(QRectF(90, 200 + r[3] - r[1] + 2, 400, 200)) == 0);
+}
+
 TEST_CASE("pdf view: double-click selects a word")
 {
     app();

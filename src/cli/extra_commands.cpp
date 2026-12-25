@@ -77,7 +77,7 @@ std::vector<Json> collectItems(Library& lib, int64_t id, const std::string& coll
                 notes.push_back(jstr(c, "note"));
             else if (jstr(c, "itemType") == "attachment")
                 atts.push_back(Json{{"title", jstr(c, "title")},
-                                    {"path", pathString(lib.attachmentFile(id, c))},
+                                    {"path", confined() ? std::string() : pathString(lib.attachmentFile(id, c))},
                                     {"contentType", jstr(c, "contentType")},
                                     {"url", jstr(c, "url")}});
         }
@@ -329,7 +329,7 @@ void registerExtraCommands(CommandMap& commands, Config& config)
         for (auto& arg : args.positionals) {
             auto path = u8path(arg);
             std::error_code ec;
-            if (fs::is_regular_file(path, ec)) {
+            if (!confined() && fs::is_regular_file(path, ec)) {
                 auto att = lib.importAttachment(id, path);
                 if (!collection.empty())
                     lib.addToCollection(id, collection, {jstr(att, "key")});
@@ -351,7 +351,7 @@ void registerExtraCommands(CommandMap& commands, Config& config)
             }
             auto ids = formats::parseIdentifiers(arg);
             if (ids.empty()) {
-                std::cerr << "not a file or identifier: " << arg << "\n";
+                std::cerr << (confined() ? "not a DOI, arXiv ID, ISBN or PMID: " : "not a file or identifier: ") << arg << "\n";
                 ++failures;
                 continue;
             }

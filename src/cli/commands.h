@@ -19,6 +19,10 @@ struct CollectionRef {
     int64_t library = 0;
     std::string key;
 };
+// A page of a PDF in the library, or a place on it, as a picture for a note: `spec` is
+// "KEY?page=N&area=X0,Y0,X1,Y1" (points from the page's top left; no area: the whole page; KEY: the
+// PDF or the item it is under). Into the PNG file `out`; its width on the page, in a note's pixels.
+int pictureOfPage(on::Library& lib, const std::string& spec, const on::fs::path& out);
 CollectionRef findCollection(on::Library& lib, const std::string& spec, std::optional<int64_t> inLibrary = std::nullopt);
 // The library an item is in (the only one with that key).
 int64_t findItemLibrary(on::Library& lib, const std::string& key);
@@ -39,7 +43,8 @@ struct Args {
             "--parent",   "--to",      "--to-library", "--into", "--title",     "--tag",       "--position",
             "--type",     "--page",    "--quote",   "--at",     "--rect",       "--ink",       "--color",
             "--comment",  "--tags",    "--font-size", "--zoom", "--limit",      "--name",      "--width",
-            "--dpi",      "--margin",  "--height",  "--caption", "--from"};
+            "--dpi",      "--margin",  "--height",  "--caption", "--from",      "--http",      "--server",
+            "--fit",      "--most"};
         bool text = false;  // after --
         for (int i = 1; i < argc; ++i) {
             std::string a = argv[i];
@@ -117,6 +122,11 @@ void requireYes(const Args& args, const std::string& what);
 
 // A colour by its name (yellow, red, green, blue, purple, magenta, orange, gray) or as #rrggbb.
 std::string annotationColorValue(const std::string& spec);
+
+// Set while the commands run for a chat at another computer (`mcp --http`): what they are given
+// names no file of this one and no address for it to fetch, and they tell no paths of its files.
+bool confined();
+void setConfined(bool on);
 
 using CommandMap = std::map<std::string, std::function<int(on::Library&, Args&)>>;
 

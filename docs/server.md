@@ -48,6 +48,7 @@ or `$XDG_DATA_HOME/ournotesd`), `~/Library/Application Support/ournotesd` (macOS
 | `serve [--host ADDR] [--port N] [--cert FILE --key FILE] [--max-upload-mb N] [--trusted-proxy ADDR]` | run the server (default `0.0.0.0:8642`, uploads up to 1024 MiB) |
 | `useradd NAME [--admin] [--password PW]` | create a user; prompts twice without echo, or reads one line from a pipe |
 | `passwd NAME [--password PW]` | change a password; revokes all of the user's tokens |
+| `tokens NAME`, `revoke-token NAME ID` | the devices signed in, when each was last here; one of them signed out |
 | `translate-key [--limit N \| --status \| --remove]` | a key of Google's Cloud Translation API, asked for without echo: see [Translations](#translations) |
 | `userdel NAME [--delete-libraries]` | delete a user (refused while they own libraries, unless the flag is given) |
 | `users` | list users |
@@ -181,6 +182,11 @@ At most 480,000 characters a month are translated unless `--limit` says otherwis
 server and from there to Google. Every device signed in to the server uses it. Without a key,
 or while the server is out of reach, each translates as it can by itself: an iPhone or iPad
 (iOS 18 and later) on the device, the others as Google Translate's own page does.
+
+## Claude on the web and the phone
+
+`ournotes-cli mcp --http` beside the server lets Claude read the library and add papers, notes
+and marks to it, from the phone too: see [mcp.md](mcp.md#on-the-web-and-the-phone).
 
 ## Data directory and backups
 

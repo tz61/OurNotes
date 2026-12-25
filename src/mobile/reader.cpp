@@ -695,12 +695,7 @@ void Reader::paint(QPainter& p, int page, qreal scale)
         } else if (a.type == "text") {
             QFont f = QGuiApplication::font();
             f.setPixelSize(std::max(4, int(a.fontSize * scale)));
-            p.setFont(f);
-            p.setPen(c);
-            if (a.comment.contains('$'))
-                gui::drawMathText(&p, at(a.bounds), a.comment, f, c, 1);
-            else
-                p.drawText(at(a.bounds), Qt::TextWordWrap | Qt::AlignLeft | Qt::AlignTop | Qt::TextDontClip, a.comment);
+            gui::drawBoxText(&p, at(a.bounds), a.comment, f, c, 1);
         } else if (a.picture) {
             auto image = pictureOf(a);
             QRectF v = at(a.bounds);
@@ -929,6 +924,8 @@ Reader::Ann Reader::view(const Json& data) const
         }
     if (v.type == "note" && !v.rects.empty())
         v.bounds = QRectF(v.rects[0].topLeft(), QSizeF(kNoteSize, kNoteSize));
+    if (v.type == "text" && !v.external)  // as high as its text at least
+        v.bounds.setHeight(std::max(v.bounds.height(), gui::boxTextHeight(v.comment, QGuiApplication::font(), v.fontSize, v.bounds.width())));
     return v;
 }
 
@@ -1122,13 +1119,16 @@ bool Reader::begin(qreal x, qreal y, qreal reach)
     reach_ = reach;
     QPointF at(x, y);
     int page = pageAt(y);
-    if (!places_[page].adjusted(-reach, -reach, reach, reach).contains(at))
+    if (auto* a = tool_ == Select ? ann(selected_) : nullptr; a && a->page >= 0)
+        page = a->page;  // (its box may reach beside its page)
+    else if (!places_[page].adjusted(-reach, -reach, reach, reach).contains(at))
         return false;
     QPointF pt = onPage(page, at);
     if (tool_ == Select) {
         auto* a = ann(selected_);
         if (!a || a->page != page || a->external || !editable_ || a->type == "highlight" || a->type == "underline")
             return false;
+        pt = at - places_[page].topLeft();  // (also beside the page)
         QPointF corner = a->bounds.bottomRight() - pt;
         bool sized = a->type == "text" || a->type == "image";
         if (sized && std::hypot(corner.x(), corner.y()) < reach)
@@ -1208,10 +1208,20 @@ void Reader::move(qreal x, qreal y)
     case Drag::Resizing: {
         auto* a = ann(selected_);
         QSizeF s = QSizeF(dragFrom_.width() + at.x() - dragStart_.x(), dragFrom_.height() + at.y() - dragStart_.y());
-        s = s.expandedTo({12, 12}).boundedTo({paper.width() - dragFrom_.left(), paper.height() - dragFrom_.top()});
+        const bool text = a && a->type == "text";
+        // (on the page, and beside it no farther than it is)
+        s = s.boundedTo({std::max(paper.width(), dragFrom_.right()) - dragFrom_.left(),
+                         std::max(paper.height(), dragFrom_.bottom()) - dragFrom_.top()})
+                .expandedTo(text ? QSizeF(std::max(20.0, a->fontSize * 1.5), 10) : QSizeF(12, 12));
         if (a && a->picture)
             s = dragFrom_.size().scaled(s, Qt::KeepAspectRatio);
-        dragFrame_ = onDocument(dragPage_, QRectF(dragFrom_.topLeft(), s));
+        QRectF r(dragFrom_.topLeft(), s);
+        if (text) {  // narrower, it grows as its text needs
+            r.setHeight(std::max(r.height(), gui::boxTextHeight(a->comment, QGuiApplication::font(), a->fontSize, r.width())));
+            if (qreal most = std::max(paper.height(), dragFrom_.bottom()); r.bottom() > most)
+                r.moveTop(std::max(0.0, most - r.height()));
+        }
+        dragFrame_ = onDocument(dragPage_, r);
         emit dragChanged();
         break;
     }

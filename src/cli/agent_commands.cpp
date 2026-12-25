@@ -98,7 +98,7 @@ Json attachmentJson(Library& lib, int64_t id, const Json& a)
            {"contentType", jstr(a, "contentType")},
            {"linkMode", jstr(a, "linkMode")}};
     auto path = lib.attachmentFile(id, a);
-    if (!path.empty()) {
+    if (!path.empty() && !confined()) {
         j["path"] = pathString(path);
         j["exists"] = lib.attachmentFileExists(id, a);
     }
@@ -398,7 +398,7 @@ int cmdText(Library& lib, Args& args)
                 continue;
             auto att = lib.item(id, key);
             auto path = att ? lib.attachmentFile(id, *att) : fs::path();
-            shown += html.substr(last, at - last) + "<p>[picture: " + htmlEscape(path.empty() ? key : pathString(path)) +
+            shown += html.substr(last, at - last) + "<p>[picture: " + htmlEscape(path.empty() || confined() ? key : pathString(path)) +
                      "]</p>";
             last = at + length;
         }
@@ -465,6 +465,8 @@ int cmdSet(Library& lib, Args& args)
     auto type = jstr(item, "itemType");
     if (type == "note" || type == "annotation")
         throw Error(type == "note" ? "a note's text is changed with edit-note" : "an annotation is changed with: annotation KEY");
+    if (confined() && type == "attachment")
+        throw Error(jstr(item, "key") + " is a file, not an item: the user changes that in the app");
     requireEditable(lib, id);
     auto changes = fieldValues(args, 1, type);
     if (changes.empty())
@@ -618,6 +620,14 @@ std::vector<NotePicture> notePictures(Library& lib, const std::string& html, con
                 throw Error("a note shows PNG, JPEG, GIF and SVG pictures: the data: one is none");
             p.file = name.concat(kind);
             writeFileAtomic(p.file, bytes);
+        } else if (startsWith(src, "pdf:")) {
+            p.file = name.concat(".png");
+            int width = pictureOfPage(lib, src.substr(4), p.file);
+            if (p.attrs.find(" width=") == std::string::npos && p.attrs.find(" height=") == std::string::npos)
+                p.attrs += " width=\"" + std::to_string(width) + "\"";
+        } else if (confined()) {
+            throw Error("a picture cannot be put in from a file or an address here: give a link to it, its data "
+                        "(data:image/png;base64,...), or a place in one of the library's PDFs (pdf:KEY?page=N&area=X0,Y0,X1,Y1)");
         } else if (startsWith(src, "http://") || startsWith(src, "https://")) {
             formats::downloadFile(src, name, false);
             auto kind = pictureKind(readFile(name).substr(0, 512));
@@ -719,12 +729,17 @@ int cmdAddNote(Library& lib, Args& args)
     return 0;
 }
 
+constexpr size_t kReadWhole = 120000;  // (a chat elsewhere gets 140000 characters of an answer)
+
 int cmdEditNote(Library& lib, Args& args)
 {
     auto [id, note] = findItem(lib, args.positional(0), libraryOption(lib, args));
     if (jstr(note, "itemType") != "note")
         throw Error(jstr(note, "key") + " is not a note");
     requireEditable(lib, id);
+    if (confined() && !args.flag("--append") && jstr(note, "note").size() > kReadWhole)
+        throw Error("the note is too long to have been read whole here, and what was not read would be lost: add to its end "
+                    "(append), or the user changes it in the app");
     auto html = asNoteHtml(args, contentFrom(args, 1));
     if (trim(htmlToText(html)).empty() && html.find("<img") == std::string::npos)
         throw Error("the text is empty: the note is left as it was (to delete it: delete " + jstr(note, "key") +
@@ -995,10 +1010,17 @@ void requirePositionals(const Args& args, size_t most)
         throw Error("what is \"" + args.positionals[most] + "\" for? (see: ournotes-cli help)");
 }
 
+static bool g_confined = false;
+bool confined() { return g_confined; }
+void setConfined(bool on) { g_confined = on; }
+
 void requireFile(Library& lib, int64_t id, const Json& att)
 {
     if (lib.attachmentFileExists(id, att))
         return;
+    if (confined())
+        throw Error(jstr(att, "linkMode") == "linked_file" ? "the PDF is a link to a file on one of the user's computers, not in the library"
+                                                           : "the PDF's file is not on the server (not uploaded yet, or never was)");
     if (jstr(att, "linkMode") == "linked_file")
         throw Error("the file " + jstr(att, "key") + " links to is not at " + pathString(lib.attachmentFile(id, att)));
     throw Error("the file of " + jstr(att, "key") + " is not on this computer (not downloaded)");

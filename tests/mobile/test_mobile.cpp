@@ -1033,6 +1033,60 @@ TEST_CASE("reader: drawing, erasing; a second finger zooms in place of drawing")
     CHECK(rig.annotations(pdf)[0]["annotationPosition"]["paths"].size() == 1);
 }
 
+TEST_CASE("reader: a text box is as high as its text, and is brought back onto the page")
+{
+    Rig rig;
+    std::string pdf;
+    rig.addPaper("Paper", 0, &pdf);
+    rig.openPdf(pdf);
+    rig.reader->addText(100, 300, "shshxjsjsshshxjsjs", 14);
+    auto frame = rig.reader->selectedFrame();
+    CHECK(frame.height() < 30);
+    // narrower than its one word: the word goes on in the next lines, inside the frame
+    CHECK(rig.reader->begin(frame.right(), frame.bottom(), 20));
+    rig.reader->move(frame.left() + 50, frame.bottom());
+    auto during = rig.reader->dragFrame();
+    rig.reader->end();
+    auto now = rig.reader->selectedFrame();
+    CHECK(now.width() == doctest::Approx(50).epsilon(0.03));
+    CHECK(now.height() > 45);
+    CHECK(during.height() == doctest::Approx(now.height()).epsilon(0.02));
+    auto drawn = page1(rig.reader);
+    qreal s = drawn.width() / 612.0;
+    auto paper = rig.reader->pagePlace(0);
+    auto coloured = [&](QRectF part) {
+        part.translate(-paper.topLeft());
+        int n = 0;
+        for (int y = int(part.top() * s); y < int(part.bottom() * s); ++y)
+            for (int x = int(part.left() * s); x < int(part.right() * s); ++x) {
+                QColor c = drawn.pixelColor(x, y);
+                n += std::max({c.red(), c.green(), c.blue()}) - std::min({c.red(), c.green(), c.blue()}) > 60;
+            }
+        return n;
+    };
+    CHECK(coloured(now) > 50);
+    CHECK(coloured(QRectF(now.right() + 3, now.top(), 200, now.height() + 100)) == 0);
+    CHECK(coloured(QRectF(now.left() - 20, now.bottom() + 2, 200, 100)) == 0);
+
+    // one made elsewhere that reaches beside the page: its corner out there is taken hold of
+    auto wide = rig.annotations(pdf)[0];
+    rig.lib.updateItem(rig.library, jstr(wide, "key"), [](Json& d) {
+        d["annotationPosition"]["rects"] = Json::array({Json::array({400, 500, 700, 530})});
+    });
+    rig.reader->select(gui::jqs(wide, "key"));
+    CHECK(QTest::qWaitFor([&] { return rig.reader->selectedFrame().width() > 250; }, 3000));  // (it hears of the change)
+    frame = rig.reader->selectedFrame();
+    CHECK(frame.right() - paper.left() == doctest::Approx(700).epsilon(0.005));
+    CHECK(rig.reader->begin(frame.right(), frame.bottom(), 20));
+    rig.reader->move(frame.right() + 80, frame.bottom());  // (no farther out)
+    rig.reader->end();
+    CHECK(rig.reader->selectedFrame() == frame);
+    CHECK(rig.reader->begin(frame.right(), frame.bottom(), 20));
+    rig.reader->move(paper.left() + 560, frame.bottom());
+    rig.reader->end();
+    CHECK(rig.reader->selectedFrame().right() - paper.left() == doctest::Approx(560).epsilon(0.005));
+}
+
 TEST_CASE("reader: text, a note and a picture on the page; moved and resized")
 {
     Rig rig;

@@ -27,4 +27,11 @@ std::vector<MathTextRun> mathTextRuns(const QString& text);
 qreal drawMathText(QPainter* p, const QRectF& box, const QString& text, const QFont& font, const QColor& color,
                    qreal dpr);
 
+// The text of a text box on a page, plain or with formulas: wrapped to the box's width, a word
+// longer than a line broken, not clipped to its height. Returns the height taken, as above.
+qreal drawBoxText(QPainter* p, const QRectF& box, const QString& text, const QFont& font, const QColor& color, qreal dpr);
+
+// The height, in points, that a text box `width` points wide needs for its text.
+qreal boxTextHeight(const QString& text, QFont font, qreal fontSize, qreal width);
+
 } // namespace on::gui

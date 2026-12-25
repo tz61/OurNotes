@@ -464,6 +464,17 @@ std::vector<Json> Store::tokens(const std::string& username)
     return out;
 }
 
+bool Store::revokeTokenById(const std::string& username, const std::string& id)
+{
+    std::lock_guard lock(mutex_);
+    if (id.size() != 12)
+        return false;
+    if (!db_.scalarInt("SELECT 1 FROM tokens WHERE username = ? AND substr(token_hash, 1, 12) = ?", username, id))
+        return false;
+    db_.run("DELETE FROM tokens WHERE username = ? AND substr(token_hash, 1, 12) = ?", username, id);
+    return true;
+}
+
 // --- libraries --------------------------------------------------------------------------
 
 int64_t Store::requireLibraryVersion(const std::string& uid)

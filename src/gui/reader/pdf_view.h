@@ -268,6 +268,10 @@ private:
     int edgesAt(const AnnView& a, QPointF viewPos) const;
     const AnnView* edgeAt(int page, QPointF viewPos, int* edges) const;
     QRectF resizedBounds(const AnnView& a) const;  // the box resized by the current drag
+    QPointF moveBy(const AnnView& a) const;        // how far the current drag moves it
+    QRectF roomFor(const AnnView& a) const;
+    QRectF onPaper(int page, QRectF r) const;
+    int pageUnder(QPointF pos) const;
     void deleteSelectedAnnotation();
     void setAnnotationColor(const QString& key, const QString& color);
     void closeTextEditor(bool commit);
