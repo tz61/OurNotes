@@ -36,7 +36,7 @@ TEST_CASE("a paper's sections, references and what comes after them, from its te
     auto file = tmp.path / "paper.pdf";
     std::vector<PdfTextLine> entries;
     for (int i = 0; i < 8; ++i)
-        entries.push_back({72, 330 + 14 * i, "[" + std::to_string(i + 1) + "] A. Author and B. Author. A paper. In Proceedings of it, 202" + std::to_string(i % 10) + "."});
+        entries.push_back({72, 330.0 + 14 * i, "[" + std::to_string(i + 1) + "] A. Author and B. Author. A paper. In Proceedings of it, 202" + std::to_string(i % 10) + "."});
     writeTextPdf(file, {page({{{72, 80, "1 INTRODUCTION"}}, words(110, 8, "one"), {{72, 260, "2 METHOD"}}, words(290, 4, "two"), {{72, 380, "2.1 Data"}}, words(410, 4, "data")}),
                         page({{{72, 80, "2.2 Training"}}, words(110, 8, "training"), {{72, 300, "REFERENCES"}}, entries, {{72, 480, "A APPENDIX DETAILS"}}, words(510, 6, "more")})});
     auto doc = Document::open(file);
