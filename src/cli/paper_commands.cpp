@@ -241,9 +241,30 @@ std::string lettersOnly(const std::string& s)
     return out;
 }
 
-// On which pages the sections of the LaTeX are in the PDF: by their numbers and titles; 0: not found
-std::vector<int> pagesOfSections(const std::vector<formats::LatexSection>& sections, const Json& outline)
+// On which pages the sections of the LaTeX are in the PDF: by their titles in its outline, or else as a
+// line of its text; 0: not found
+std::vector<int> pagesOfSections(const std::vector<formats::LatexSection>& sections, const Paper& paper)
 {
+    const auto& outline = paper.outline;
+    std::vector<std::vector<std::string>> lines;  // of each page, as letters
+    for (auto& page : paper.pages) {
+        lines.emplace_back();
+        for (auto& line : linesOf(page))
+            if (line.size() < 200)
+                lines.back().push_back(lettersOnly(line));
+    }
+    auto inText = [&](const std::string& title, size_t from) {
+        for (size_t p = from; p < lines.size() && title.size() >= 4; ++p)
+            for (size_t l = 0; l < lines[p].size(); ++l) {
+                auto& line = lines[p][l];
+                // (its number before it; a long one goes on in the next line)
+                if (line.size() >= title.size() ? line.size() <= title.size() + 4 && endsWith(line, title)
+                                                : line.size() >= 16 && l + 1 < lines[p].size() && endsWith(line + lines[p][l + 1], title) &&
+                                                      line.size() + lines[p][l + 1].size() <= title.size() + 4)
+                    return (int)p + 1;
+            }
+        return 0;
+    };
     std::vector<int> out;
     int last = 1;
     for (auto& s : sections) {
@@ -257,6 +278,8 @@ std::vector<int> pagesOfSections(const std::vector<formats::LatexSection>& secti
                 break;
             }
         }
+        if (!page)
+            page = inText(title, (size_t)last - 1);
         if (page)
             last = page;
         out.push_back(page);
@@ -290,7 +313,7 @@ int printLatex(Library& lib, Args& args, int64_t id, const Json& item, const Jso
     }
     std::vector<int> pages(paper.sections.size(), 0);
     try {
-        pages = pagesOfSections(paper.sections, openPaper(lib, id, pdf, true).outline);
+        pages = pagesOfSections(paper.sections, openPaper(lib, id, pdf, true));
     } catch (const std::exception&) {  // (the PDF is not here: without its pages)
     }
     auto pageOf = [&](size_t n) { return pages[n] ? "p. " + std::to_string(pages[n]) : std::string(); };
