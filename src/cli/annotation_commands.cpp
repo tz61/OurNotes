@@ -313,7 +313,7 @@ std::string annotate(Library& lib, int64_t id, const Json& att, pdf::Document& p
         } else {
             if (args.option("--comment").empty())
                 throw Error("give the text of the box: --comment TEXT");
-            double fontSize = numberOption(args, "--font-size", 14, 4, 200);
+            double fontSize = numberOption(args, "--font-size", doc->newTextSize(p, lib.annotations(id, jstr(att, "key"))), 4, 200);
             requireOnPage(*doc, p, {at.x, at.y, at.x, at.y});
             r = {at.x, at.y, at.x + 220, (float)(at.y + fontSize * 1.6)};
             auto size = doc->pageSize(p);
@@ -473,7 +473,20 @@ int cmdAnnotation(Library& lib, Args& args)
         if (given("--font-size")) {
             if (type != "text")
                 throw Error("a " + type + " has no text size: a text box has");
-            pos["fontSize"] = numberOption(args, "--font-size", 14, 4, 200);
+            const double from = pos.value("fontSize", 12.0), size = numberOption(args, "--font-size", from, 4, 200);
+            pos["fontSize"] = size;
+            if (!given("--rect") && from > 0 && pos.contains("rects") && pos["rects"].size() == 1) {  // the box with it, on its page
+                auto& now = pos["rects"][0];
+                auto r = doc->pdfToPage(page, pdf::Rect{now[0].get<float>(), now[1].get<float>(), now[2].get<float>(), now[3].get<float>()});
+                auto paper = doc->pageSize(page);
+                const float by = float(size / from), right = std::max(paper.width, r.x1), bottom = std::max(paper.height, r.y1);
+                const float width = std::min(r.width() * by, right), height = r.height() * by;
+                r.x0 = std::max(0.f, std::min(r.x0, right - width));
+                r.y0 = std::max(0.f, std::min(r.y0, bottom - height));
+                r = {r.x0, r.y0, r.x0 + width, r.y0 + height};
+                pos["rects"] = positionFromRects(*doc, page, {r})["rects"];
+                data["annotationSortIndex"] = pdf::sortIndex(page, 0, r.y0);
+            }
         }
         if (given("--rect") || given("--at")) {
             pdf::Rect r;

@@ -1501,6 +1501,30 @@ std::vector<Link> Document::citationLinks(int n, const std::vector<Link>& except
     return out;
 }
 
+double Document::newTextSize(int page, const std::vector<Json>& annotations)
+{
+    double size = 0;
+    std::string last;
+    for (auto& a : annotations) {
+        if (jstr(a, "annotationType") != "text" || jbool(a, "annotationIsExternal"))
+            continue;
+        auto pos = a.value("annotationPosition", Json::object());
+        if (pos.is_string())
+            pos = Json::parse(pos.get<std::string>(), nullptr, false);
+        auto it = pos.is_object() ? pos.find("fontSize") : pos.end();
+        if (auto when = jstr(a, "dateModified"); it != pos.end() && it->is_number() && (size <= 0 || when >= last))
+            size = it->get<double>(), last = when;
+    }
+    if (size > 0)
+        return std::clamp(size, 4.0, 200.0);
+    std::map<long, int> sizes;  // of its letters, in half points
+    for (auto& c : text(page).chars)
+        if (c.c > ' ' && c.size > 0)
+            ++sizes[std::lround(c.size * 2)];
+    auto most = std::max_element(sizes.begin(), sizes.end(), [](auto& a, auto& b) { return a.second < b.second; });
+    return most == sizes.end() ? 12 : std::clamp(most->first / 2.0, 6.0, 24.0);  // (a scan says none)
+}
+
 std::pair<float, float> Document::textAcross(int page, float x, float y)
 {
     const auto size = pageSize(page);

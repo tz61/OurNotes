@@ -896,11 +896,12 @@ const std::vector<Tool>& tools()
                      }, {}});
         t.push_back({"edit_annotation", "Change an annotation",
                      "Changes the comment or the colour of an annotation in a PDF (a highlight, an underline, a "
-                     "note...; its key from get_annotations). What is not given stays; an empty comment takes the "
-                     "comment away.",
+                     "note...; its key from get_annotations), or how large the text of a text box is. What is not "
+                     "given stays; an empty comment takes the comment away.",
                      schema({{"key", prop("string", "The annotation's key")},
                              {"comment", prop("string", "The new comment, whole")},
-                             {"color", prop("string", "yellow, red, green, blue, purple, magenta, orange, gray, or #rrggbb")}},
+                             {"color", prop("string", "yellow, red, green, blue, purple, magenta, orange, gray, or #rrggbb")},
+                             {"text_size", prop("number", "Of a text box (type text): its text's size in points; the box with it")}},
                             {"key"}),
                      true, true, false,
                      [](const Json& a) {
@@ -910,8 +911,10 @@ const std::vector<Tool>& tools()
                              l.options.push_back("--comment");
                              l.options.push_back(text(a, "comment"));
                          }
+                         if (a.contains("text_size") && !a["text_size"].is_null())
+                             l.option("--font-size", a["text_size"].is_string() ? text(a, "text_size") : a["text_size"].dump());
                          if (l.options.empty())
-                             throw ToolError("give a comment or a color");
+                             throw ToolError("give a comment, a color or a text size");
                          l.positionals = {text(a, "key", true)};
                          return l.words("annotation");
                      }, {}});

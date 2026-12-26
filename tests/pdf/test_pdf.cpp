@@ -596,6 +596,26 @@ TEST_CASE("the column of text at a point: half a page in a paper of two columns,
     CHECK(PageText().column({10, 10}).width() == 0);
 }
 
+TEST_CASE("new text on a page is as large as the page's own, or as the text box changed last")
+{
+    TempDir tmp;
+    writeSamplePdf(tmp.path / "a.pdf");
+    auto doc = pdf::Document::open(tmp.path / "a.pdf");
+    REQUIRE(!doc->text(0).chars.empty());
+    CHECK(doc->newTextSize(0, {}) == doctest::Approx(doc->text(0).chars[0].size).epsilon(0.03));
+    auto box = [](double size, const char* when) {
+        return Json{{"annotationType", "text"}, {"dateModified", when}, {"annotationPosition", Json{{"pageIndex", 3}, {"fontSize", size}}}};
+    };
+    const auto older = box(20, "2026-01-01T00:00:00Z"), newer = box(8, "2026-01-02T00:00:00Z");
+    CHECK(doc->newTextSize(0, {older, newer}) == 8);
+    CHECK(doc->newTextSize(0, {newer, older}) == 8);
+    auto inFile = box(30, "2026-01-03T00:00:00Z"), asText = newer, odd = newer;
+    inFile["annotationIsExternal"] = true;  // (one of the PDF's own does not count)
+    asText["annotationPosition"] = asText["annotationPosition"].dump();
+    odd["annotationPosition"] = "not a place";
+    CHECK(doc->newTextSize(0, {inFile, asText, odd}) == 8);
+}
+
 TEST_CASE("where a link leads is shown as wide as its column, not as the number or the words that stand there")
 {
     TempDir tmp;

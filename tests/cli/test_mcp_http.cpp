@@ -435,6 +435,17 @@ TEST_CASE("mcp over http: notes, fields and annotations are changed, and what wa
     CHECK(has(noteNow(), "the end"));
     // the PDF was never touched
     CHECK(s.computer.attachmentFileExists(lib, *s.computer.item(lib, pdf)));
+    // a text box's text, smaller, and the box with it
+    auto box = jstr(s.computer.createItem(lib, Json{{"itemType", "annotation"}, {"parentItem", jstr(had, "parentItem")}, {"annotationType", "text"},
+                                                    {"annotationComment", "In the margin"},
+                                                    {"annotationPosition", Json{{"pageIndex", 0}, {"fontSize", 14}, {"rotation", 0},
+                                                                                {"rects", Json::array({Json::array({100, 500, 240, 528})})}}}}), "key");
+    s.sync();
+    number(s.ok("edit_annotation", {{"key", box}, {"text_size", 7}}));
+    CHECK(has(s.ok("get_annotations", {{"key", jstr(had, "parentItem")}}), "\"textSize\":7"));
+    s.sync();
+    CHECK((*s.computer.item(lib, box))["annotationPosition"]["rects"][0] == Json::array({100.0, 514.0, 170.0, 528.0}));
+    s.refused("edit_annotation", {{"key", mark}, {"text_size", 7}});
     // another user sees none of these
     s.token = s.store.createToken("bob", "Claude");
     CHECK(s.ok("list_changes", Json::object()) == "[]\n");

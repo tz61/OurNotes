@@ -39,7 +39,10 @@ Windows, with an app for Android, iPhone and iPad to read, annotate, write notes
   deletes it); a comment shows over the page while the mouse rests on its annotation and is
   edited right there after a click on the annotation selected (or on its badge), with `$…$`
   formulas as in notes. A text box shows its `$…$` and `$$…$$` as formulas too (their source
-  while it is edited, and in exported PDFs). The picture tool (9) puts a picture on the page: with it, a
+  while it is edited, and in exported PDFs). New text is as large as the page's, or as the text
+  box put into the PDF or changed last; a corner dragged makes the box larger or smaller with
+  its text (an edge: only its lines longer or shorter), and so does *Text Size* in its menu.
+  The picture tool (9) puts a picture on the page: with it, a
   click offers the one on the clipboard (from Snipaste or any other screenshot tool, a
   browser, an image file copied, or its path) and one from a file, and Ctrl+V pastes at the
   mouse; it is then moved, and resized in its proportions, like an area. Pictures are synced
@@ -384,8 +387,8 @@ certificate*). A PDF is downloaded when it is first opened and stays on the devi
   camera), or show one for the next device.
 - Several servers can be signed in to, each with a library of its own on the device: touch one in
   *Settings* to go to its library. Nothing goes from one server to another.
-- Annotations: highlight, underline, drawing, eraser, text boxes with `$…$` formulas, notes
-  and pictures, in the same colours, with undo. Held, a word is selected, to copy or mark.
+- Annotations: highlight, underline, drawing, eraser, text boxes with `$…$` formulas (A− and A+
+  make one smaller and larger), notes and pictures, in the same colours, with undo. Held, a word is selected, to copy or mark.
   With *Draw with a pen only*, a finger scrolls whatever the tool.
 - With a keyboard: space and the arrows go through a PDF, Ctrl/⌘ with F, +, −, 0 and Z find,
   zoom and undo; B, I and U with it make words of a note bold, italic and underlined.

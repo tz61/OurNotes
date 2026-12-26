@@ -495,6 +495,8 @@ int cmdAnnotations(Library& lib, Args& args)
                                    {"tags", tags}});
                 if (!jstr(a, "createdBy").empty())
                     out.back()["createdBy"] = jstr(a, "createdBy");
+                if (auto pos = a.value("annotationPosition", Json::object()); jstr(a, "annotationType") == "text" && pos.is_object() && pos.contains("fontSize"))
+                    out.back()["textSize"] = pos["fontSize"];
                 continue;
             }
             std::cout << "p." << jstr(a, "annotationPageLabel", "?") << "  " << jstr(a, "annotationType") << "  "

@@ -444,7 +444,7 @@ AppPage {
         onFailed: message => window.say(message)
         onLinkTapped: link => card.show(link, view.viewRect(link.box))
         onTextWanted: (x, y) => dialog.ask(qsTr("Text on the Page"), "", qsTr("Text; formulas as $…$"),
-            t => pdf.addText(x, y, t, 17 / view.zoom))  // as large as the app's own text is now
+            t => pdf.addText(x, y, t))
         onNoteWanted: (x, y) => dialog.ask(qsTr("Note"), "", qsTr("Comment"), t => pdf.addNote(x, y, t))
         onPictureWanted: (x, y) => {
             view.pictureX = x
@@ -1451,6 +1451,20 @@ AppPage {
                         const key = chosen.it.key
                         dialog.ask(label, chosen.it.comment, chosen.it.type === "text" ? "" : qsTr("What you think of it"), t => pdf.setComment(key, t))
                     }
+                }
+                IconButton {
+                    objectName: "smallerText"
+                    visible: chosen.it.type === "text" && chosen.it.editable === true
+                    enabled: (chosen.it.textSize ?? 0) > 6
+                    name: "text-smaller"; label: qsTr("Smaller Text")
+                    onClicked: pdf.resizeText(false)
+                }
+                IconButton {
+                    objectName: "largerText"
+                    visible: chosen.it.type === "text" && chosen.it.editable === true
+                    enabled: (chosen.it.textSize ?? 0) < 72
+                    name: "text-larger"; label: qsTr("Larger Text")
+                    onClicked: pdf.resizeText(true)
                 }
                 IconButton {
                     visible: (chosen.it.text ?? "") !== ""

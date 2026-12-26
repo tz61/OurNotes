@@ -836,13 +836,16 @@ TEST_CASE("pdf view: a text box holds its text, stays on the page, and is taken 
     CHECK(view.viewport()->cursor().shape() == Qt::SizeHorCursor);
     QTest::mouseMove(view.viewport(), at(700, 200).toPoint());
     CHECK(view.viewport()->cursor().shape() == Qt::SizeBDiagCursor);
-    // its corner out there is dragged; no farther out than it is, and back onto the page
+    // its corner and its edge out there are dragged; no farther out than it is, and back onto the page
     drag(view.viewport(), at(700, 200), at(740, 200));
     CHECK(changed.empty());
-    drag(view.viewport(), at(700, 200), at(550, 190));
+    drag(view.viewport(), at(700, 215), at(740, 215));
+    CHECK(changed.empty());
+    drag(view.viewport(), at(700, 215), at(550, 215));
     REQUIRE(changed.size() == 1);
     CHECK(box(changed.back())[2] == doctest::Approx(550).epsilon(0.005));
-    CHECK(box(changed.back())[3] == doctest::Approx(602).epsilon(0.005));
+    CHECK(box(changed.back())[3] == doctest::Approx(592).epsilon(0.005));
+    CHECK(changed.back()["annotationPosition"]["fontSize"] == 14);
     // on the page now, it is neither moved nor made larger past the page's edges
     drag(view.viewport(), at(450, 210), at(800, 210));
     REQUIRE(changed.size() == 2);
@@ -879,6 +882,135 @@ TEST_CASE("pdf view: a text box holds its text, stays on the page, and is taken 
     CHECK(red(QRectF(100, 200, 52, r[3] - r[1])) > 50);
     CHECK(red(QRectF(154, 200, 300, 200)) == 0);
     CHECK(red(QRectF(90, 200 + r[3] - r[1] + 2, 400, 200)) == 0);
+}
+
+TEST_CASE("pdf view: a text box is made smaller and larger with its text, by a corner or from its menu")
+{
+    app();
+    TempDir tmp;
+    auto file = tmp.path / "sample.pdf";
+    writeSamplePdf(file);  // (612 by 792 points)
+    PdfView view;
+    view.resize(1400, 1000);
+    view.open(file);
+    view.show();
+    QApplication::processEvents();
+    view.fitPage();
+    std::vector<Json> changed, created;
+    QObject::connect(&view, &PdfView::annotationChanged, [&](const Json& d) {
+        changed.push_back(d);
+        view.setAnnotations({d});
+    });
+    QObject::connect(&view, &PdfView::annotationCreated, [&](const Json& d) { created.push_back(d); });
+    auto at = [&](double x, double y) { return view.pageToViewport(0, {x, y}); };
+    struct Shown {
+        double left, top, width, height, size;  // from the page's top
+    };
+    auto shown = [](const Json& d) {
+        auto& pos = d["annotationPosition"];
+        auto r = pos["rects"][0].get<std::vector<double>>();
+        return Shown{r[0], 792 - r[3], r[2] - r[0], r[3] - r[1], pos["fontSize"].get<double>()};
+    };
+    // x 100 to 300, from the page's top 200 to 260
+    const Json first{{"key", "TEXT2345"}, {"itemType", "annotation"}, {"annotationType", "text"}, {"annotationColor", "#ff6666"},
+                     {"annotationComment", "in this horizon all of the actions are given in one frame"},
+                     {"annotationPosition", Json{{"pageIndex", 0}, {"fontSize", 14}, {"rotation", 0},
+                                                 {"rects", Json::array({Json::array({100, 532, 300, 592})})}}}};
+    auto start = [&] {
+        changed.clear();
+        view.setAnnotations({first});
+        view.selectAnnotation("TEXT2345", false);
+    };
+
+    // the lower right corner, to half way: the text is half as large, and stands at the same upper left
+    start();
+    drag(view.viewport(), at(300, 260), at(200, 230));
+    REQUIRE(changed.size() == 1);
+    auto now = shown(changed.back());
+    CHECK(now.size == doctest::Approx(7).epsilon(0.08));
+    CHECK(now.width == doctest::Approx(200 * now.size / 14).epsilon(0.01));
+    CHECK(now.left == doctest::Approx(100).epsilon(0.005));
+    CHECK(now.top == doctest::Approx(200).epsilon(0.005));
+    CHECK(now.height < 36);
+    // the upper left one, outwards: larger, and the lower right stays
+    start();
+    drag(view.viewport(), at(100, 200), at(50, 185));
+    REQUIRE(changed.size() == 1);
+    now = shown(changed.back());
+    CHECK(now.size == doctest::Approx(17.5).epsilon(0.04));
+    CHECK(now.left + now.width == doctest::Approx(300).epsilon(0.005));
+    CHECK(now.top + now.height == doctest::Approx(260).epsilon(0.01));
+    // not larger than the page has room for, and never too small to be taken hold of again
+    start();
+    drag(view.viewport(), at(300, 260), at(900, 420));
+    REQUIRE(changed.size() == 1);
+    now = shown(changed.back());
+    CHECK(now.left + now.width <= 612.5);
+    CHECK(now.size > 30);
+    start();
+    drag(view.viewport(), at(300, 260), at(60, 150));
+    REQUIRE(changed.size() == 1);
+    CHECK(shown(changed.back()).size == 4);
+    // by an edge, its lines are shorter and the text is as large as it was
+    start();
+    drag(view.viewport(), at(300, 230), at(200, 230));
+    REQUIRE(changed.size() == 1);
+    CHECK(shown(changed.back()).size == 14);
+    CHECK(shown(changed.back()).width == doctest::Approx(100).epsilon(0.01));
+
+    // from its menu
+    auto choose = [&](const QString& size, QPointF where) {
+        QStringList offered;
+        QString current;
+        QTimer::singleShot(0, [&] {
+            auto* menu = qobject_cast<QMenu*>(QApplication::activePopupWidget());
+            REQUIRE(menu);
+            auto* sizes = menu->findChild<QMenu*>("textSizes");
+            REQUIRE(sizes);
+            for (auto* a : sizes->actions()) {
+                offered << a->text();
+                if (a->isChecked())
+                    current += a->text();
+            }
+            for (auto* a : sizes->actions())
+                if (a->text() == size)
+                    a->trigger();
+            menu->close();
+        });
+        QContextMenuEvent e(QContextMenuEvent::Mouse, where.toPoint(), view.viewport()->mapToGlobal(where.toPoint()));
+        QApplication::sendEvent(view.viewport(), &e);
+        CHECK(offered.size() >= 16);
+        return current;
+    };
+    start();
+    CHECK(choose("9", at(150, 215)) == "14");
+    REQUIRE(changed.size() == 1);
+    now = shown(changed.back());
+    CHECK(now.size == 9);
+    CHECK(now.width == doctest::Approx(200 * 9 / 14.0).epsilon(0.01));
+    CHECK(now.left == doctest::Approx(100).epsilon(0.005));
+    CHECK(now.top == doctest::Approx(200).epsilon(0.005));
+    CHECK(choose("14", at(110, 205)) == "9");  // and back: as it was
+    now = shown(changed.back());
+    CHECK(now.size == 14);
+    CHECK(now.width == doctest::Approx(200).epsilon(0.01));
+    CHECK(now.height == doctest::Approx(60).epsilon(0.1));
+
+    // a new one is as large as the page's text, or as the one put in or changed last
+    view.setTool(ReaderTool::Text);
+    view.setAnnotations({});
+    QTest::mouseClick(view.viewport(), Qt::LeftButton, {}, at(100, 400).toPoint());
+    REQUIRE(created.size() == 1);
+    CHECK(shown(created.back()).size == view.document()->newTextSize(0, {}));
+    auto older = first, newer = first;
+    older["dateModified"] = "2026-01-01T00:00:00Z";
+    newer["dateModified"] = "2026-02-01T00:00:00Z";
+    newer["key"] = "TEXT2346";
+    newer["annotationPosition"]["fontSize"] = 8.5;
+    view.setAnnotations({newer, older});
+    QTest::mouseClick(view.viewport(), Qt::LeftButton, {}, at(100, 500).toPoint());
+    REQUIRE(created.size() == 2);
+    CHECK(shown(created.back()).size == 8.5);
 }
 
 TEST_CASE("pdf view: double-click selects a word")

@@ -197,7 +197,9 @@ public:
     Q_INVOKABLE void setSelectedColor(const QString& color);
     Q_INVOKABLE void setComment(const QString& key, const QString& text);
     Q_INVOKABLE void removeAnnotation(const QString& key);
-    Q_INVOKABLE void addText(qreal x, qreal y, const QString& text, qreal fontSize = 14);
+    // Text on the page: fontSize 0, as large as the last one in this PDF or as the page's own text
+    Q_INVOKABLE void addText(qreal x, qreal y, const QString& text, qreal fontSize = 0);
+    Q_INVOKABLE void resizeText(bool larger);  // the selected text box, with its text: the next size
     Q_INVOKABLE void addNote(qreal x, qreal y, const QString& text);
     Q_INVOKABLE bool clipboardHasPicture() const;
     Q_INVOKABLE void pastePicture(qreal x, qreal y);

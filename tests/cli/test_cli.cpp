@@ -619,7 +619,8 @@ TEST_CASE("cli: annotations made on a PDF and changed; a note of them; the PDF w
     CHECK(jstr(*lib.item(mine, note), "annotationComment") == "why?");
     auto text = trim(cli.run({"annotate", paper, "--type", "text", "--at", "72,300", "--comment", "Summary"}).second);
     auto textPos = (*lib.item(mine, text))["annotationPosition"];
-    CHECK(textPos["fontSize"] == 14);
+    const double textSize = textPos["fontSize"].get<double>();  // (as large as the page's text)
+    CHECK(textSize == pdf::Document::open(lib.attachmentFile(mine, *lib.item(mine, pdf)))->newTextSize(0, {}));
     CHECK(textPos["rotation"] == 0);
     CHECK(cli.run({"annotate", paper, "--type", "text", "--at", "72,300"}).first == 1);  // a text box needs its text
     auto area = trim(cli.run({"annotate", paper, "--type", "image", "--rect", "72,100,300,200"}).second);
@@ -651,6 +652,14 @@ TEST_CASE("cli: annotations made on a PDF and changed; a note of them; the PDF w
     CHECK((*lib.item(mine, area))["annotationPosition"]["rects"][0][0] == 100.0);
     CHECK(cli.run({"annotation", text, "--font-size", "20"}).first == 0);
     CHECK((*lib.item(mine, text))["annotationPosition"]["fontSize"] == 20.0);
+    auto boxBefore = textPos["rects"][0], boxAfter = (*lib.item(mine, text))["annotationPosition"]["rects"][0];  // the box with it
+    CHECK(boxAfter[0] == boxBefore[0]);
+    CHECK(boxAfter[3] == boxBefore[3]);
+    CHECK(boxAfter[2].get<double>() - 72 == doctest::Approx((boxBefore[2].get<double>() - 72) * 20 / textSize).epsilon(0.01));
+    CHECK(cli.json({"annotations", paper, "--json"}).dump().find("\"textSize\":20.0") != std::string::npos);
+    auto next = trim(cli.run({"annotate", paper, "--type", "text", "--at", "72,500", "--comment", "Next"}).second);
+    CHECK((*lib.item(mine, next))["annotationPosition"]["fontSize"] == 20.0);  // (as the last one)
+    CHECK(cli.run({"delete", next, "--yes"}).first == 0);
     CHECK(cli.run({"annotation", note, "--at", "30,30"}).first == 0);
     CHECK(cli.run({"annotation", hlKey, "--rect", "1,1,50,50"}).first == 1);  // a highlight stays on its words
     CHECK(cli.run({"annotation", area, "--font-size", "12"}).first == 1);
