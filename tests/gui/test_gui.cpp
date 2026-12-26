@@ -14932,6 +14932,19 @@ TEST_CASE("reader: a PDF is read aloud with the mouse and the keys, and the page
         CHECK(reader->isOn());
         QTest::keyClick(view, Qt::Key_Escape);
         CHECK(reader->isOn());
+        // so is a translation closed first
+        {
+            FakeTranslator google;
+            drag(view->viewport(), view->pageToViewport(0, {106, 179}), view->pageToViewport(0, {200, 179}));
+            REQUIRE(view->hasTextSelection());
+            QTest::keyClick(view, Qt::Key_T);
+            auto* popup = view->translationPopup();
+            REQUIRE(QTest::qWaitFor([&] { return popup->isVisible() && !popup->busy(); }, 5000));
+            CHECK(reader->isOn());
+            QTest::keyClick(view, Qt::Key_Escape);
+            CHECK(!popup->isVisible());
+            CHECK(reader->isOn());
+        }
         // Esc ends it, and a click is a click again
         QTest::keyClick(view, Qt::Key_Escape);
         CHECK(!reader->isOn());

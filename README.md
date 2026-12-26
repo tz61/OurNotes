@@ -82,8 +82,9 @@ Windows, with an app for Android, iPhone and iPad to read, annotate, write notes
   page's menu: the text is read from there on, sentence by sentence and page after page, and
   the word that is said is marked, its page kept in sight; where its column is wider or
   higher than the window, the word stays in the middle and the page glides under it. A click on another word goes on
-  from that one; Space pauses, Esc ends it (with another tool than the first in hand, Esc goes
-  back to that one, and the next Esc ends the reading). A bar over the page goes back and on by sentences
+  from that one; Space pauses, Esc ends it (with another tool than the first in hand, or a
+  translation open, Esc goes back to the first tool and closes the translation, and the next
+  Esc ends the reading). A bar over the page goes back and on by sentences
   and sets the speed, from half to three times as fast, for all PDFs or for this one. Page
   numbers, running heads, citations, tables and long formulas are left out. The voices are the
   system's own, or, with a [key for Google](docs/server.md#a-key-for-google) on your server,

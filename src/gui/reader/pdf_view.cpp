@@ -3334,9 +3334,10 @@ void PdfView::keyPressEvent(QKeyEvent* e)
         deleteSelectedAnnotation();
         return;
     case Qt::Key_Escape:
-        // (read aloud, and a tool in hand to mark what is heard: the tool is put down first, and
-        // the next Esc ends the reading)
-        if (readAloud_->isOn() && tool_ == ReaderTool::Select) {
+        // (read aloud, with a tool in hand to mark what is heard or a translation in sight: these
+        // are put away first, and the next Esc ends the reading)
+        if (readAloud_->isOn() && tool_ == ReaderTool::Select &&
+            !(translation_->isVisible() && viewport()->rect().intersects(translation_->geometry()))) {
             readAloud_->stop();
             return;
         }
