@@ -5,6 +5,7 @@
 #include <cctype>
 #include <cmath>
 #include <fstream>
+#include <limits>
 #include <vector>
 #include <thread>
 #include <atomic>
@@ -593,4 +594,66 @@ TEST_CASE("the column of text at a point: half a page in a paper of two columns,
     CHECK(all.y0 == 80);
     CHECK(two.column({305, 300}).isEmpty() == (two.column({305, 300}).width() == 0));
     CHECK(PageText().column({10, 10}).width() == 0);
+}
+
+TEST_CASE("where a link leads is shown as wide as its column, not as the number or the words that stand there")
+{
+    TempDir tmp;
+    auto file = tmp.path / "columns.pdf";
+    // page 1: two columns of text; a list of references in the right one, its numbers set apart from
+    // their text (lines of their own); over them a figure, of which there are only small words, and at
+    // the foot of the left one an equation's number, with nothing under it
+    std::vector<PdfTextLine> one, two;
+    for (int i = 0; i < 38; ++i)
+        one.push_back({54, 60.0 + 16 * i, "The left column goes on with its words to its end, line " + std::to_string(10 + i), 10});
+    one.push_back({272, 700, "(13)", 10});
+    one.push_back({400, 66, "0.5", 6});
+    one.push_back({360, 90, "reach", 6});
+    one.push_back({318, 190, "Figure 2: What is written under a figure, here", 10});
+    for (int i = 0; i < 12; ++i) {
+        one.push_back({318, 400.0 + 24 * i, "[" + std::to_string(30 + i) + "]", 8});
+        one.push_back({343, 400.0 + 24 * i, "A. Author, B. Author and C. Author, \"The paper's title", 8});
+        one.push_back({343, 410.0 + 24 * i, "goes on\", Journal, 2013.", 8});
+    }
+    // page 2: one column, a heading whose number stands apart at its foot; a page of a few words only
+    for (int i = 0; i < 30; ++i)
+        two.push_back({72, 60.0 + 20 * i, "A line of a paper that goes from one side of the page to the other side, line " + std::to_string(i), 12});
+    two.push_back({72, 690, "4.1", 12});
+    two.push_back({110, 690, "Set-up", 12});
+    writeTextPdf(file, {one, two, {{200, 300, "Two words", 12}}});
+    auto doc = pdf::Document::open(file);
+    const float nan = std::numeric_limits<float>::quiet_NaN();
+    auto across = [&](int page, float x, float y) {
+        auto [left, right] = doc->textAcross(page, x, y);
+        INFO("page " << page << ", " << x << ", " << y << ": " << left << " to " << right);
+        CHECK(left <= (std::isfinite(x) ? x : 612));
+        return std::pair<int, int>(int(left), int(right));
+    };
+    // (is it as in the papers? The number is a line of its own)
+    bool apart = false;
+    for (auto& line : doc->text(0).lines)
+        apart = apart || (line.box.x0 > 310 && line.box.x1 < 340 && line.box.y0 > 395);
+    REQUIRE(apart);
+    auto reference = across(0, 318, 520);
+    CHECK(reference.first == 310);
+    CHECK(reference.second > 500);
+    // the figure's: its own column, by what is written under it; not the left one's lines
+    auto figure = across(0, 318, 62);
+    CHECK(figure.first == 310);
+    CHECK(figure.second > 500);
+    // the equation's, at the page's foot: the column over it, not the one beside it
+    auto equation = across(0, 272, 700);
+    CHECK(equation.first == 46);
+    CHECK(equation.second > 270);
+    CHECK(equation.second < 318);
+    // a place in the left column as before
+    auto left = across(0, 54, 300);
+    CHECK(left.first == 46);
+    CHECK(left.second < 318);
+    auto heading = across(1, 72, 690);
+    CHECK(heading.first == 64);
+    CHECK(heading.second > 450);
+    CHECK(across(1, nan, 690) == heading);
+    // nothing there is as wide as a column: the page
+    CHECK(across(2, 200, 300) == std::pair<int, int>(0, 612));
 }
