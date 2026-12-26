@@ -202,12 +202,14 @@ button.yes { background: #2f5bd8; border-color: #2f5bd8; color: #fff; }
 details { margin: 0 0 14px; } summary { cursor: pointer; font-size: 14px; margin-bottom: 10px; }
 )css";
 
-void sendPage(Response& res, int status, const std::string& title, const std::string& body, const std::string& formsGoTo = {})
+void sendPage(Response& res, int status, const std::string& title, const std::string& body)
 {
     res.status = status;
     noStore(res);
-    res.set_header("Content-Security-Policy", "default-src 'none'; style-src 'unsafe-inline'; form-action 'self'" + (formsGoTo.empty() ? "" : " " + formsGoTo) +
-                                                  "; base-uri 'none'; frame-ancestors 'none'");
+    // (form-action holds for every step of the way that a form's answer leads on: to the chat, which may
+    // send the browser on to other addresses of its own, as Google does. So not to the first one alone)
+    res.set_header("Content-Security-Policy", "default-src 'none'; style-src 'unsafe-inline'; form-action 'self' https: http://127.0.0.1:* http://localhost:*; "
+                                              "base-uri 'none'; frame-ancestors 'none'");
     res.set_header("X-Frame-Options", "DENY");
     res.set_header("X-Content-Type-Options", "nosniff");
     res.set_header("Referrer-Policy", "no-referrer");
@@ -239,6 +241,7 @@ struct McpOAuth::State {
         std::string client, chat, host, redirect, state, challenge;
         bool loopback = false, mayWrite = true;
         Clock::time_point until;
+        std::string answer;  // where the user was sent with it: there again, when the button is pressed twice
     };
     std::map<std::string, Asked> asked;
     struct Code {
@@ -415,14 +418,19 @@ struct McpOAuth::State {
 
     // --- the page ----------------------------------------------------------------------------------
 
-    void back(Response& res, const std::string& redirect, std::vector<std::pair<std::string, std::string>> params, const std::string& state)
+    std::string backTo(const std::string& redirect, std::vector<std::pair<std::string, std::string>> params, const std::string& state) const
     {
         if (!state.empty())
             params.push_back({"state", state});
         params.push_back({"iss", options.issuer});
+        return withParams(redirect, params);
+    }
+
+    static void sendTo(Response& res, const std::string& url)
+    {
         noStore(res);
         res.set_header("Referrer-Policy", "no-referrer");
-        res.set_redirect(withParams(redirect, params), 303);
+        res.set_redirect(url, 303);
     }
 
     void authorize(const Request& req, Response& res)
@@ -438,7 +446,7 @@ struct McpOAuth::State {
         if (!fits || !allowedRedirect(redirect))
             return wrong("The address that you would be sent back to is not the one that was registered.");
         const auto state = param(req, "state");
-        auto refuse = [&](const char* error, const std::string& about) { back(res, redirect, {{"error", error}, {"error_description", about}}, state); };
+        auto refuse = [&](const char* error, const std::string& about) { sendTo(res, backTo(redirect, {{"error", error}, {"error_description", about}}, state)); };
         if (param(req, "response_type") != "code")
             return refuse("unsupported_response_type", "response_type is code");
         const auto challenge = param(req, "code_challenge");
@@ -476,7 +484,8 @@ struct McpOAuth::State {
     void show(Response& res, int status, const std::string& ticket, const Asked& a, const std::string& problem, const std::string& user, bool write)
     {
         const auto chat = htmlEscape(a.chat);
-        std::string body = "<h1>Let " + chat + " use your OurNotes library?</h1>\n";
+        // (a program on this computer calls itself what it likes)
+        std::string body = "<h1>Let " + (a.loopback ? "a program on this computer that calls itself \u201c" + chat + "\u201d" : chat) + " use your OurNotes library?</h1>\n";
         if (!problem.empty())
             body += "<p class=\"wrong\" role=\"alert\">" + htmlEscape(problem) + "</p>\n";
         body += "<p>It can then search and read your papers, notes and highlights. What it reads goes to " + chat + ".</p>\n"
@@ -494,8 +503,7 @@ struct McpOAuth::State {
             body += std::string("<label class=\"check\"><input type=\"checkbox\" name=\"write\" value=\"1\"") + (write ? " checked" : "") +
                     "><span>It may also add papers, notes and highlights, and change them. What was there before is kept, and can be put back. It cannot delete papers, notes or PDFs.</span></label>\n";
         body += "<div class=\"buttons\"><button name=\"answer\" value=\"no\" formnovalidate>Cancel</button><button class=\"yes\" name=\"answer\" value=\"yes\">Allow</button></div>\n</form>";
-        auto address = *parseAddress(a.redirect);
-        sendPage(res, status, "OurNotes: " + a.chat, body, address.scheme + "://" + address.host + (address.port.empty() ? "" : ":" + address.port));
+        sendPage(res, status, "OurNotes: " + a.chat, body);
     }
 
     void decide(const Request& req, Response& res)
@@ -509,17 +517,23 @@ struct McpOAuth::State {
             std::lock_guard lock(mutex);
             auto it = asked.find(ticket);
             if (it == asked.end() || it->second.until < Clock::now())
-                return sendPage(res, 400, "OurNotes", "<h1>That took too long</h1>\n<p>Start again from the chat.</p>");
+                return sendPage(res, 400, "OurNotes", "<h1>This page is too old</h1>\n<p>It is good for a quarter of an hour, or the server was started again meanwhile. Start again from the chat.</p>");
             a = it->second;
         }
-        auto done = [&] {
+        if (!a.answer.empty())
+            return sendTo(res, a.answer);
+        // The first answer counts, and goes out again when it is given twice
+        auto answered = [&](const std::string& url) {
             std::lock_guard lock(mutex);
-            asked.erase(ticket);
+            auto& there = asked[ticket];
+            if (there.answer.empty()) {
+                there = a;
+                there.answer = url;
+            }
+            return there.answer;
         };
-        if (param(req, "answer") != "yes") {
-            done();
-            return back(res, a.redirect, {{"error", "access_denied"}, {"error_description", "the user said no"}}, a.state);
-        }
+        if (param(req, "answer") != "yes")
+            return sendTo(res, answered(backTo(a.redirect, {{"error", "access_denied"}, {"error_description", "the user said no"}}, a.state)));
         const auto user = trim(param(req, "username")), password = param(req, "password"), link = trim(param(req, "link"));
         const bool write = a.mayWrite && param(req, "write") == "1";
         std::string token, problem, who = user;
@@ -546,15 +560,24 @@ struct McpOAuth::State {
         }
         if (token.empty())
             return show(res, status, ticket, a, problem, user, write);
-        done();
-        const auto code = "oac_" + randomToken(32);
-        {
+        const auto code = "oac_" + randomToken(32), mine = backTo(a.redirect, {{"code", code}}, a.state);
+        const auto url = answered(mine);
+        std::vector<std::string> unused;  // tokens that no chat came for
+        if (url != mine) {
+            unused.push_back(token);
+        } else {
             std::lock_guard lock(mutex);
-            for (auto it = codes.begin(); it != codes.end();)
-                it = it->second.until < Clock::now() ? codes.erase(it) : std::next(it);
+            for (auto it = codes.begin(); it != codes.end();) {
+                const bool old = it->second.until < Clock::now();
+                if (old)
+                    unused.push_back(it->second.token);
+                it = old ? codes.erase(it) : std::next(it);
+            }
             codes[nameOf(code)] = {a.client, a.redirect, a.challenge, token, a.chat, who, write, Clock::now() + kCode};
         }
-        back(res, a.redirect, {{"code", code}}, a.state);
+        for (auto& t : unused)
+            signOut(t);
+        sendTo(res, url);
     }
 
     // --- tokens ------------------------------------------------------------------------------------

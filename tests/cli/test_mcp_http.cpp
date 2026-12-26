@@ -1114,7 +1114,15 @@ TEST_CASE("mcp over http: a chat signs its user in with OAuth, and has what the 
     auto no = chat.decide(ticket, {{"answer", "no"}});
     CHECK(no->status == 303);
     CHECK(Chat::paramOf(no->get_header_value("Location"), "error") == "access_denied");
-    CHECK(chat.decide(ticket, {{"username", "ada"}, {"password", "pw"}})->status == 400);  // (that page is answered)
+    // pressed twice, or the other button then: the first answer counts, and leads to the same place
+    CHECK(chat.decide(ticket, {{"username", "ada"}, {"password", "pw"}})->get_header_value("Location") == no->get_header_value("Location"));
+    CHECK(chat.decide(std::string(48, 'a'), {{"username", "ada"}, {"password", "pw"}})->status == 400);
+    const auto twice = Chat::ticketOf(chat.page()->body);
+    auto once = chat.decide(twice, {{"username", "ada"}, {"password", "pw"}});
+    CHECK(has(once->get_header_value("Location"), "code=oac_"));
+    CHECK(chat.decide(twice, {{"username", "ada"}, {"password", "pw"}})->get_header_value("Location") == once->get_header_value("Location"));
+    // (Google sends the browser on to another address of its own: a browser asks form-action at every step)
+    CHECK(has(page->get_header_value("Content-Security-Policy"), "form-action 'self' https:"));
 
     // yes, but only to read
     auto code = chat.signIn({{"username", "ada"}, {"password", "pw"}});
