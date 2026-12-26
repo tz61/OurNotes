@@ -100,7 +100,7 @@ seconds). Both are kept beside the copy of the library, without the PDFs; `--no-
 that off, and then each is read when it is asked for. A new library of some hundred papers takes a
 quarter of an hour or two.
 
-A paper that you add on any device is read so within seconds after it was synced. For that the service
+A paper that you add on any device is read so shortly after it was synced. For that the service
 watches your `ournotesd` with the token that a chat showed it, which it keeps in memory only: after a
 restart, from the next time that a chat uses it. With a token of its own it does so from the start:
 

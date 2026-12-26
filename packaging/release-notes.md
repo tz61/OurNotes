@@ -36,7 +36,7 @@ This version is about chats that work with your library: Claude, and now ChatGPT
 
 **On your server**
 
-- The text of all PDFs is read ahead, so that they can be searched, and arXiv's LaTeX is fetched: within seconds
+- The text of all PDFs is read ahead, so that they can be searched, and arXiv's LaTeX is fetched: shortly
   after a paper was added on any device. 287 PDFs took six minutes and 60 MB on a small server
 
 The same is there on the command line: `ournotes-cli find`, `outline`, `text --section`, `text --source latex`,

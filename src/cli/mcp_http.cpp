@@ -479,11 +479,11 @@ struct McpHttpServer::State {
                 if (options.readAhead)
                     again = readPdfs(user, token);
                 if (options.latexAhead)
-                    fetchLatex(user);
+                    fetchLatex(user, token);
             } catch (const std::exception& e) {
                 std::fprintf(stderr, "%s reading ahead: %s\n", nowIso().c_str(), e.what());
             }
-            if (!restFor(options.settle * 4))  // (looking through the library for what is new is work too)
+            if (!restFor(options.settle))  // (looking through the library for what is new is work too)
                 return;
             if (again)
                 readLater(user, token);
@@ -554,7 +554,7 @@ struct McpHttpServer::State {
         return again;
     }
 
-    void fetchLatex(const std::string& user)
+    void fetchLatex(const std::string& user, const std::string& token)
     {
         std::vector<std::string> ids;
         fs::path cache;
@@ -579,6 +579,11 @@ struct McpHttpServer::State {
             }
             if (!restFor(std::chrono::seconds(4)))
                 return;
+            std::lock_guard lock(reader.mutex);
+            if (!reader.wanted.empty() && &id != &ids.back()) {  // (something new: its PDF first, then the rest of these)
+                reader.wanted.emplace(user, token);
+                return;
+            }
         }
         if (!ids.empty() && options.log)
             std::fprintf(stderr, "%s %s: LaTeX of %d of %d papers fetched from arXiv\n", nowIso().c_str(), user.c_str(), fetched, (int)ids.size());
