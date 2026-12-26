@@ -50,7 +50,7 @@ Reading:
   libraries [--json]                list libraries
   collections [--library L] [--json]
   items [--collection C | --library L] [--search TEXT] [--mode quick|all|everything]
-        [--tag T,T] [--unfiled | --trash] [--json]
+        [--tag T,T] [--unfiled | --trash] [--sort added|modified|date|title] [--json]
                                     list top-level items (all libraries)
   show KEY [--json]                 an item as JSON (--json: with its notes and attachments)
   text KEY [--from P] [--pages N | --section S] [--no-references] [--source latex] [--markdown]

@@ -240,7 +240,7 @@ Reading (always offered):
 |------|---------------|
 | `list_libraries` | your libraries and group libraries |
 | `list_collections` | every collection's path (`FA26/CS8803`), key and number of items |
-| `search_items` | items by words (titles and authors; every field and the notes; or the PDFs' text too), collection, tags, unfiled or in the trash; 50 at a time unless asked for more or fewer |
+| `search_items` | items by words (titles and authors; every field and the notes; or the PDFs' text too), collection, tags, unfiled or in the trash; with when each was added, and sorted by that if wanted; 50 at a time unless asked for more or fewer |
 | `search_text` | where words stand in the PDFs' text, with their pages and the sentences around them: in all PDFs, a collection's, or one |
 | `get_item` | one item's fields, notes (as Markdown) and attachments |
 | `get_outline` | a PDF's sections with their pages; its figures and tables, with the area where each is |

@@ -1879,3 +1879,30 @@ TEST_CASE("cli: mcp: a part of a note changed, several marks at once, and whose 
               call(2, "add_note", Json{{"item_key", other}, {"text", "Hi"}})}, true);
     CHECK(jstr(lib.children(mine, other, "note")[0], "createdBy") == "Other Chat");
 }
+
+TEST_CASE("cli: items by when they were added, changed or appeared")
+{
+    Cli cli;
+    auto& lib = cli.lib;
+    auto mine = lib.defaultLibrary();
+    auto second = lib.createLibrary("Second");
+    auto item = [&](int64_t id, const char* title, const char* date, const char* added) {
+        return jstr(lib.createItem(id, Json{{"itemType", "journalArticle"}, {"title", title}, {"date", date}, {"dateAdded", added}, {"dateModified", added}}), "key");
+    };
+    auto b = item(mine, "b", "2020", "2026-12-01T10:00:00Z"), a = item(second, "A", "2024", "2026-12-03T10:00:00Z"), c = item(mine, "C", "2022-05", "2026-11-01T10:00:00Z");
+    auto order = [&](const std::string& sort) {
+        std::vector<std::string> keys;
+        for (auto& i : cli.json({"items", "--json", "--sort", sort}))
+            keys.push_back(jstr(i, "key"));
+        return keys;
+    };
+    CHECK(order("added") == std::vector<std::string>{a, b, c});
+    CHECK(order("date") == std::vector<std::string>{a, c, b});
+    CHECK(order("title") == std::vector<std::string>{a, b, c});
+    CHECK(cli.json({"items", "--json", "--sort", "added"})[0]["dateAdded"] == "2026-12-03T10:00:00Z");
+    CHECK(cli.run({"items", "--sort", "added"}).second.find("  added 2026-12-03\n") != std::string::npos);
+    CHECK(cli.run({"items", "--sort", "size"}).first == 1);
+    auto first = Json::parse(answer(mcp(cli, {call(1, "search_items", Json{{"sort", "added"}, {"limit", 1}})})[0]).first);
+    CHECK(first["items"][0]["key"] == a);
+    CHECK(first["total"] == 3);
+}

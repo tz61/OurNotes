@@ -15,6 +15,7 @@ This version is about chats that work with your library: Claude, and now ChatGPT
 - `search_text`: which PDFs say something, on which page, with the sentences around it, in the whole library,
   a collection or one paper. "Which of my papers report GPU-hours?" takes seconds, and a question about one
   number some hundred tokens in place of ten thousand and more
+- Lists of items say when each was added, and are sorted by it if wanted: "What did I add in the last two weeks?"
 - `get_outline`: a paper's sections with their pages, and its figures and tables with the place where each is,
   so that one goes into a note without looking for it first
 - `read_text` gives a section by its number, leaves out the references if wanted, and reads an arXiv paper's own

@@ -420,7 +420,8 @@ const std::vector<Tool>& tools()
             {"search_items", "Search items",
              "Top-level items (papers, books, web pages...) that match words, are in a collection, have tags, "
              "are in no collection or in the trash; in every library unless one is given. Each with its key, "
-             "type, title, creators, date, tags, collections, notes (key, title) and attachments (key, title, "
+             "type, title, creators, date (when it appeared), dateAdded (when the user added it, UTC), tags, collections, "
+             "notes (key, title) and attachments (key, title, "
              "whether the file is on this computer, number of annotations). Without criteria: all items. The answer "
              "has the total, and next_offset where there are more.",
              schema({{"query", prop("string", "Words to look for (see mode)")},
@@ -432,6 +433,9 @@ const std::vector<Tool>& tools()
                      {"tags", stringList("Only items that have all these tags")},
                      {"unfiled", prop("boolean", "Only items in no collection")},
                      {"trash", prop("boolean", "The items in the trash instead")},
+                     {"sort", choice({"added", "modified", "date", "title"},
+                                     "The order: added (the last added first: for what is new in the library), modified, date (the latest "
+                                     "papers first) or title")},
                      {"limit", prop("integer", "At most this many (default 50, at most 500; fewer come where they are long)")},
                      {"offset", prop("integer", kOffset)}}),
              false, false, false,
@@ -445,6 +449,7 @@ const std::vector<Tool>& tools()
                  l.option("--tag", commaJoined(strings(a, "tags"), "tags"));
                  l.flag("--unfiled", yes(a, "unfiled"));
                  l.flag("--trash", yes(a, "trash"));
+                 l.option("--sort", text(a, "sort"));
                  return l.words("items");
              },
              [](const std::string& output, const Json& a) {

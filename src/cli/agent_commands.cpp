@@ -157,6 +157,7 @@ Json itemJson(Library& lib, int64_t id, const std::string& libraryName, const Js
         j["itemType"] = jstr(d, "itemType");
         j["title"] = jstr(d, "itemType") == "note" ? noteTitle(jstr(d, "note")) : jstr(d, "title");
         j["date"] = jstr(d, "date");
+        j["dateAdded"] = jstr(d, "dateAdded");  // (UTC)
         j["creators"] = d.value("creators", Json::array());
         j["tags"] = d.value("tags", Json::array());
         j["collections"] = d.value("collections", Json::array());
@@ -236,6 +237,15 @@ int cmdItems(Library& lib, Args& args)
     auto m = mode == "quick" ? SearchMode::TitleCreatorYear : mode == "everything" ? SearchMode::Everything : SearchMode::AllFields;
     bool json = args.flag("--json"), trash = args.flag("--trash"), unfiled = args.flag("--unfiled");
     auto tags = commaList(args.option("--tag"));
+    const auto sort = args.option("--sort");
+    if (!sort.empty() && sort != "added" && sort != "modified" && sort != "date" && sort != "title")
+        throw Error("--sort is added, modified, date (each the latest first) or title");
+    struct Listed {
+        int64_t library;
+        std::string name;
+        ItemRow row;
+    };
+    std::vector<Listed> listedItems;
     Json out = Json::array();
     for (auto id : ids) {
         std::set<std::string> found, tagged, inNone;
@@ -264,14 +274,25 @@ int cmdItems(Library& lib, Args& args)
             if (!listed || (!search.empty() && !found.count(r.key)) || (byCollection && !inCollection.count(r.key)) ||
                 (!tags.empty() && !tagged.count(r.key)) || (unfiled && !inNone.count(r.key)))
                 continue;
-            if (json) {
-                if (auto d = lib.item(id, r.key))
-                    out.push_back(itemJson(lib, id, name, *d, false));
-            } else {
-                std::cout << r.key << "  " << (r.year.empty() ? "    " : r.year) << "  " << r.creator
-                          << (r.creator.empty() ? "" : " - ") << r.title << (ids.size() > 1 ? "  (" + name + ")" : "")
-                          << "\n";
+            listedItems.push_back({id, name, r});
+        }
+    }
+    if (!sort.empty())  // (across the libraries)
+        std::stable_sort(listedItems.begin(), listedItems.end(), [&](const Listed& a, const Listed& b) {
+            if (sort == "title")
+                return normalize(a.row.title) < normalize(b.row.title);
+            return sort == "added" ? a.row.dateAdded > b.row.dateAdded : sort == "modified" ? a.row.dateModified > b.row.dateModified : a.row.date > b.row.date;
+        });
+    for (auto& [id, name, r] : listedItems) {
+        if (json) {
+            if (auto d = lib.item(id, r.key)) {
+                out.push_back(itemJson(lib, id, name, *d, false));
+                if (sort == "modified")
+                    out.back()["dateModified"] = jstr(*d, "dateModified");
             }
+        } else {
+            std::cout << r.key << "  " << (r.year.empty() ? "    " : r.year) << "  " << r.creator << (r.creator.empty() ? "" : " - ") << r.title
+                      << (ids.size() > 1 ? "  (" + name + ")" : "") << (sort == "added" ? "  added " + r.dateAdded.substr(0, 10) : std::string()) << "\n";
         }
     }
     if (json)
