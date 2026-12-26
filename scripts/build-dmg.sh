@@ -155,6 +155,8 @@ done < <(macho_files)
 # Finder shows "requires macOS N" instead of a crash on older systems.
 chmod u+w "$APP/Contents/Info.plist"
 plutil -replace LSMinimumSystemVersion -string "$minos" "$APP/Contents/Info.plist"
+# links into the library that are clicked in other programs (src/gui/link_handler.h)
+plutil -replace CFBundleURLTypes -json '[{"CFBundleURLName":"org.ournotes.OurNotes","CFBundleTypeRole":"Viewer","CFBundleURLSchemes":["ournotes"]}]' "$APP/Contents/Info.plist"
 
 # --- sign --------------------------------------------------------------------------------
 IDENTITY="${CODESIGN_IDENTITY:--}"

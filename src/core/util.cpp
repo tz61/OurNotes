@@ -535,10 +535,22 @@ std::string spanStyle(std::string_view tag)
     return join(kept, "; ");
 }
 
+// <img data-attachment-key="KEY" width="300" height="200" alt="...">, one of a note's own pictures as
+// the app writes it: with those attributes only; empty when it is not such a tag.
+std::string ownPicture(std::string_view tag)
+{
+    static const std::regex re(R"re(^<img((?:\s+(?:data-attachment-key|width|height|alt)="[^"<>]*")+)\s*/?>$)re");
+    static const std::regex key(R"re(\sdata-attachment-key="[A-Z0-9]{8}")re");
+    std::match_results<std::string_view::const_iterator> m;
+    if (tag.size() > 600 || !std::regex_match(tag.begin(), tag.end(), m, re) || !std::regex_search(tag.begin(), tag.end(), key))
+        return {};
+    return "<img" + m[1].str() + ">";
+}
+
 // Inline HTML a note keeps (as the app writes it), at `at` in `line`: <span style="color: …">,
-// <u>, <s>, <sub>, <sup>, each with its closing tag (what is between is Markdown too), and
-// <br>. The HTML and where it ends; or nothing, when the tag is another one or is not closed
-// (it is then text).
+// <u>, <s>, <sub>, <sup>, <strong>, <em>, <a href="…">, each with its closing tag (what is between is
+// Markdown too), <br> and the note's own pictures. The HTML and where it ends; or nothing, when the
+// tag is another one or is not closed (it is then text).
 std::optional<std::pair<std::string, size_t>> inlineHtml(std::string_view line, size_t at)
 {
     constexpr auto npos = std::string_view::npos;
@@ -549,10 +561,16 @@ std::optional<std::pair<std::string, size_t>> inlineHtml(std::string_view line, 
     auto lowerTag = toLower(tag);
     if (lowerTag == "<br>" || lowerTag == "<br/>" || lowerTag == "<br />")
         return std::make_pair(std::string("<br>"), gt + 1);
+    if (startsWith(tag, "<img")) {
+        auto picture = ownPicture(tag);
+        return picture.empty() ? std::nullopt : std::make_optional(std::make_pair(picture, gt + 1));
+    }
     std::string name, open;
-    for (const char* simple : {"u", "s", "sub", "sup"})
+    for (const char* simple : {"u", "s", "sub", "sup", "strong", "em"})
         if (lowerTag == std::string("<") + simple + ">")
             name = simple, open = lowerTag;
+    if (startsWith(tag, "<a href=\"") && endsWith(tag, "\">") && std::count(tag.begin(), tag.end(), '"') == 2)
+        name = "a", open = std::string(tag);
     if (name.empty() && startsWith(lowerTag, "<span")) {
         auto style = spanStyle(tag);
         if (style.empty())
@@ -595,7 +613,11 @@ std::string inlineMarkdown(std::string_view line)
                 continue;
             }
         }
-        if (c == '\\' && i + 1 < line.size() && std::string_view("\\`*_[]$#<").find(line[i + 1]) != npos) {
+        // (\- and the like, and 1\. : at a line's beginning they keep it from being a list)
+        if (c == '\\' && i + 1 < line.size() &&
+            (std::string_view("\\`*_[]$#<-+>|!").find(line[i + 1]) != npos ||
+             (i > 0 && (line[i + 1] == '.' || line[i + 1] == ')') &&
+              std::all_of(line.begin(), line.begin() + (long)i, [](char d) { return ascii::isdigit((unsigned char)d); })))) {
             out += htmlEscape(line.substr(i + 1, 1));
             i += 2;
             continue;
@@ -721,22 +743,45 @@ std::string markdownToNoteHtml(std::string_view markdown)
     std::vector<std::string> lines;
     for (auto& l : split(markdown, '\n', false))
         lines.push_back(!l.empty() && l.back() == '\r' ? l.substr(0, l.size() - 1) : l);
-    std::string para, list;
+    std::string para;
+    struct List {
+        std::string kind;
+        size_t indent;
+    };
+    std::vector<List> lists;  // open, each in the last entry of the one before it
     auto flushPara = [&] {
         if (!para.empty())
             out += "<p>" + inlineMarkdown(para) + "</p>";
         para.clear();
     };
+    auto closeOne = [&] {
+        out += "</li></" + lists.back().kind + ">";
+        lists.pop_back();
+    };
     auto closeList = [&] {
-        if (!list.empty())
-            out += "</" + list + ">";
-        list.clear();
+        while (!lists.empty())
+            closeOne();
+    };
+    auto indentOf = [](const std::string& line) {
+        size_t n = 0;
+        for (char c : line) {
+            if (c != ' ' && c != '\t')
+                break;
+            n += c == '\t' ? 4 : 1;
+        }
+        return n;
     };
     for (size_t i = 0; i < lines.size(); ++i) {
         auto t = trim(lines[i]);
         if (t.empty()) {
             flushPara();
-            closeList();
+            // (a list with blank lines between its entries is one all the same, numbered on)
+            size_t next = i + 1;
+            while (next < lines.size() && trim(lines[next]).empty())
+                ++next;
+            auto after = next < lines.size() ? listItem(trim(lines[next])).first : std::string();
+            if (!lists.empty() && (after.empty() || (after != lists.back().kind && indentOf(lines[next]) <= lists.back().indent)))
+                closeList();
             continue;
         }
         if (startsWith(t, "```")) {  // to the closing fence
@@ -779,7 +824,15 @@ std::string markdownToNoteHtml(std::string_view markdown)
         if (startsWith(t, ">")) {
             flushPara();
             closeList();
-            out += "<blockquote><p>" + inlineMarkdown(trim(t.substr(1))) + "</p></blockquote>";
+            out += "<blockquote>";
+            for (;;) {
+                if (auto words = trim(t.substr(1)); !words.empty())
+                    out += "<p>" + inlineMarkdown(words) + "</p>";
+                if (i + 1 >= lines.size() || !startsWith(trim(lines[i + 1]), ">"))
+                    break;
+                t = trim(lines[++i]);
+            }
+            out += "</blockquote>";
             continue;
         }
         // a table: a header row, a delimiter row as many columns wide, then rows of cells
@@ -814,12 +867,22 @@ std::string markdownToNoteHtml(std::string_view markdown)
         }
         if (auto [kind, at] = listItem(t); !kind.empty()) {
             flushPara();
-            if (list != kind) {
-                closeList();
-                list = kind;
-                out += "<" + list + ">";
+            const auto indent = indentOf(lines[i]);
+            while (lists.size() > 1 && indent < lists.back().indent)
+                closeOne();
+            if (!lists.empty() && indent < lists.back().indent + 2) {  // the next one of this list
+                if (lists.back().kind != kind) {
+                    closeOne();
+                    out += "<" + kind + ">";
+                    lists.push_back({kind, indent});
+                } else {
+                    out += "</li>";
+                }
+            } else {
+                out += "<" + kind + ">";
+                lists.push_back({kind, indent});
             }
-            out += "<li>" + inlineMarkdown(trim(t.substr(at))) + "</li>";
+            out += "<li>" + inlineMarkdown(trim(t.substr(at)));
             continue;
         }
         closeList();

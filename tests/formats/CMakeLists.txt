@@ -6,4 +6,5 @@ on_add_test(test_formats
     test_network.cpp
     test_translate.cpp
     test_speech.cpp
+    test_latex.cpp
     LIBS ournotes_formats on_httplib)

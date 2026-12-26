@@ -406,6 +406,8 @@ ournotes-cli new-item book title="Deep Learning"          ournotes-cli creators 
 ournotes-cli attach KEY slides.pdf      ournotes-cli merge KEY KEY      ournotes-cli rename-tag todo later
 ournotes-cli annotate KEY --quote "Theorem 2" --comment "check"       ournotes-cli export-pdf KEY -o a.pdf
 ournotes-cli render INK_KEY -o doodle.png          ournotes-cli add-image NOTE figure.png
+ournotes-cli find "GPU-hours"                       # which PDFs say it, on which pages
+ournotes-cli outline KEY                            # a paper's sections, figures and tables
 ournotes-cli link KEY --page 3 --markdown           # [(Smith, 2020, p. 3)](ournotes://...), for a note
 ournotes-cli add-server https://host:8642 --user alice    ournotes-cli sync
 ournotes-cli login-code                             # a QR code that signs one more device in
@@ -422,7 +424,7 @@ at it. Changes go out with the app's next sync, and an open app shows them withi
 `ournotes-cli mcp` is a local MCP server that searches items, reads PDFs and notes, shows
 your highlights, cites and exports, and with `--write` writes notes, tags, files and
 marks passages. Beside your own `ournotesd` server, `ournotes-cli mcp --http` does the same for
-Claude on the web and the phone. [docs/mcp.md](docs/mcp.md) shows how to add either to Claude.
+Claude, ChatGPT and Gemini on the web and the phone. [docs/mcp.md](docs/mcp.md) shows how to add either.
 
 ## Architecture
 

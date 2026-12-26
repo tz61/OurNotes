@@ -15,6 +15,7 @@
 #include "gui/close_shortcut.h"
 #include "gui/common.h"
 #include "gui/input_methods.h"
+#include "gui/link_handler.h"
 #include "gui/main_window.h"
 #include "gui/update_check.h"
 #include "gui/memory.h"
@@ -107,9 +108,15 @@ int main(int argc, char** argv)
             restartArgs << "--" + o->names().first() << parser.value(*o);
     app.setProperty("restartArguments", restartArgs);
 
+    const auto dataDir = parser.isSet(dataDirOpt) ? fspath(parser.value(dataDirOpt)) : config->dataDir();
+    QStringList links;  // into the library, clicked in another program
+    for (auto& a : parser.positionalArguments())
+        if (LinkHandler::isLink(a))
+            links << a;
+    if (!links.isEmpty() && LinkHandler::handOver(links, dataDir))
+        return 0;  // (the OurNotes that is open shows them)
     std::unique_ptr<Library> library;
     try {
-        auto dataDir = parser.isSet(dataDirOpt) ? fspath(parser.value(dataDirOpt)) : config->dataDir();
         library = std::make_unique<Library>(dataDir);
     } catch (const std::exception& e) {
         QMessageBox::critical(nullptr, "OurNotes", QObject::tr("Could not open the library:\n\n%1").arg(qs(e.what())));
@@ -141,6 +148,18 @@ int main(int argc, char** argv)
             window.resize(wh[0].toInt(), wh[1].toInt());
     }
     window.show();
+    LinkHandler linkHandler(dataDir);
+    QObject::connect(&linkHandler, &LinkHandler::opened, &window, [&](const QUrl& link) {
+        bringToFront(&window);
+        window.openLink(link);
+    });
+    if (!links.isEmpty())
+        QTimer::singleShot(200, &window, [&] {
+            for (auto& l : links)
+                window.openLink(QUrl(l));
+        });
+    if (usesDefaultLocations(argc, argv) && !parser.isSet(screenshotOpt))
+        QTimer::singleShot(1500, &window, [] { LinkHandler::registerWithSystem(); });
     if (parser.isSet(selectOpt))
         QTimer::singleShot(200, &window, [&] { window.selectItem(parser.value(selectOpt)); });
     if (parser.isSet(openOpt))

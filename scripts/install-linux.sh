@@ -135,6 +135,11 @@ sed -e "s|^Exec=.*|Exec=\"$PREFIX/bin/ournotes\" %F|" \
     "$PREFIX/share/applications/ournotes.desktop" > "$entry"
 chmod 644 "$entry"
 record "$entry"
+# and one that opens links into the library (ournotes://...) from a browser or a chat
+links="$APPS_DIR/ournotes-links.desktop"
+sed -e "s|^Exec=.*|Exec=\"$PREFIX/bin/ournotes\" %u|" "$PREFIX/share/applications/ournotes-links.desktop" > "$links"
+chmod 644 "$links"
+record "$links"
 
 if [ "$SHORTCUT" = 1 ] && [ -d "$DESKTOP_DIR" ]; then
     shortcut="$DESKTOP_DIR/ournotes.desktop"

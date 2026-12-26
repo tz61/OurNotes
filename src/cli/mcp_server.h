@@ -21,6 +21,7 @@ struct McpOptions {
     // (ournotes://item/...). The address of a page that does (mcp_http.h), which then stands in
     // links in place of ournotes://item/ and ends with '#'; empty: links stay as they are.
     std::string links = {};
+    std::string author = "Claude";  // whom notes and annotations made here say they are by
     // Around each tool that is run: its name, its arguments; whether it may have changed something,
     // and what is to be said of that in the answer
     std::function<void(const std::string& tool, const on::Json& args)> before = {};

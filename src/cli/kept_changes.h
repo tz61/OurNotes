@@ -1,10 +1,14 @@
 #pragma once
 
+#include <map>
+#include <set>
+
 #include "cli/commands.h"
 
 // What Claude changed or deleted over the internet (mcp_http.h), with what was there before: in
 // DIR/changes.json beside the user's copy of the library, so that it can be put back. Only of
-// the tools that replace or delete something; the last changes, and no more than a few MB.
+// the tools that change something; the last changes, and no more than a few MB. What was added is
+// kept too: undone, it goes to the trash (an annotation, which has none, is deleted).
 class KeptChanges {
 public:
     explicit KeptChanges(on::fs::path dir);
@@ -17,6 +21,8 @@ public:
 
 private:
     on::fs::path file_;
+    std::string adding_;                                         // the tool, one that makes new things
+    std::map<std::string, std::set<std::string>> there_, collections_;  // what there was before it, by library
 };
 
 // mcp-changes [--limit N]            the last changes, as JSON

@@ -44,7 +44,10 @@ struct Args {
             "--type",     "--page",    "--quote",   "--at",     "--rect",       "--ink",       "--color",
             "--comment",  "--tags",    "--font-size", "--zoom", "--limit",      "--name",      "--width",
             "--dpi",      "--margin",  "--height",  "--caption", "--from",      "--http",      "--server",
-            "--fit",      "--most",   "--days",    "--links"};
+            "--fit",      "--most",   "--days",    "--links",
+            "--in",       "--offset",  "--section", "--source", "--old",
+            "--marks",    "--only-by", "--address", "--oauth-also", "--token-file",
+            "--sort"};
         bool text = false;  // after --
         for (int i = 1; i < argc; ++i) {
             std::string a = argv[i];
@@ -127,6 +130,11 @@ std::string annotationColorValue(const std::string& spec);
 // names no file of this one and no address for it to fetch, and they tell no paths of its files.
 bool confined();
 void setConfined(bool on);
+
+// Who makes what is added while the commands run for a chat ("Claude"): notes and annotations say it
+// ("createdBy"), so that they are told from the user's own. Empty: the user.
+const std::string& author();
+void setAuthor(std::string name);
 
 using CommandMap = std::map<std::string, std::function<int(on::Library&, Args&)>>;
 

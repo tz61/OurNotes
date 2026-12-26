@@ -5,6 +5,7 @@ add_library(ournotes_formats STATIC
     csljson.cpp
     formats.cpp
     http.cpp
+    latex_source.cpp
     metadata.cpp
     pdf_metadata.cpp
     ris.cpp

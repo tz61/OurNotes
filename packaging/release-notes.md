@@ -1,54 +1,53 @@
 ## What's new
 
-**Reading aloud on Android goes on in the background**
+This version is about chats that work with your library: Claude, and now ChatGPT and Gemini
+([mcp.md](https://github.com/tz61/OurNotes/blob/main/docs/mcp.md)).
 
-- With another app in front, or the screen off, a PDF is read on, as on an iPhone. A notification, the lock
-  screen and the buttons of headphones pause it, go on and end it
+**ChatGPT and Gemini**
 
-**Reading aloud with the page zoomed in**
+- They sign you in on a page of your own server (OAuth), with your password there or a sign-in link that
+  OurNotes makes. You say whether a chat may only read or also change things. It gets a token for these tools
+  alone, good for an hour and renewed; `ournotesd tokens` lists it and takes it back. Claude can sign in this
+  way too. It needs `--address` and two more paths passed on by the reverse proxy
 
-- The word that is said stays in the middle and the page glides along under it, instead of being fetched back
-  from the edge. That goes for each way by itself, and by the column the word is in, or the whole text where
-  lines go from side to side: a column that is seen as a whole does not move. Moved by hand, the page stays
-  for a while
+**Finding things in papers**
 
-**Less memory in the background**
+- `search_text`: which PDFs say something, on which page, with the sentences around it, in the whole library,
+  a collection or one paper. "Which of my papers report GPU-hours?" takes seconds, and a question about one
+  number some hundred tokens in place of ten thousand and more
+- Lists of items say when each was added, and are sorted by it if wanted: "What did I add in the last two weeks?"
+- `get_outline`: a paper's sections with their pages, and its figures and tables with the place where each is,
+  so that one goes into a note without looking for it first
+- `read_text` gives a section by its number, leaves out the references if wanted, and reads an arXiv paper's own
+  LaTeX: formulas can be copied from it, which a PDF's text garbles
 
-- iPhone 17, with a paper open, behind other apps: 49 MB, with the library open 41 MB (0.3.8: 127 MB). Apps
-  that hold much are the first the system ends. Reading aloud there holds no more than the page being read
-- macOS: what a PDF took goes back to the system when it is closed or the window minimised. After two
-  papers were read and closed: 181 MB (before: 306 MB)
-- Windows: a minimised window lets go of its pages as well: 134 MB of 294 MB. On all computers that is five
-  seconds after it was minimised, not twenty
-- Icons and the first pages in the lists take as many pixels as are seen, a seventh to a ninth of what they
-  took before: less memory in front as well, on phones and tablets of both kinds
+**Notes**
 
-**Ctrl+Tab through many PDFs**
+- A part of a note is changed by its words, and the rest stays to the letter. Notes are read as Markdown,
+  less than half as long as before
+- A new note is checked: formulas that OurNotes cannot draw, pictures that are missing, a link to it
+- Markdown: lists in lists, lists with blank lines between their entries, quotes of several lines
 
-- After a restart each PDF was opened as its tab was passed, a tenth of a second of standing still for each:
-  now those passed by are not, only the one where it stops (3 to 8 ms for a tab, before: 82 to 154). A paper
-  with many annotations opens in about half the time
+**Links into OurNotes on computers**
 
-**Links from Claude open OurNotes on the phone**
+- A link that Claude, ChatGPT or Gemini gives to a paper, a page or a note opens in OurNotes on Linux, macOS and
+  Windows too, not only on phones: in the window that is open, or else OurNotes starts with it. On macOS and
+  Windows, start OurNotes once first
 
-- Claude's apps open no links but `https:` ones, so `ournotes://…` did nothing there. `ournotes-cli mcp --http`
-  now has a page that opens such a link in the app, and gives links by way of it (`--links`, see
-  [mcp.md](https://github.com/tz61/OurNotes/blob/main/docs/mcp.md#on-the-web-and-the-phone)). What a link leads to stays in the browser: neither the server nor a proxy
-  hears of it
+**Whose it is**
 
-**Mended**
+- Notes and annotations made by a chat say so ("Claude" beside the page in the list of annotations, on computers
+  and phones). A chat deletes only its own annotations, unless you ask for yours to go
+- What a chat added can be undone as well: it goes to the trash
+- Several passages are marked at once; items are marked as related
 
-- iPhone, iPad and Mac: some Chinese, Japanese and accented letters were cut in two at the end of a note's
-  title and in other places where spaces are taken off
-- iPhone, iPad and Mac: *Storage* said that hardly any space was free where the system still had plenty that it
-  uses for caches meanwhile (7 GB of an iPhone's 102). Sizes are counted there, and on Android, as the
-  system's settings count them
-- Computer: with the interface at 150 % and other scales between whole ones, a page zoomed in far could have
-  thin light lines across it, seen best while it glides along with what is read aloud
-- Computer: Preferences closed while a voice was being tried ended the program
-- Phone and tablet: *Settings* opened late, half a second on an older Android phone
+**On your server**
 
-For the links, `ournotes-cli` is to be updated on the server; `ournotesd` is as it was.
+- The text of all PDFs is read ahead, so that they can be searched, and arXiv's LaTeX is fetched: shortly
+  after a paper was added on any device. 287 PDFs took six minutes and 60 MB on a small server
+
+The same is there on the command line: `ournotes-cli find`, `outline`, `text --section`, `text --source latex`,
+`edit-note --old`. For chats on the web, `ournotes-cli` is to be updated on the server; `ournotesd` is as it was.
 
 ## Downloads
 

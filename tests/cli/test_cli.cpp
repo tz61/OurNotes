@@ -1322,16 +1322,20 @@ TEST_CASE("cli: mcp: what is too long for one answer comes in parts, of whole en
     auto small = note(1000, "small"), middle = note(28000, "middle");
     auto two = Json::parse(one("get_item", Json{{"key", book}}));
     REQUIRE(two["notes"].size() == 2);
-    CHECK(two["notes"][1].contains("text"));
+    CHECK(two["notes"][1].contains("markdown"));
     auto large = note(50000, "large");
     auto three = Json::parse(one("get_item", Json{{"key", book}}));
     REQUIRE(three["notes"].size() == 3);
     for (auto& n : three["notes"]) {
-        CHECK_FALSE(n.contains("text"));
-        CHECK(n.contains("html") == (n["key"] != large));
+        CHECK(n.contains("markdown") == (n["key"] != large));
         CHECK(n.contains("left_out") == (n["key"] == large));
     }
-    CHECK(jstr(Json::parse(one("get_item", Json{{"key", large}}))["item"], "note").size() > 50000);
+    CHECK(jstr(Json::parse(one("get_item", Json{{"key", large}}))["item"], "markdown").size() > 50000);
+    auto html = Json::parse(one("get_item", Json{{"key", book}, {"notes", "html"}}));
+    for (auto& n : html["notes"]) {
+        CHECK_FALSE(n.contains("text"));  // (the HTML has it)
+        CHECK(n.contains("html") == (n["key"] != large));
+    }
 
     // an export: whole entries, each once; and what fits is as it was
     for (auto [format, start] : {std::pair<std::string, std::string>{"bibtex", "@article{"}, {"ris", "TY  - "}}) {
@@ -1491,13 +1495,13 @@ TEST_CASE("cli: mcp: notes, fields, tags and collections changed with --write, a
     CHECK(!e1);
     auto notes = lib.children(mine, paper, "note");
     REQUIRE(notes.size() == 1);
-    CHECK(jstr(notes[0], "key") == trim(noteKey));
+    CHECK(noteKey.find(jstr(notes[0], "key") + "\n[") == 0);  // (and a link to it)
     CHECK(jstr(notes[0], "note").find("--json is not an option here") != std::string::npos);
-    CHECK(lib.changedBy(mine, "item", trim(noteKey)) == "ournotes-cli mcp");
+    CHECK(lib.changedBy(mine, "item", jstr(notes[0], "key")) == "ournotes-cli mcp");
 
     auto [dash, e2] = answer(r[1]);  // a note of its own: "-" is its text, not "read standard input"
     CHECK(!e2);
-    auto standalone = lib.item(mine, trim(dash));
+    auto standalone = lib.item(mine, dash.substr(0, 8));
     REQUIRE(standalone);
     CHECK(jstr(*standalone, "note").find("-") != std::string::npos);
     CHECK(jstr(*standalone, "note").find("from standard input") == std::string::npos);
@@ -1534,14 +1538,14 @@ TEST_CASE("cli: mcp: coloured notes, in Markdown or as their HTML, kept as the a
                                                     "<span style=\"color: #2ea8e5\">**blue = key**</span>"}}),
                   // a Markdown note that begins with a colour is Markdown still
                   call(2, "add_note", Json{{"item_key", paper}, {"text", red + "first</span> and **bold**"}}),
-                  call(3, "get_item", Json{{"key", note}}),
+                  call(3, "get_item", Json{{"key", note}, {"notes", "html"}}),
                   call(4, "edit_note", Json{{"note_key", note}, {"format", "html"},
                                             {"text", replaceAll(mineHtml, "moves", "moves to Q's output")}}),
                   call(5, "edit_note", Json{{"note_key", note}, {"format", "rtf"}, {"text", "x"}}),
                   call(6, "add_note", Json{{"item_key", paper}, {"format", "markdown"}, {"text", "<p>not HTML</p>"}})},
                  true);
     REQUIRE(r.size() == 6);
-    auto noteHtml = [&](const Json& reply) { return jstr(*lib.item(mine, trim(answer(reply).first)), "note"); };
+    auto noteHtml = [&](const Json& reply) { return jstr(*lib.item(mine, answer(reply).first.substr(0, 8)), "note"); };
     auto first = noteHtml(r[0]);
     CHECK(first.find("<h1>Colours</h1>") != std::string::npos);
     CHECK(first.find(red + "red = risk</span>") != std::string::npos);
@@ -1594,7 +1598,7 @@ TEST_CASE("cli: mcp: annotations deleted, and only annotations, each told what i
     auto r = mcp(cli,
                  {Json{{"jsonrpc", "2.0"}, {"id", 1}, {"method", "tools/list"}},
                   call(2, "trash_items", Json{{"keys", Json::array({one})}}),  // no trash for annotations
-                  call(3, "delete_annotations", Json{{"keys", Json::array({one, two})}})},
+                  call(3, "delete_annotations", Json{{"keys", Json::array({one, two})}, {"users_own", true}})},
                  true);
     REQUIRE(r.size() == 3);
     bool listed = false;
@@ -1705,4 +1709,200 @@ TEST_CASE("cli: replace-file: annotations, links and page stay; what no longer f
     CHECK(std::get<0>(run({"replace-file", pdf})) == 1);
     CHECK(std::get<0>(run({"replace-file", linked, pathString(three)})) == 1);
     CHECK(jstr(*lib.item(mine, pdf), "md5") == md5);
+}
+
+TEST_CASE("cli: a paper's outline, a section of it, words in it and in all of them")
+{
+    Cli cli;
+    auto& lib = cli.lib;
+    auto mine = lib.defaultLibrary();
+    std::vector<PdfTextLine> one = {{72, 80, "1 INTRODUCTION"}}, two = {{72, 80, "2.1 Data"}};
+    for (int i = 0; i < 8; ++i)
+        one.push_back({72, 110.0 + 14 * i, "A line of the introduction that goes on to the end of it here, number " + std::to_string(i) + "."});
+    one.push_back({72, 300, "2 METHOD"});
+    one.push_back({72, 330, "It took about 144 GPU-hours to train the policy on one card, as is said."});
+    for (int i = 0; i < 4; ++i)
+        two.push_back({72, 110.0 + 14 * i, "The data are recorded by hand and are what the policy is trained with."});
+    two.push_back({72, 200, "REFERENCES"});
+    for (int i = 0; i < 6; ++i)
+        two.push_back({72, 220.0 + 14 * i, "[" + std::to_string(i + 1) + "] A. Author. A paper of GPU things. In Proceedings of it, 2020."});
+    auto file = cli.dir.path / "paper.pdf";
+    writeTextPdf(file, {one, two});
+    auto paper = jstr(lib.createItem(mine, Json{{"itemType", "journalArticle"}, {"title", "The Paper"}, {"date", "2025"}, {"creators", Json::array({Json{{"creatorType", "author"}, {"lastName", "Smith"}, {"firstName", "A"}}})}}), "key");
+    auto pdf = jstr(lib.importAttachment(mine, file, paper), "key");
+    auto other = jstr(lib.createItem(mine, Json{{"itemType", "journalArticle"}, {"title", "Another"}}), "key");
+    writeSamplePdf(cli.dir.path / "other.pdf");
+    lib.importAttachment(mine, cli.dir.path / "other.pdf", other);
+
+    // not read yet: that is said; `index` reads them
+    auto before = cli.run({"find", "GPU hours"}).second;
+    CHECK(before.find("0 of 2 PDFs") == 0);
+    CHECK(before.find("2 of them have not been read yet") != std::string::npos);
+    CHECK(cli.run({"index"}).second.find("2 documents indexed, 0 already") != std::string::npos);
+    CHECK(cli.run({"index"}).second.find("0 documents indexed, 2 already") != std::string::npos);
+    // (an outline of another version is made anew)
+    for (auto& e : fs::directory_iterator(lib.dataDir() / "papers"))
+        if (startsWith(pathString(e.path().filename()), "outline-"))
+            writeFileAtomic(e.path(), Json{{"form", 0}}.dump());
+    CHECK(cli.run({"index"}).second.find("2 documents indexed, 0 already") != std::string::npos);
+    auto found = cli.run({"find", "gpu hours"}).second;
+    INFO(found);
+    CHECK(found.find("1 of 2 PDFs") == 0);
+    CHECK(found.find(paper + "  The Paper (Smith, 2025): 1 place\n[page 1] ") != std::string::npos);
+    CHECK(found.find("144 GPU-hours") != std::string::npos);
+    CHECK(found.find("not been read") == std::string::npos);
+    auto j = cli.json({"find", "GPU", "--in", paper, "--json"});
+    const auto total = j["total"].get<int>();
+    CHECK(total >= 2);
+    CHECK(j["places"][0]["page"] == 1);
+    CHECK(j["places"][1]["page"] == 2);
+    CHECK(cli.run({"find", "GPU", "--in", paper, "--limit", "1"}).second.find(std::to_string(total) + " places; 1-1 here, next_offset: 1\n") == 0);
+    CHECK(cli.run({"find", "GPU", "--in", paper, "--offset", "1"}).second.find("[page 2]") != std::string::npos);
+    CHECK(cli.run({"find", "GPU banana", "--in", paper}).second.find("banana (0) gpu (") != std::string::npos);
+    CHECK(cli.run({"find", "GPU data", "--in", pdf}).second.find("near each other") != std::string::npos);
+    lib.createCollection(mine, "Empty");
+    CHECK(cli.run({"find", "GPU", "--collection", "Empty"}).second.find("0 of 0 PDFs") == 0);
+    CHECK(cli.run({"find", " "}).first == 1);
+    auto note = trim(cli.run({"add-note", paper, "One line.\n\nWith a banana in it."}).second);
+    CHECK(cli.run({"find", "banana", "--in", note}).second.find("With a banana") != std::string::npos);
+
+    auto outline = cli.json({"outline", paper, "--json"});
+    CHECK(outline["pages"] == 2);
+    REQUIRE(outline["sections"].size() == 4);
+    CHECK(outline["sections"][2]["number"] == "2.1");
+    CHECK(outline["sections"][2]["page"] == 2);
+    CHECK(cli.run({"outline", pdf}).second.find("2 METHOD  p. 1\n  2.1 Data  p. 2\n") != std::string::npos);
+    auto section = cli.run({"text", paper, "--section", "2"}).second;
+    INFO(section);
+    CHECK(section.find("[page 1]\n2 METHOD") == 0);
+    CHECK(section.find("recorded by hand") != std::string::npos);
+    CHECK(section.find("introduction") == std::string::npos);
+    CHECK(section.find("REFERENCES") == std::string::npos);
+    CHECK(cli.run({"text", paper, "--section", "data"}).second.find("[page 2]\n2.1 Data") == 0);
+    auto wrong = cli.run({"text", paper, "--section", "7"});
+    CHECK(wrong.first == 1);
+    CHECK(wrong.second.find("It has: 1 INTRODUCTION; 2 METHOD") != std::string::npos);
+    auto without = cli.run({"text", paper, "--no-references"}).second;
+    CHECK(without.find("[the list of references, page 2, is left out]") != std::string::npos);
+    CHECK(without.find("Proceedings") == std::string::npos);
+    CHECK(without.find("recorded by hand") != std::string::npos);
+    CHECK(cli.run({"text", paper}).second.find("Proceedings") != std::string::npos);
+    // no arXiv ID: the PDF's text, and that is said
+    auto latex = cli.run({"text", paper, "--source", "latex", "--section", "2"}).second;
+    CHECK(latex.find("(no LaTeX: the item has no arXiv ID") == 0);
+    CHECK(latex.find("144 GPU-hours") != std::string::npos);
+    // with one, and its source kept already
+    lib.updateItem(mine, paper, [](Json& d) { d["url"] = "https://arxiv.org/abs/2601.00001"; });
+    fs::create_directories(lib.dataDir() / "papers" / "arxiv");
+    writeFileAtomic(lib.dataDir() / "papers" / "arxiv" / "2601.00001.json",
+                    Json{{"files", {{"a.tex", "\\documentclass{a}\\newcommand{\\s}{S}\\begin{document}\\section{Introduction}I.\\section{Method}$\\s$\\end{document}"}}}}.dump());
+    auto list = cli.run({"text", paper, "--source", "latex"}).second;
+    CHECK(list.find("2 Method  (p. 1, ") != std::string::npos);
+    latex = cli.run({"text", paper, "--source", "latex", "--section", "method"}).second;
+    CHECK(latex.find("% arXiv 2601.00001, section 2 Method (in the PDF: p. 1)\n") == 0);
+    CHECK(latex.find("\\newcommand{\\s}{S}\n\n\\section{Method}$\\s$") != std::string::npos);
+    // several links at once
+    auto links = cli.run({"link", paper, "--page", "1,2", "--markdown"}).second;
+    CHECK(links.find("page=1)\n") != std::string::npos);
+    CHECK(links.find("page=2)\n") != std::string::npos);
+    CHECK(cli.run({"link", paper, "--page", "1,9"}).first == 1);
+}
+
+TEST_CASE("cli: mcp: a part of a note changed, several marks at once, and whose they are")
+{
+    Cli cli;
+    auto& lib = cli.lib;
+    auto mine = lib.defaultLibrary();
+    auto paper = jstr(lib.createItem(mine, Json{{"itemType", "journalArticle"}, {"title", "Paper"}}), "key");
+    auto other = jstr(lib.createItem(mine, Json{{"itemType", "journalArticle"}, {"title", "Other"}}), "key");
+    writeSamplePdf(cli.dir.path / "one.pdf");
+    auto pdf = jstr(lib.importAttachment(mine, cli.dir.path / "one.pdf", paper), "key");
+    auto one = [&](const std::string& tool, const Json& arguments, bool wrong = false) {
+        auto [text, error] = answer(mcp(cli, {call(1, tool, arguments)}, true)[0]);
+        INFO(tool, ": ", text);
+        CHECK(error == wrong);
+        return text;
+    };
+    auto said = one("add_note", Json{{"item_key", paper}, {"text", "# A\n\n**Key**: $x^2$ and $\\bm{y}$.\n\nThe end."}});
+    auto note = said.substr(0, 8);
+    CHECK(said.find("[A](ournotes://item/") != std::string::npos);
+    CHECK(said.find("2 formulas, 0 pictures; to be mended:") != std::string::npos);
+    CHECK(said.find("\\boldsymbol") != std::string::npos);
+    CHECK(jstr(*lib.item(mine, note), "createdBy") == "Claude");
+    CHECK(one("read_text", Json{{"key", note}}) == "# A\n\n**Key**: $x^2$ and $\\bm{y}$.\n\nThe end.\n");
+    said = one("edit_note", Json{{"note_key", note}, {"old_text", "$\\bm{y}$"}, {"text", "$\\boldsymbol{y}$"}});
+    CHECK(said.find("nothing wrong was found") != std::string::npos);
+    CHECK(jstr(*lib.item(mine, note), "note") == "<div data-schema-version=\"9\"><h1>A</h1><p><strong>Key</strong>: <span class=\"math\">$x^2$</span> and "
+                                                 "<span class=\"math\">$\\boldsymbol{y}$</span>.</p><p>The end.</p></div>");
+    one("edit_note", Json{{"note_key", note}, {"old_text", "<p>The end.</p>"}, {"text", "<p>It ends.</p>"}, {"format", "html"}});
+    CHECK(jstr(*lib.item(mine, note), "note").find("<p>It ends.</p>") != std::string::npos);
+    one("edit_note", Json{{"note_key", note}, {"old_text", "not there"}, {"text", "x"}}, true);
+    one("edit_note", Json{{"note_key", note}, {"text", ""}}, true);
+    auto item = Json::parse(one("get_item", Json{{"key", paper}}));
+    REQUIRE(item["notes"].size() == 1);
+    CHECK(item["notes"][0]["markdown"] == "# A\n\n**Key**: $x^2$ and $\\boldsymbol{y}$.\n\nIt ends.");
+    CHECK(item["notes"][0]["createdBy"] == "Claude");
+    CHECK_FALSE(item["notes"][0].contains("html"));
+    CHECK(Json::parse(one("get_item", Json{{"key", paper}, {"notes", "html"}}))["notes"][0].contains("html"));
+
+    auto marks = one("annotate_pdf", Json{{"key", paper}, {"marks", Json::array({Json{{"quote", "Hello World"}, {"color", "red"}, {"comment", "greets"}},
+                                                                                 Json{{"quote", "nowhere in it"}},
+                                                                                 Json{{"type", "area"}, {"page", 1}, {"area", {10, 10, 200, 100}}}})}});
+    CHECK(marks.find("mark 2 was not made: no \"nowhere in it\"") != std::string::npos);
+    auto all = lib.annotations(mine, pdf);
+    REQUIRE(all.size() == 2);
+    for (auto& a : all) {
+        CHECK(jstr(a, "createdBy") == "Claude");
+        CHECK(marks.find(jstr(a, "key")) != std::string::npos);
+    }
+    one("annotate_pdf", Json{{"key", paper}, {"marks", Json::array({Json{{"quote", "nowhere"}}})}}, true);
+    one("annotate_pdf", Json{{"key", paper}, {"marks", Json::array({"x"})}}, true);
+    // the user's own is not deleted with them, unless that is said
+    auto own = trim(cli.run({"annotate", pdf, "--quote", "second line"}).second);
+    CHECK_FALSE(lib.item(mine, own)->contains("createdBy"));
+    auto refused = one("delete_annotations", Json{{"keys", Json::array({jstr(all[0], "key"), own})}}, true);
+    CHECK(refused.find("nothing was deleted") == 0);
+    CHECK(refused.find(own) != std::string::npos);
+    CHECK(lib.item(mine, jstr(all[0], "key")));
+    one("delete_annotations", Json{{"keys", Json::array({jstr(all[0], "key")})}});
+    CHECK_FALSE(lib.item(mine, jstr(all[0], "key")));
+    one("delete_annotations", Json{{"keys", Json::array({own})}, {"users_own", true}});
+    CHECK_FALSE(lib.item(mine, own));
+
+    one("add_related", Json{{"key", paper}, {"keys", Json::array({other})}});
+    CHECK(lib.relatedKeys(mine, other) == std::vector<std::string>{paper});
+    one("add_related", Json{{"key", paper}, {"keys", Json::array({other})}, {"remove", true}});
+    CHECK(lib.relatedKeys(mine, other).empty());
+    CHECK(one("get_link", Json{{"key", paper}, {"pages", {1}}}).find("page=1") != std::string::npos);
+    // another program that speaks this is called by its name
+    mcp(cli, {Json{{"jsonrpc", "2.0"}, {"id", 1}, {"method", "initialize"}, {"params", Json{{"clientInfo", Json{{"name", "Other Chat"}}}}}},
+              call(2, "add_note", Json{{"item_key", other}, {"text", "Hi"}})}, true);
+    CHECK(jstr(lib.children(mine, other, "note")[0], "createdBy") == "Other Chat");
+}
+
+TEST_CASE("cli: items by when they were added, changed or appeared")
+{
+    Cli cli;
+    auto& lib = cli.lib;
+    auto mine = lib.defaultLibrary();
+    auto second = lib.createLibrary("Second");
+    auto item = [&](int64_t id, const char* title, const char* date, const char* added) {
+        return jstr(lib.createItem(id, Json{{"itemType", "journalArticle"}, {"title", title}, {"date", date}, {"dateAdded", added}, {"dateModified", added}}), "key");
+    };
+    auto b = item(mine, "b", "2020", "2026-12-01T10:00:00Z"), a = item(second, "A", "2024", "2026-12-03T10:00:00Z"), c = item(mine, "C", "2022-05", "2026-11-01T10:00:00Z");
+    auto order = [&](const std::string& sort) {
+        std::vector<std::string> keys;
+        for (auto& i : cli.json({"items", "--json", "--sort", sort}))
+            keys.push_back(jstr(i, "key"));
+        return keys;
+    };
+    CHECK(order("added") == std::vector<std::string>{a, b, c});
+    CHECK(order("date") == std::vector<std::string>{a, c, b});
+    CHECK(order("title") == std::vector<std::string>{a, b, c});
+    CHECK(cli.json({"items", "--json", "--sort", "added"})[0]["dateAdded"] == "2026-12-03T10:00:00Z");
+    CHECK(cli.run({"items", "--sort", "added"}).second.find("  added 2026-12-03\n") != std::string::npos);
+    CHECK(cli.run({"items", "--sort", "size"}).first == 1);
+    auto first = Json::parse(answer(mcp(cli, {call(1, "search_items", Json{{"sort", "added"}, {"limit", 1}})})[0]).first);
+    CHECK(first["items"][0]["key"] == a);
+    CHECK(first["total"] == 3);
 }

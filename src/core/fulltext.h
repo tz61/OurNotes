@@ -27,6 +27,7 @@ public:
     void clear();
     std::string text(int64_t lib, const std::string& key);
     int count(int64_t lib);
+    std::set<std::string> keys(int64_t lib);  // of those that were read
 
     // Attachment keys whose text matches all tokens (as produced by on::searchTokens).
     std::set<std::string> search(int64_t lib, const std::vector<std::string>& tokens);

@@ -602,6 +602,15 @@ std::vector<Json> Library::items(int64_t lib, const std::vector<std::string>& ke
     return out;
 }
 
+std::set<std::string> Library::allKeys(int64_t lib)
+{
+    std::set<std::string> out;
+    auto st = db_.query("SELECT key FROM items WHERE library_id=?", lib);
+    while (st.step())
+        out.insert(st.str(0));
+    return out;
+}
+
 std::vector<Json> Library::allItems(int64_t lib, bool includeTrashed)
 {
     std::vector<Json> out;

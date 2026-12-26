@@ -50,11 +50,17 @@ Reading:
   libraries [--json]                list libraries
   collections [--library L] [--json]
   items [--collection C | --library L] [--search TEXT] [--mode quick|all|everything]
-        [--tag T,T] [--unfiled | --trash] [--json]
+        [--tag T,T] [--unfiled | --trash] [--sort added|modified|date|title] [--json]
                                     list top-level items (all libraries)
   show KEY [--json]                 an item as JSON (--json: with its notes and attachments)
-  text KEY [--from P] [--pages N]   a PDF's text (an item's PDF, or an attachment's), or a note's;
-                                    N pages from page P
+  text KEY [--from P] [--pages N | --section S] [--no-references] [--source latex] [--markdown]
+                                    a PDF's text (an item's PDF, or an attachment's), or a note's;
+                                    N pages from page P, or a section by its number or title;
+                                    --source latex: arXiv's LaTeX of it; --markdown: of a note
+  outline KEY [--json]              a PDF's sections, figures and tables, and where they are
+  find TEXT [--in KEY | --collection C | --library L] [--limit N] [--offset N] [--json]
+                                    where words stand in the PDFs' text: papers and pages, with
+                                    the sentences around them (in all that are indexed)
   annotations KEY [--json]          the highlights and comments in an item's PDFs
   types [TYPE] [--json]             item types; a type's fields and kinds of authors
   tags [--library L] [--json]       tags, how many items have each, their colours
@@ -62,7 +68,7 @@ Reading:
                                     how long PDFs were read, by day and paper (the last 7 days;
                                     of one paper, all the time)
   related KEY [--json]              the items related to an item
-  link KEY [--page N] [--quote TEXT] [--markdown | --html | --json]
+  link KEY [--page N[,N...]] [--quote TEXT] [--markdown | --html | --json]
                                     a link that opens an item, a note, a PDF at a page or an
                                     annotation in the app (ournotes://...); --markdown: as
                                     a note's reference, such as (Smith, 2020, p. 3)
@@ -95,6 +101,8 @@ Notes and attachments:
   edit-note NOTE [TEXT|-] [--append]
                                     replace (or add to) a note's text; ![what](picture.png)
                                     in Markdown puts a picture in (a file, web address, data:)
+  edit-note NOTE --old TEXT [NEW|-] these words of its Markdown (once in it) by others; the rest
+                                    of the note stays as it is
   add-image NOTE PICTURE... [--row] [--caption TEXT] [--width PX | --height PX]
                                     pictures at the end of a note, each on a line of its
                                     own or side by side (--row), a caption under them
@@ -117,6 +125,7 @@ Annotations (KEY: a PDF, or the item it is under; X,Y: points from the page's to
   annotate KEY --type image --rect X0,Y0,X1,Y1 [--page N]
   annotate KEY --type ink --ink "X,Y X,Y ...[;X,Y X,Y ...]" [--page N]
        ... [--color C] [--comment TEXT] [--tags T,T]
+  annotate KEY --marks JSON|-       several: [{"quote": "...", "page": 3, "comment": "..."}, ...]
   annotation KEY [--comment T] [--color C] [--quote T] [--tags T,T]
                  [--rect X0,Y0,X1,Y1 | --at X,Y] [--font-size N]
                                     show, change, move or resize one (delete: delete KEY --yes)
@@ -150,7 +159,8 @@ Import and export:
   cite [KEY...] [--style apa|ieee|...] [--in-text] [--html] [--collection C]
   import-zotero [ZOTERO_DIR] [--hardlink | --no-files] [--no-trash]
                                     import (or update from) a Zotero data directory
-  index [--rebuild]                 build the full-text index of PDF attachments
+  index [--rebuild] [--latex]       read the PDFs' text and outlines, for searching (--latex:
+                                    and fetch arXiv's LaTeX of those that are there)
 
 Sync and settings:
   targets                           list sync targets (* = active)
@@ -175,9 +185,11 @@ For a chat with Claude (or another MCP client):
   mcp [--write]                     a Model Context Protocol server on standard input and
                                     output: tools to search and read the library (--write:
                                     and to change it); see docs/mcp.md
-  mcp --http [HOST:]PORT --server URL [--insecure] [--links URL] --data-dir DIR
-                                    the same over HTTP, beside an ournotesd server, for Claude
-                                    on the web and the phone: reading, and adding to it
+  mcp --http [HOST:]PORT --server URL [--insecure] [--address URL [--oauth-also HOST,...]]
+      [--links URL] [--token-file FILE | --no-reading-ahead] --data-dir DIR
+                                    the same over HTTP, beside an ournotesd server, for Claude,
+                                    ChatGPT and Gemini on the web and the phone (--address: this
+                                    server's own, for signing in with OAuth)
 
 The data directory defaults to the one configured in the desktop app
 (~/OurNotes unless changed); OURNOTES_DATA_DIR overrides it.

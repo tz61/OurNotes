@@ -101,6 +101,8 @@
 #include "gui/main_window.h"
 #include "gui/items_model.h"
 #include "gui/metadata_progress.h"
+#include "core/note_markdown.h"
+#include "gui/link_handler.h"
 #include "gui/math_render.h"
 #include "gui/math_text.h"
 #include "gui/note_editor.h"
@@ -14832,4 +14834,84 @@ TEST_CASE("preferences: how fast PDFs are read aloud")
     box->setCurrentText(ReadAloud::speedName(1.5));
     CHECK(reader.speed() == 1.5);
     CHECK(told == 1);
+}
+
+extern const unsigned char on_tex_commands[];
+extern const std::size_t on_tex_commands_size;
+
+TEST_CASE("formulas: what the check without drawing knows is what is drawn")
+{
+    auto check = [](const std::string& tex) {
+        auto p = formulaProblems("<p><span class=\"math\">$" + htmlEscape(tex) + "$</span></p>");
+        return p.empty() ? std::string() : p[0];
+    };
+    auto drawn = [](const std::string& tex) { return renderMath(QString::fromStdString(tex), true, 16, Qt::black, 1); };
+    // (a command that it does not know is drawn as its name in red, in a formula that is black)
+    auto red = [](const MathImage& m) {
+        for (int y = 0; y < m.image.height(); ++y)
+            for (int x = 0; x < m.image.width(); ++x)
+                if (auto c = m.image.pixelColor(x, y); c.alpha() > 100 && c.red() > 120 && c.green() < 60 && c.blue() < 60)
+                    return true;
+        return false;
+    };
+    for (auto tex : {"x^2", "\\frac{a}{b}", "\\begin{aligned} a &= b \\\\ c &= d \\end{aligned}", "\\begin{cases} a & b \\\\ c & d \\end{cases}",
+                     "\\left( \\frac{a}{b} \\right)", "\\mathbb{E}_{x \\sim p}[f(x)]", "\\operatorname{softmax}(z)", "\\lVert x \\rVert_2", "\\boldsymbol{x}",
+                     "\\underbrace{a}_{b}", "\\text{if } x", "\\begin{bmatrix} 1 & 2 \\end{bmatrix}"}) {
+        CAPTURE(tex);
+        CHECK(check(tex).empty());
+        CHECK(drawn(tex).ok);
+        CHECK_FALSE(red(drawn(tex)));
+    }
+    for (auto tex : {"\\bm{x}", "\\nosuchthing", "\\begin{align*} a \\end{align*}", "\\mathbbm{1}", "a \\coloneqq b", "\\frac{a}{b", "\\label{x} a"}) {
+        CAPTURE(tex);
+        CHECK_FALSE(check(tex).empty());
+        CHECK((!drawn(tex).ok || red(drawn(tex))));
+    }
+    // each command of the list is one that is known (some want something after them, and say that)
+    const std::string all((const char*)on_tex_commands, on_tex_commands_size);
+    int count = 0;
+    for (auto& name : split(all.substr(0, all.find('\n')), ' ')) {
+        auto m = drawn("\\" + name + "{a}{b}{c}");
+        INFO(name, ": ", m.error.toStdString());
+        static const std::set<std::string> coloured = {"color", "textcolor", "red", "begin", "end", "right"};  // (or want more than this)
+        if (m.ok && !coloured.count(name))
+            CHECK_FALSE(red(m));
+        ++count;
+    }
+    CHECK(count > 900);
+}
+
+TEST_CASE("a link clicked in another program goes to the OurNotes that is open")
+{
+    TempDir dir;
+    const QString link = "ournotes://item/zotero-user-1/ABCD2345?page=3";
+    CHECK(LinkHandler::isLink(link));
+    for (auto other : {"https://example.org", "ournotes://login?server=x", "/home/me/a.pdf", "ournotes:", ""})
+        CHECK_FALSE(LinkHandler::isLink(other));
+    CHECK_FALSE(LinkHandler::handOver({link}, dir.path / "data"));  // none is open
+    LinkHandler open(dir.path / "data");
+    QStringList came;
+    QObject::connect(&open, &LinkHandler::opened, [&](const QUrl& url) { came << url.toString(QUrl::FullyEncoded); });
+    // from another program (here another thread: it waits for the answer)
+    auto handOver = [&](const QStringList& links, const fs::path& data) {
+        std::atomic<int> took{-1};
+        std::thread t([&] { took = LinkHandler::handOver(links, data); });
+        for (int i = 0; i < 500 && took < 0; ++i)
+            QTest::qWait(10);
+        t.join();
+        QTest::qWait(20);
+        return took == 1;
+    };
+    CHECK(handOver({link}, dir.path / "data"));
+    CHECK(came == QStringList{link});
+    CHECK_FALSE(handOver({link}, dir.path / "another"));  // (another library's)
+    CHECK(handOver({link, "https://example.org", link}, dir.path / "data"));
+    CHECK(came.size() == 3);  // (what is no link is passed over)
+    {
+        LinkHandler second(dir.path / "data");  // a second window of the same library leaves them to the first
+        CHECK(handOver({link}, dir.path / "data"));
+        CHECK(came.size() == 4);
+    }
+    CHECK(handOver({link}, dir.path / "data"));
+    CHECK(came.size() == 5);
 }

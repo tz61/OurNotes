@@ -934,7 +934,7 @@ namespace {
 // fz_new_derived_device() hands out raw zeroed memory, so the containers live outside.
 struct ImageBoxDevice {
     fz_device super;
-    std::vector<fz_rect>* boxes;
+    std::vector<fz_rect>* boxes;  // of images; of paths, when it is those that are asked for
     std::vector<fz_rect>* clips;  // each entry: the intersection of all clips so far
     int tiles;                    // inside a pattern
     int masking;                  // drawing a soft mask, not the page
@@ -993,9 +993,38 @@ void ibFillImage(fz_context*, fz_device* dev, fz_image*, fz_matrix ctm, float al
         d->boxes->push_back(r);
 }
 
+void ibPath(fz_device* dev, fz_rect r)
+{
+    auto* d = ib(dev);
+    if (d->tiles > 0 || d->masking > 0)
+        return;
+    // (a line has no height or width of its own)
+    r = fz_intersect_rect(fz_expand_rect(r, 0.25f), currentClip(d));
+    if (!fz_is_empty_rect(r))
+        d->boxes->push_back(r);
+}
+void ibFillPath(fz_context* ctx, fz_device* dev, const fz_path* path, int, fz_matrix ctm, fz_colorspace*, const float*, float alpha, fz_color_params)
+{
+    if (alpha > 0.02f)
+        ibPath(dev, fz_bound_path(ctx, path, nullptr, ctm));
+}
+void ibStrokePath(fz_context* ctx, fz_device* dev, const fz_path* path, const fz_stroke_state* stroke, fz_matrix ctm, fz_colorspace*, const float*,
+                  float alpha, fz_color_params)
+{
+    if (alpha > 0.02f)
+        ibPath(dev, fz_bound_path(ctx, path, stroke, ctm));
+}
+void ibFillShade(fz_context* ctx, fz_device* dev, fz_shade* shade, fz_matrix ctm, float, fz_color_params)
+{
+    ibPath(dev, fz_bound_shade(ctx, shade, ctm));
+}
+
 } // namespace
 
-std::vector<Rect> Document::imageRects(int n)
+std::vector<Rect> Document::imageRects(int n) { return boxesOn(n, false); }
+std::vector<Rect> Document::drawnRects(int n) { return boxesOn(n, true); }
+
+std::vector<Rect> Document::boxesOn(int n, bool paths)
 {
     auto* page = (fz_page*)loadPage(n);
     auto ctx = d_->ctx;
@@ -1021,7 +1050,13 @@ std::vector<Rect> Document::imageRects(int n)
         dev->end_mask = ibEndMask;
         dev->begin_tile = ibBeginTile;
         dev->end_tile = ibEndTile;
-        dev->fill_image = ibFillImage;
+        if (paths) {
+            dev->fill_path = ibFillPath;
+            dev->stroke_path = ibStrokePath;
+            dev->fill_shade = ibFillShade;
+        } else {
+            dev->fill_image = ibFillImage;
+        }
         fz_run_page_contents(ctx, page, dev, fz_identity, nullptr);
         fz_close_device(ctx, dev);
     }
@@ -1195,6 +1230,20 @@ std::vector<Link> Document::links(int n)
     return out;
 }
 
+// "REFERENCES", "VII. References", "R EFERENCES" (small capitals, spaced apart in the text)
+bool isReferencesHeading(const PageText& text, const TextLine& line)
+{
+    if (line.count > 40)
+        return false;
+    std::string letters;
+    for (int i = line.first; i < line.first + line.count; ++i)
+        if (uint32_t c = text.chars[i].c; c < 128 && ascii::isalpha((int)c))
+            letters += (char)ascii::tolower((int)c);
+    letters.erase(0, letters.find_first_not_of("ivx"));  // (a section's number)
+    return letters == "references" || letters == "bibliography" || letters == "referencesandnotes" ||
+           letters == "literaturecited";
+}
+
 // --- citations -------------------------------------------------------------------------------
 
 // A paper's "[12]" that its PDF does not link (many have no such links, or for their figures
@@ -1222,20 +1271,6 @@ int readNumber(const std::vector<TextChar>& chars, int& i, int end)
         if (i - from < 5)
             n = n * 10 + int(chars[i].c - '0');
     return i - from > 4 ? 0 : n;
-}
-
-// "REFERENCES", "VII. References", "R EFERENCES" (small capitals, spaced apart in the text)
-bool isReferencesHeading(const PageText& text, const TextLine& line)
-{
-    if (line.count > 40)
-        return false;
-    std::string letters;
-    for (int i = line.first; i < line.first + line.count; ++i)
-        if (uint32_t c = text.chars[i].c; c < 128 && ascii::isalpha((int)c))
-            letters += (char)ascii::tolower((int)c);
-    letters.erase(0, letters.find_first_not_of("ivx"));  // (a section's number)
-    return letters == "references" || letters == "bibliography" || letters == "referencesandnotes" ||
-           letters == "literaturecited";
 }
 
 // The number of an entry of a list of references that a line begins with, or 0: "[12]", or

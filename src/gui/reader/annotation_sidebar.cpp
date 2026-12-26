@@ -239,10 +239,13 @@ void AnnotationCard::refresh()
     bool external = jbool(data_, "annotationIsExternal");
     QString page = jqs(data_, "annotationPageLabel");
     bool picture = type == "image" && !jstr(data_, "annotationPicture").empty();
+    // (who made it, where it was not the user: a chat that was given the library)
+    const QString by = jqs(data_, "createdBy").left(40);
     header_->setText(QString("<span style=\"color:%1\">■</span> %2 &nbsp;<small>%3</small>%4")
                          .arg(color.name(), (picture ? tr("Picture") : typeName(type)).toHtmlEscaped(),
                               page.isEmpty() ? QString() : tr("Page %1").arg(page.toHtmlEscaped()),
-                              external ? " <small>(" + tr("in file") + ")</small>" : QString()));
+                              (external ? " <small>(" + tr("in file") + ")</small>" : QString()) +
+                                  (by.isEmpty() ? QString() : " &nbsp;<small>· " + by.toHtmlEscaped() + "</small>")));
     auto text = jqs(data_, "annotationText");
     text_->setVisible(!text.isEmpty());
     text_->setText("<i>" + text.toHtmlEscaped() + "</i>");

@@ -1,0 +1,10 @@
+[Desktop Entry]
+Type=Application
+Name=OurNotes
+Comment=Opens links into an OurNotes library (ournotes://item/...)
+Exec=ournotes %u
+Icon=ournotes
+Terminal=false
+NoDisplay=true
+StartupNotify=true
+MimeType=x-scheme-handler/ournotes;

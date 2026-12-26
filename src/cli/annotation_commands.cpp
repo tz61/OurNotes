@@ -245,12 +245,10 @@ Json tagList(const std::string& spec)
     return tags;
 }
 
-int cmdAnnotate(Library& lib, Args& args, Config& config)
+// One mark in a PDF, as the options say; its key
+std::string annotate(Library& lib, int64_t id, const Json& att, pdf::Document& pdf, const Args& args, Config& config)
 {
-    requirePositionals(args, 1);
-    auto [id, att] = pdfAttachment(lib, args);
-    requireEditable(lib, id);
-    auto doc = openPdf(lib, id, att);
+    auto* doc = &pdf;
     auto quote = args.option("--quote");
     auto type = args.option("--type", quote.empty() ? "" : "highlight");
     static const std::vector<std::string> types = {"highlight", "underline", "note", "text", "image", "ink"};
@@ -368,7 +366,51 @@ int cmdAnnotate(Library& lib, Args& args, Config& config)
     }
     data["annotationPageLabel"] = doc->pageLabel(p);
     data["annotationSortIndex"] = pdf::sortIndex(p, offset, (float)top);
-    std::cout << jstr(lib.createItem(id, data), "key") << "\n";
+    if (!author().empty())
+        data["createdBy"] = author();
+    return jstr(lib.createItem(id, data), "key");
+}
+
+int cmdAnnotate(Library& lib, Args& args, Config& config)
+{
+    requirePositionals(args, 1);
+    auto [id, att] = pdfAttachment(lib, args);
+    requireEditable(lib, id);
+    auto doc = openPdf(lib, id, att);
+    if (!args.flag("--marks")) {
+        std::cout << annotate(lib, id, att, *doc, args, config) << "\n";
+        return 0;
+    }
+    // several: [{"quote": "...", "page": 3, "type": "underline", "color": "red", "comment": "..."}, ...]
+    auto marks = Json::parse(args.option("--marks") == "-" ? contentFrom(args, 1) : args.option("--marks"), nullptr, false);
+    if (!marks.is_array() || marks.empty())
+        throw Error("--marks is a JSON list of marks: [{\"quote\": \"...\", \"page\": 3, \"color\": \"red\", \"comment\": \"...\"}, ...]");
+    int done = 0, n = 0;
+    std::string failed;
+    Library::BatchGuard batch(lib);
+    for (auto& m : marks) {
+        ++n;
+        try {
+            if (!m.is_object())
+                throw Error("not an object");
+            Args one = args;
+            one.options.clear();
+            for (auto& [name, value] : m.items()) {
+                static const std::set<std::string> known = {"quote", "page", "type", "color", "comment", "rect", "at", "tags", "font-size"};
+                if (!known.count(name))
+                    throw Error("a mark has no \"" + name + "\"");
+                if (value.is_string() ? !value.get<std::string>().empty() : value.is_number())
+                    one.options["--" + name] = value.is_string() ? value.get<std::string>() : value.dump();
+            }
+            std::cout << annotate(lib, id, att, *doc, one, config) << "\n";
+            ++done;
+        } catch (const std::exception& e) {
+            failed += "mark " + std::to_string(n) + " was not made: " + e.what() + "\n";
+        }
+    }
+    if (!done)
+        throw Error(trim(failed));
+    std::cout << failed;
     return 0;
 }
 

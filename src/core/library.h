@@ -185,6 +185,7 @@ public:
     std::optional<Json> item(int64_t lib, const std::string& key);
     std::vector<Json> items(int64_t lib, const std::vector<std::string>& keys);
     std::vector<Json> allItems(int64_t lib, bool includeTrashed = false);  // every type incl. annotations
+    std::set<std::string> allKeys(int64_t lib);  // of those, in the trash too
     // Insert a new item; assigns key/dateAdded/dateModified when missing.
     Json createItem(int64_t lib, Json data);
     // Insert or replace an object coming from an importer, keeping its own dates.
