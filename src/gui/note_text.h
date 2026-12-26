@@ -1,6 +1,7 @@
 #pragma once
 
 #include <QColor>
+#include <QFont>
 #include <QString>
 #include <QTextCursor>
 #include <QTextFormat>
@@ -27,6 +28,9 @@ void useCodeFont(QTextCharFormat& f);
 // pasted documents are evened out as well, as their own margins win over it.
 QString noteStyleSheet();
 void noParagraphSpacing(QTextDocument* doc);
+// How far a list stands in, in text of this font: as much as a number of two digits takes
+// ("10. "), which stands before the text. (Qt's own, 40 px at any size, is half empty.)
+qreal noteListIndent(const QFont& font);
 
 // LaTeX in text: $$…$$, and $…$ with no space inside its signs and no digit after it
 // ("$5 and $10" is not a formula). Code has $ of its own: one just after a letter, digit

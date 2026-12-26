@@ -3987,6 +3987,47 @@ TEST_CASE("notes: after `code`, what is typed next is in the note's font again")
     CHECK(usesNoteFont(edit->currentCharFormat()));
 }
 
+TEST_CASE("notes: a list stands in as far as its numbers need, at any text size")
+{
+    app();
+    Env env;
+    std::string items;
+    for (int i = 1; i <= 12; ++i)
+        items += "<li>line " + std::to_string(i) + "</li>";
+    auto note = env.library.createNote(env.lib, "<div data-schema-version=\"9\"><p>Before</p><ol>" + items +
+                                                    "</ol><p>Between</p><ul><li>one</li><li>two</li></ul></div>");
+    NoteEditor editor;
+    editor.resize(500, 700);
+    editor.show();
+    editor.setNote(env.lib, qs(jstr(note, "key")));
+    auto* edit = editor.findChild<NoteTextEdit*>();
+    REQUIRE(edit);
+    auto* doc = edit->document();
+    qreal before = 0;
+    for (int steps : {0, 1, 1, 1, -1, -1, -1, -1, -1}) {
+        if (steps)
+            edit->zoomBy(steps);
+        QApplication::processEvents();
+        QFontMetricsF metrics(doc->defaultFont());
+        INFO("text of " << metrics.height() << " px");
+        auto left = [&](int block) { return edit->cursorRect(QTextCursor(doc->findBlockByNumber(block))).left(); };
+        const qreal in = left(1) - left(0);
+        // "12. " fits before the text, and no more than that is left free
+        const qreal number = metrics.horizontalAdvance("12. ");
+        CHECK(in >= number - 1);
+        CHECK(in <= metrics.horizontalAdvance("00. ") + 2);
+        CHECK(left(14) - left(0) == doctest::Approx(in).epsilon(0.05));  // (points like numbers)
+        if (steps)
+            CHECK((steps > 0 ? in > before : in < before));
+        before = in;
+    }
+    if (auto shots = qEnvironmentVariable("OURNOTES_SHOTS"); !shots.isEmpty()) {
+        edit->zoomBy(0);
+        QApplication::processEvents();
+        edit->grab().save(shots + "/note-lists.png");
+    }
+}
+
 TEST_CASE("notes: a tab is as wide as four spaces, at any text size")
 {
     app();

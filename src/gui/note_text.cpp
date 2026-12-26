@@ -1,11 +1,13 @@
 #include "gui/note_text.h"
 
 #include <QFontDatabase>
+#include <QFontMetricsF>
 #include <QRegularExpression>
 #include <QTextBlock>
 #include <QTextDocument>
 
 #include <algorithm>
+#include <cmath>
 #include <vector>
 
 #include "core/schema.h"
@@ -75,6 +77,11 @@ void noParagraphSpacing(QTextDocument* doc)
         bf.setBottomMargin(0);
         QTextCursor(block).setBlockFormat(bf);
     }
+}
+
+qreal noteListIndent(const QFont& font)
+{
+    return std::ceil(QFontMetricsF(font).horizontalAdvance(QStringLiteral("00. ")));
 }
 
 QTextCharFormat headingCharFormat(QTextCharFormat f, int level)
