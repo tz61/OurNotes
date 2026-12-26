@@ -6,6 +6,7 @@ add_library(ournotes_cli STATIC
     annotation_commands.cpp
     mcp_server.cpp
     mcp_http.cpp
+    mcp_oauth.cpp
     kept_changes.cpp
     paper_commands.cpp
 )

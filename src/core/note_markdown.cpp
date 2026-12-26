@@ -772,7 +772,8 @@ std::string replaceInNote(std::string_view html, std::string_view old, std::stri
     std::set<std::string> lost;
     for (size_t i = first; i <= last; ++i)
         lost.insert(blocks[i].lost.begin(), blocks[i].lost.end());
-    const auto written = text.substr(blocks[first].at, from - blocks[first].at) + std::string(with) +
+    // (words that begin in the blank line before a block: that is not of any)
+    const auto written = text.substr(blocks[first].at, from > blocks[first].at ? from - blocks[first].at : 0) + std::string(with) +
                          text.substr(to, std::max(to, blocks[last].at + blocks[last].markdown.size()) - to);
     auto anew = insideOf(markdownToNoteHtml(written));
     if (first == last && !blocks[first].attrs.empty() && !anew.empty()) {

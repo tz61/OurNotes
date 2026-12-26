@@ -542,7 +542,7 @@ std::string ownPicture(std::string_view tag)
     static const std::regex re(R"re(^<img((?:\s+(?:data-attachment-key|width|height|alt)="[^"<>]*")+)\s*/?>$)re");
     static const std::regex key(R"re(\sdata-attachment-key="[A-Z0-9]{8}")re");
     std::match_results<std::string_view::const_iterator> m;
-    if (tag.size() > 2000 || !std::regex_match(tag.begin(), tag.end(), m, re) || !std::regex_search(tag.begin(), tag.end(), key))
+    if (tag.size() > 600 || !std::regex_match(tag.begin(), tag.end(), m, re) || !std::regex_search(tag.begin(), tag.end(), key))
         return {};
     return "<img" + m[1].str() + ">";
 }

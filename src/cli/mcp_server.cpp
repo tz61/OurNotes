@@ -224,6 +224,7 @@ struct Tool {
     std::function<std::string(const std::string& output, const Json& args)> answer;  // (else the output)
     bool elsewhereOnly = false;  // for a chat at another computer (McpOptions::remote)
     bool picture = false;        // the command draws one, into a file given it with -o: shown with the answer
+    std::string onlyFor = {};    // a chat that wants it under that very name and form (McpOptions::author)
 };
 
 Json prop(const char* type, const std::string& description) { return Json{{"type", type}, {"description", description}}; }
@@ -989,6 +990,25 @@ const std::vector<Tool>& tools()
                          l.positionals = {n};
                          return l.words("mcp-undo");
                      }, {}, true});
+        // What ChatGPT looks for in a connector, in the form it wants (its research uses nothing else)
+        t.push_back({"search", "Search the library",
+                     "Papers, books, web pages and notes of the user's library that have these words, in their fields, their notes or "
+                     "their PDFs' text: each with its id, title and address. fetch gives what is in one. (search_items and "
+                     "search_text do the same with more to choose.)",
+                     schema({{"query", prop("string", "The words")}}, {"query"}), false, false, false,
+                     [](const Json& a) {
+                         Line l;
+                         l.positionals = {text(a, "query", true)};
+                         return l.words("chat-search");
+                     }, {}, true, false, "ChatGPT"});
+        t.push_back({"fetch", "Read an item",
+                     "What an item of the library has: its abstract, the user's notes and its PDF's text, as far as there is room.",
+                     schema({{"id", prop("string", "The item's id, as search gave it")}}, {"id"}), false, false, false,
+                     [](const Json& a) {
+                         Line l;
+                         l.positionals = {text(a, "id", true)};
+                         return l.words("chat-fetch");
+                     }, {}, true, false, "ChatGPT"});
         return t;
     }();
     return all;
@@ -1020,7 +1040,7 @@ Answer runCommand(CommandMap& commands, const McpOptions& options, std::vector<s
     std::string error;
     try {
         Library lib(options.dataDir);
-        lib.setOrigin(options.remote ? "Claude" : kOrigin);
+        lib.setOrigin(options.remote ? options.author : kOrigin);
         lib.setFollowsLinks(!options.remote);
         code = commands.at(args.command)(lib, args);
     } catch (const std::exception& e) {
@@ -1067,6 +1087,8 @@ const std::set<std::string> kPutBack = {"edit_note", "set_fields", "edit_annotat
 
 bool offered(const Tool& t, const McpOptions& options)
 {
+    if (!t.onlyFor.empty() && (!options.remote || options.author != t.onlyFor))
+        return false;
     if (!options.remote)
         return !t.elsewhereOnly && (!t.writes || options.write);
     return !t.writes || (options.write && (!t.destructive || kPutBack.count(t.name)));
@@ -1259,6 +1281,8 @@ std::optional<Json> answerMcp(CommandMap& commands, const McpOptions& options, c
             if (!options.links.empty())
                 answer.text = replaced(std::move(answer.text), kItemLinkPrefix, options.links);
             auto result = toolResult(answer.text, !answer.ok, options.remote ? kMaxAnswerElsewhere : kMaxAnswer);
+            if (!tool->onlyFor.empty() && answer.ok)
+                result["structuredContent"] = Json::parse(answer.text, nullptr, false);
             if (tool->picture && answer.ok)
                 result["content"].insert(result["content"].begin(),
                                          Json{{"type", "image"}, {"data", base64(readFile(picture.file))}, {"mimeType", "image/jpeg"}});

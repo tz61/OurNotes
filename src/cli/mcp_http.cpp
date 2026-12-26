@@ -1,6 +1,7 @@
 #include "cli/mcp_http.h"
 
 #include "cli/kept_changes.h"
+#include "cli/mcp_oauth.h"
 #include "cli/paper.h"
 
 #include <httplib.h>
@@ -119,6 +120,7 @@ struct McpHttpServer::State {
     CommandMap& commands;
     McpHttpOptions options;
     const OpenPage page;
+    std::unique_ptr<McpOAuth> oauth;
 
     struct Known {
         std::string user;
@@ -130,7 +132,18 @@ struct McpHttpServer::State {
     std::mutex work;
     std::map<std::string, Clock::time_point> synced;  // by user
 
-    State(CommandMap& c, McpHttpOptions o) : commands(c), options(std::move(o)), page(options.links) {}
+    State(CommandMap& c, McpHttpOptions o) : commands(c), options(std::move(o)), page(options.links)
+    {
+        auto at = options.address;
+        while (!at.empty() && at.back() == '/')
+            at.pop_back();
+        if (at.empty())
+            return;
+        if ((!startsWith(at, "https://") && !startsWith(at, "http://127.0.0.1")) || at.find_first_of("?#()<>\" ", 8) != std::string::npos || at.find('/', 8) != std::string::npos)
+            throw Error("--address should be this server's own, such as https://mcp.example.org");
+        fs::create_directories(options.dir);
+        oauth = std::make_unique<McpOAuth>(McpOAuth::Options{at, at + "/mcp", options.dir / "oauth.json", options.server, options.verifyTls, options.oauthAlso});
+    }
 
     // Whose token it is; empty: nobody's. Throws when the server cannot be asked.
     std::string userOf(const std::string& token)
@@ -222,6 +235,8 @@ struct McpHttpServer::State {
         if (tool == "read_text" || tool == "view_page" || tool == "annotate_pdf" || tool == "get_outline" || tool == "search_text" ||
             (tool == "get_link" && (args.contains("page") || args.contains("pages"))))
             keys = {jstr(args, "key")};
+        if (tool == "fetch")
+            keys = {jstr(args, "id")};
         if (tool == "add_note" || tool == "edit_note") {  // places of PDFs, as pictures in the text
             const auto text = jstr(args, "text");
             for (size_t at = 0; (at = text.find("pdf:", at)) != std::string::npos; at += 4)
@@ -239,7 +254,7 @@ struct McpHttpServer::State {
         if (keys.empty())
             return;
         Files files(folder(user));
-        const bool textOnly = tool == "read_text" || tool == "get_outline" || tool == "search_text";
+        const bool textOnly = tool == "read_text" || tool == "get_outline" || tool == "search_text" || tool == "fetch";
         for (auto& key : keys)
             fetch(lib, token, key, files, textOnly);
         files.keepLast(lib, std::max(options.keptFiles, keys.size()));
@@ -430,16 +445,24 @@ struct McpHttpServer::State {
 
     // --- a message -----------------------------------------------------------------------------
 
-    std::optional<Json> answer(const std::string& user, const std::string& token, const Json& message)
+    // Who asks: the user, a token of the ournotesd for them, the chat, and whether it may change things
+    struct Caller {
+        std::string user, token, chat = "Claude";
+        bool write = true;
+    };
+
+    std::optional<Json> answer(const Caller& caller, const Json& message)
     {
+        const auto &user = caller.user, &token = caller.token;
         const bool runs = message.is_object() && jstr(message, "method") == "tools/call";
         std::unique_lock lock(work, std::defer_lock);
         if (runs)
             lock.lock();
         McpOptions o;
         o.dataDir = folder(user);
-        o.write = true;
+        o.write = caller.write;
         o.remote = true;
+        o.author = caller.chat;
         o.links = page.links;
         auto open = [&] {
             fs::create_directories(o.dataDir);
@@ -503,15 +526,26 @@ struct McpHttpServer::State {
         if (auto origin = req.get_header_value("Origin"); !origin.empty() && !kOrigins.count(origin))
             return refuse(res, 403, "not from there");
         auto said = req.get_header_value("Authorization");
-        std::string token = startsWith(toLower(said.substr(0, 7)), "bearer ") ? trim(said.substr(7)) : std::string();
-        std::string user;
+        const std::string given = startsWith(toLower(said.substr(0, 7)), "bearer ") ? trim(said.substr(7)) : std::string();
+        Caller caller;
+        caller.token = given;
+        if (oauth && McpOAuth::isOurs(given)) {
+            auto grant = oauth->grantOf(given);
+            caller.token = grant ? grant->token : std::string();
+            if (grant) {
+                caller.chat = grant->chat;
+                caller.write = grant->write;
+            }
+        }
         try {
-            user = token.empty() ? std::string() : userOf(token);
+            caller.user = caller.token.empty() ? std::string() : userOf(caller.token);
         } catch (const std::exception&) {
             return refuse(res, 503, "the ournotesd server does not answer");
         }
-        if (user.empty()) {
-            res.set_header("WWW-Authenticate", "Bearer");
+        if (caller.user.empty()) {
+            if (oauth && caller.token != given && !caller.token.empty())
+                oauth->forget(given);
+            res.set_header("WWW-Authenticate", oauth ? oauth->challenge(!given.empty()) : "Bearer");
             return refuse(res, 401, "a token of the ournotesd server is needed");
         }
         auto message = Json::parse(req.body, nullptr, false);
@@ -520,7 +554,7 @@ struct McpHttpServer::State {
         if (message.is_array()) {  // (a batch, from an older client)
             Json all = Json::array();
             for (auto& m : message)
-                if (auto a = answer(user, token, m))
+                if (auto a = answer(caller, m))
                     all.push_back(*a);
             if (all.empty())
                 res.status = 202;
@@ -530,7 +564,7 @@ struct McpHttpServer::State {
         }
         const bool runs = message.is_object() && jstr(message, "method") == "tools/call" && message.contains("id");
         if (!runs || req.get_header_value("Accept").find("text/event-stream") == std::string::npos) {
-            if (auto a = answer(user, token, message))
+            if (auto a = answer(caller, message))
                 sendJson(res, 200, *a);
             else
                 res.status = 202;
@@ -546,8 +580,8 @@ struct McpHttpServer::State {
             ~Running() { thread.join(); }
         };
         auto running = std::make_shared<Running>();
-        running->thread = std::thread([this, user, token, message, r = running.get()] {
-            auto a = answer(user, token, message);
+        running->thread = std::thread([this, caller, message, r = running.get()] {
+            auto a = answer(caller, message);
             std::lock_guard lock(r->mutex);
             r->answer = a ? a->dump(-1, ' ', false, Json::error_handler_t::replace) : std::string("{}");
             r->wake.notify_all();
@@ -573,6 +607,7 @@ McpHttpServer::McpHttpServer(CommandMap& commands, McpHttpOptions options)
 {
     setConfined(true);
     registerKeptChangesCommands(commands);
+    registerChatCommands(commands);
 }
 
 McpHttpServer::~McpHttpServer() { setConfined(false); }
@@ -595,6 +630,8 @@ void McpHttpServer::mount(httplib::Server& server)
     };
     server.Get("/mcp", only);
     server.Delete("/mcp", only);
+    if (s->oauth)
+        s->oauth->mount(server);
     if (!s->page.path.empty())
         server.Get(asPattern(s->page.path), [](const httplib::Request&, httplib::Response& res) {
             res.set_header("Content-Security-Policy", "default-src 'none'; style-src 'unsafe-inline'; script-src 'unsafe-inline'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'");
@@ -626,9 +663,11 @@ int serveMcpHttp(Args& args)
     options.verifyTls = !args.flag("--insecure");
     options.links = args.option("--links");
     options.log = true;
+    options.address = args.option("--address");
+    options.oauthAlso = commaList(args.option("--oauth-also"));
     options.readAhead = options.latexAhead = !args.flag("--no-reading-ahead");
     if (port < 1 || port > 65535 || options.server.empty() || args.option("--data-dir").empty()) {
-        std::cerr << "usage: ournotes-cli mcp --http [HOST:]PORT --server URL [--insecure] [--links URL] --data-dir DIR\n"
+        std::cerr << "usage: ournotes-cli mcp --http [HOST:]PORT --server URL [--insecure] [--address URL] [--links URL] --data-dir DIR\n"
                      "       (DIR: for copies of the users' libraries, not a library; see docs/mcp.md)\n";
         return 1;
     }

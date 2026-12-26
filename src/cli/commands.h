@@ -46,7 +46,7 @@ struct Args {
             "--dpi",      "--margin",  "--height",  "--caption", "--from",      "--http",      "--server",
             "--fit",      "--most",   "--days",    "--links",
             "--in",       "--offset",  "--section", "--source", "--old",
-            "--marks",    "--only-by"};
+            "--marks",    "--only-by", "--address", "--oauth-also"};
         bool text = false;  // after --
         for (int i = 1; i < argc; ++i) {
             std::string a = argv[i];

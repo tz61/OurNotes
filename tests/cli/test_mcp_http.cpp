@@ -11,6 +11,8 @@
 #include "../core/test_helpers.h"
 #include "../pdf/sample_pdf.h"
 #include "cli/mcp_http.h"
+#include "core/hash.h"
+#include "core/login_link.h"
 #include "core/library.h"
 #include "core/reading_log.h"
 #include "core/sync/engine.h"
@@ -54,7 +56,7 @@ struct Setup {
     std::string token, session;
     Library computer{dir.path / "computer"};
 
-    explicit Setup(size_t keptFiles = 8, const std::string& links = {}, bool readAhead = false)
+    explicit Setup(size_t keptFiles = 8, const std::string& links = {}, bool readAhead = false, const std::string& address = {})
     {
         store.createUser("ada", "pw");
         store.createUser("bob", "pw");
@@ -69,6 +71,7 @@ struct Setup {
         o.keptFiles = keptFiles;
         o.links = links;
         o.readAhead = readAhead;
+        o.address = address;
         mcp = std::make_unique<McpHttpServer>(commands, o);
         mcp->mount(web.http);
         web.start();
@@ -907,4 +910,323 @@ TEST_CASE("mcp over http: the PDFs are read ahead, and then answer without their
     // another user's search finds nothing of it
     s.token = s.store.createToken("bob", "Claude");
     CHECK_FALSE(has(s.ok("search_text", {{"query", "hello world"}}), "One"));
+}
+
+namespace {
+
+// A chat that signs its user in, as ChatGPT and Gemini do
+struct Chat {
+    Setup& s;
+    std::string redirect, id, secret, access, refresh;
+    const std::string verifier = std::string(50, 'v') + "-._~";
+    static constexpr const char* issuer = "https://mcp.example.org";
+
+    std::string challenge() const
+    {
+        Sha256 h;
+        h.update(verifier.data(), verifier.size());
+        static const char* letters = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_";
+        auto raw = h.digest();
+        std::string out;
+        uint32_t bits = 0;
+        int have = 0;
+        for (unsigned char c : raw) {
+            bits = bits << 8 | c;
+            for (have += 8; have >= 6; have -= 6)
+                out += letters[bits >> (have - 6) & 63];
+        }
+        out += letters[bits << (6 - have) & 63];
+        return out;
+    }
+    Json post(const std::string& path, const httplib::Params& params, int wanted)
+    {
+        httplib::Client c(s.web.url());
+        c.set_read_timeout(30);
+        auto res = c.Post(path, params);
+        REQUIRE(res);
+        INFO(res->body);
+        CHECK(res->status == wanted);
+        return Json::parse(res->body, nullptr, false);
+    }
+    void registerAs(const std::string& name, const std::string& to, const char* method = "none")
+    {
+        redirect = to;
+        httplib::Client c(s.web.url());
+        auto res = c.Post("/oauth/register", Json{{"client_name", name}, {"redirect_uris", Json::array({to})}, {"token_endpoint_auth_method", method}}.dump(), "application/json");
+        REQUIRE(res);
+        REQUIRE(res->status == 201);
+        auto j = Json::parse(res->body);
+        id = jstr(j, "client_id");
+        secret = jstr(j, "client_secret");
+        CHECK(j["redirect_uris"] == Json::array({to}));
+        CHECK(secret.empty() == (std::string(method) == "none"));
+    }
+    httplib::Result page(httplib::Params more = {})
+    {
+        httplib::Params p{{"response_type", "code"}, {"client_id", id}, {"redirect_uri", redirect}, {"code_challenge", challenge()}, {"code_challenge_method", "S256"}, {"state", "a b&c"}, {"resource", std::string(issuer) + "/mcp"}};
+        for (auto& [k, v] : more) {
+            p.erase(k);
+            if (!v.empty())
+                p.emplace(k, v);
+        }
+        httplib::Client c(s.web.url());
+        c.set_follow_location(false);
+        return c.Get("/oauth/authorize", p, httplib::Headers{});
+    }
+    static std::string ticketOf(const std::string& html)
+    {
+        auto at = html.find("name=\"ticket\" value=\"");
+        return at == std::string::npos ? std::string() : html.substr(at + 21, 48);
+    }
+    httplib::Result decide(const std::string& ticket, httplib::Params p, httplib::Headers headers = {})
+    {
+        p.emplace("ticket", ticket);
+        if (!p.count("answer"))
+            p.emplace("answer", "yes");
+        httplib::Client c(s.web.url());
+        c.set_follow_location(false);
+        return c.Post("/oauth/authorize", headers, p);
+    }
+    static std::string paramOf(const std::string& url, const std::string& name)
+    {
+        auto at = url.find(name + "=");
+        return at == std::string::npos ? std::string() : urlDecode(url.substr(at + name.size() + 1, url.find('&', at) - at - name.size() - 1));
+    }
+    std::string signIn(httplib::Params answer)
+    {
+        auto res = page();
+        REQUIRE(res);
+        REQUIRE(res->status == 200);
+        res = decide(ticketOf(res->body), answer);
+        REQUIRE(res);
+        REQUIRE(res->status == 303);
+        auto to = res->get_header_value("Location");
+        CHECK(startsWith(to, redirect + "?"));
+        CHECK(paramOf(to, "state") == "a b&c");
+        CHECK(paramOf(to, "iss") == issuer);
+        return paramOf(to, "code");
+    }
+    Json exchange(const std::string& code, int wanted = 200)
+    {
+        httplib::Params p{{"grant_type", "authorization_code"}, {"code", code}, {"redirect_uri", redirect}, {"client_id", id}, {"code_verifier", verifier}, {"resource", std::string(issuer) + "/mcp"}};
+        if (!secret.empty())
+            p.emplace("client_secret", secret);
+        return take(post("/oauth/token", p, wanted));
+    }
+    Json renew(const std::string& with, int wanted = 200)
+    {
+        httplib::Params p{{"grant_type", "refresh_token"}, {"refresh_token", with}, {"client_id", id}};
+        if (!secret.empty())
+            p.emplace("client_secret", secret);
+        return take(post("/oauth/token", p, wanted));
+    }
+    Json take(const Json& j)
+    {
+        if (j.contains("access_token")) {
+            access = s.token = jstr(j, "access_token");
+            refresh = jstr(j, "refresh_token");
+            CHECK(j["token_type"] == "Bearer");
+            CHECK(j["expires_in"] == 3600);
+        }
+        return j;
+    }
+};
+
+} // namespace
+
+TEST_CASE("mcp over http: a chat signs its user in with OAuth, and has what the user allowed")
+{
+    Setup s(8, {}, false, Chat::issuer);
+    auto lib = s.library();
+    std::string pdf;
+    auto paper = paperWithPdf(s.computer, lib, s.dir.path, "Attention Is All You Need", &pdf);
+    s.sync();
+    // where to sign in is told
+    httplib::Client c(s.web.url());
+    auto res = s.post(Json{{"jsonrpc", "2.0"}, {"id", 1}, {"method", "ping"}}, {}, false);
+    CHECK(res->status == 401);
+    CHECK(has(res->get_header_value("WWW-Authenticate"), "Bearer resource_metadata=\"https://mcp.example.org/.well-known/oauth-protected-resource/mcp\""));
+    for (auto path : {"/.well-known/oauth-protected-resource", "/.well-known/oauth-protected-resource/mcp"}) {
+        auto j = Json::parse(c.Get(path)->body);
+        CHECK(j["resource"] == "https://mcp.example.org/mcp");
+        CHECK(j["authorization_servers"] == Json::array({"https://mcp.example.org"}));
+    }
+    auto meta = Json::parse(c.Get("/.well-known/oauth-authorization-server")->body);
+    CHECK(meta["issuer"] == Chat::issuer);
+    CHECK(meta["code_challenge_methods_supported"] == Json::array({"S256"}));
+    CHECK(meta["response_types_supported"] == Json::array({"code"}));
+    CHECK(meta["authorization_response_iss_parameter_supported"] == true);
+    CHECK(meta["registration_endpoint"] == "https://mcp.example.org/oauth/register");
+
+    Chat chat{s, {}, {}, {}, {}, {}};
+    chat.registerAs("Whatever it says", "https://chatgpt.com/connector/oauth/abc");
+    auto page = chat.page();
+    REQUIRE(page->status == 200);
+    CHECK(has(page->body, "Let ChatGPT use your OurNotes library?"));  // (by where the answer goes, not by what it calls itself)
+    CHECK(has(page->body, "<b>chatgpt.com</b>"));
+    CHECK_FALSE(has(page->body, "Whatever"));
+    CHECK(has(page->get_header_value("Content-Security-Policy"), "frame-ancestors 'none'"));
+    CHECK(page->get_header_value("Cache-Control") == "no-store");
+    const auto ticket = Chat::ticketOf(page->body);
+    // a wrong password, then the user says no
+    auto again = chat.decide(ticket, {{"username", "ada"}, {"password", "wrong"}});
+    CHECK(again->status == 200);
+    CHECK(has(again->body, "The user name or the password is wrong."));
+    CHECK_FALSE(has(again->body, "value=\"wrong\""));
+    CHECK(chat.decide(ticket, {{"username", "ada"}, {"password", "pw"}}, {{"Origin", "https://evil.example"}})->status == 403);
+    auto no = chat.decide(ticket, {{"answer", "no"}});
+    CHECK(no->status == 303);
+    CHECK(Chat::paramOf(no->get_header_value("Location"), "error") == "access_denied");
+    CHECK(chat.decide(ticket, {{"username", "ada"}, {"password", "pw"}})->status == 400);  // (that page is answered)
+
+    // yes, but only to read
+    auto code = chat.signIn({{"username", "ada"}, {"password", "pw"}});
+    auto given = chat.exchange(code);
+    CHECK(given["scope"] == "library.read");
+    CHECK(startsWith(chat.access, "oat_"));
+    CHECK(has(s.ok("search_items", {{"query", "attention"}}), paper));
+    CHECK(has(s.refused("add_note", {{"text", "x"}, {"item_key", paper}}), "add_note"));
+    auto toolsNow = [&] {
+        std::set<std::string> names;
+        const auto list = Json::parse(s.post(Json{{"jsonrpc", "2.0"}, {"id", 2}, {"method", "tools/list"}})->body);
+        for (auto& t : list["result"]["tools"])
+            names.insert(jstr(t, "name"));
+        CHECK(names.count("search_items"));
+        return names;
+    };
+    CHECK_FALSE(toolsNow().count("add_note"));
+    // what ChatGPT looks for: search and fetch, in its own form
+    CHECK(toolsNow().count("search"));
+    auto found = Json::parse(s.ok("search", {{"query", "attention"}}));
+    REQUIRE(found["results"].size() == 1);
+    CHECK(found["results"][0]["id"] == paper);
+    CHECK(has(jstr(found["results"][0], "url"), paper));
+    auto read = Json::parse(s.ok("fetch", {{"id", paper}}));
+    CHECK(has(jstr(read, "text"), "Hello World"));
+    // this token is good for the tools, not for the server that the library is on
+    CHECK_THROWS(sync::HttpTransport(s.server.url(), chat.access).me());
+    // nor is a token or a password in what is kept here
+    auto kept = readFile(s.dir.path / "copies" / "oauth.json");
+    for (auto& t : s.store.tokens("ada"))
+        CHECK_FALSE(has(kept, "\"" + jstr(t, "id") + "\""));
+    CHECK_FALSE(has(kept, chat.access.substr(4)));
+    CHECK_FALSE(has(kept, chat.refresh.substr(4)));
+    CHECK_FALSE(has(kept, "pw\""));
+
+    // the code again: somebody else has it, and what came of it is taken back
+    CHECK(chat.exchange(code, 400)["error"] == "invalid_grant");
+    CHECK(s.post(Json{{"jsonrpc", "2.0"}, {"id", 1}, {"method", "ping"}})->status == 401);
+}
+
+TEST_CASE("mcp over http: tokens of a chat are changed, taken back, and nobody else's")
+{
+    Setup s(8, {}, false, Chat::issuer);
+    auto lib = s.library();
+    auto paper = paperWithPdf(s.computer, lib, s.dir.path, "Paper");
+    s.sync();
+    Json ping{{"jsonrpc", "2.0"}, {"id", 1}, {"method", "ping"}};
+    Chat chat{s, {}, {}, {}, {}, {}};
+    chat.registerAs("Gemini", "https://oauth-redirect.googleusercontent.com/r/user_bound_x", "client_secret_basic");
+    // a sign-in link of the app in place of the password; and it may change things
+    sync::HttpTransport device(s.server.url(), s.session);
+    auto link = loginLinkUrl({s.server.url(), "ada", device.loginCode().code, false});
+    chat.exchange(chat.signIn({{"link", link}, {"write", "1"}}));
+    auto note = s.ok("add_note", {{"text", "Hi"}, {"item_key", paper}}).substr(0, 8);
+    s.sync();
+    CHECK(jstr(*s.computer.item(lib, note), "createdBy") == "Gemini");
+    std::set<std::string> devices;
+    for (auto& t : s.store.tokens("ada"))
+        devices.insert(jstr(t, "device"));
+    CHECK(devices.count("Gemini"));
+
+    // renewed: both are new; the one before still for a moment (its answer may have been lost)
+    const auto first = chat.refresh, oldAccess = chat.access;
+    chat.renew(first);
+    CHECK(chat.refresh != first);
+    CHECK(s.post(ping)->status == 200);
+    s.token = oldAccess;
+    CHECK(s.post(ping)->status == 200);  // (to its hour's end)
+    chat.renew(first);
+    // of another client, or without its secret: no
+    Chat other{s, {}, {}, {}, {}, {}};
+    other.registerAs("Claude", "https://claude.ai/api/mcp/auth_callback");
+    CHECK(other.renew(chat.refresh, 400)["error"] == "invalid_grant");
+    auto kept = chat.secret;
+    chat.secret = "ocs_wrong";
+    CHECK(chat.renew(chat.refresh, 401)["error"] == "invalid_client");
+    chat.secret = kept;
+    // it survives a new start
+    s.web.stop();
+    s.mcp.reset();
+    McpHttpOptions o;
+    o.dir = s.dir.path / "copies";
+    o.server = s.server.url();
+    o.fresh = o.known = std::chrono::milliseconds(0);
+    o.address = Chat::issuer;
+    s.mcp = std::make_unique<McpHttpServer>(s.commands, o);
+    Listening second;
+    s.mcp->mount(second.http);
+    second.start();
+    auto at = [&](const std::string& token) {
+        httplib::Client c(second.url());
+        return c.Post("/mcp", {{"Authorization", "Bearer " + token}}, ping.dump(), "application/json")->status;
+    };
+    CHECK(at(chat.access) == 200);
+    // taken back at the ournotesd: out here too
+    for (auto& t : s.store.tokens("ada"))
+        if (jstr(t, "device") == "Gemini")
+            s.store.revokeTokenById("ada", jstr(t, "id"));
+    CHECK(at(chat.access) == 401);
+    CHECK(Json::parse(readFile(o.dir / "oauth.json"))["grants"].empty());
+    second.stop();
+}
+
+TEST_CASE("mcp over http: OAuth leads nobody to a stranger")
+{
+    Setup s(8, {}, false, Chat::issuer);
+    httplib::Client c(s.web.url());
+    for (auto to : {"https://evil.example/x", "https://chatgpt.com.evil.example/x", "http://chatgpt.com/x", "https://chatgpt.com:8443/x", "https://evil@chatgpt.com/x", "javascript:alert(1)",
+                    "https://chatgpt.com/x#y", "myapp://x", "", "http://127.0.0.1.evil.example/"}) {
+        CAPTURE(to);
+        auto res = c.Post("/oauth/register", Json{{"client_name", "ChatGPT"}, {"redirect_uris", Json::array({to})}}.dump(), "application/json");
+        CHECK(res->status == 400);
+    }
+    CHECK(c.Post("/oauth/register", "[]", "application/json")->status == 400);
+    CHECK(c.Post("/oauth/register", "{}", "application/json")->status == 400);
+    CHECK(c.Post("/oauth/register", std::string(40000, ' '), "application/json")->status == 413);
+    Chat chat{s, {}, {}, {}, {}, {}};
+    chat.registerAs("<script>alert(1)</script>", "http://127.0.0.1:5000/callback");
+    // another address than the registered one, or a client that nobody knows: said here, and not sent there
+    for (auto& [name, value] : std::vector<std::pair<std::string, std::string>>{{"redirect_uri", "https://evil.example/"}, {"redirect_uri", "http://127.0.0.1:5000/other"}, {"redirect_uri", "https://chatgpt.com/x"},
+                                                                                {"client_id", "ocl_nobody"}, {"client_id", "https://evil.example/client.json"}}) {
+        auto res = chat.page({{name, value}});
+        CHECK(res->status == 400);
+        CHECK_FALSE(res->has_header("Location"));
+    }
+    // what is wrong otherwise goes back to the chat
+    for (auto& [name, value] : std::vector<std::pair<std::string, std::string>>{{"code_challenge", ""}, {"code_challenge_method", "plain"}, {"response_type", "token"}, {"resource", "https://other.example/mcp"}}) {
+        auto res = chat.page({{name, value}});
+        CHECK(res->status == 303);
+        CHECK(startsWith(res->get_header_value("Location"), "http://127.0.0.1:5000/callback?error="));
+    }
+    // a program on this computer takes a port that is free; its name is text
+    auto res = chat.page({{"redirect_uri", "http://127.0.0.1:61234/callback"}});
+    CHECK(res->status == 200);
+    CHECK_FALSE(has(res->body, "<script>"));
+    CHECK(has(res->body, "&lt;script&gt;"));
+    CHECK(has(res->body, "a program on this computer"));
+    // the code wants the verifier that belongs to it
+    auto code = chat.signIn({{"username", "ada"}, {"password", "pw"}});
+    CHECK(chat.post("/oauth/token", {{"grant_type", "authorization_code"}, {"code", code}, {"redirect_uri", chat.redirect}, {"client_id", chat.id}, {"code_verifier", std::string(60, 'x')}}, 400)["error"] == "invalid_grant");
+    CHECK(chat.exchange(code, 400)["error"] == "invalid_grant");  // (and is gone with it)
+    // too many wrong passwords: the ournotesd says stop
+    auto ticket = Chat::ticketOf(chat.page()->body);
+    for (int i = 0; i < 10; ++i)
+        chat.decide(ticket, {{"username", "ada"}, {"password", "wrong"}});
+    CHECK(has(chat.decide(ticket, {{"username", "ada"}, {"password", "pw"}})->body, "Too many wrong attempts"));
+    // without an address of its own: no such pages, as before
+    Setup plain;
+    httplib::Client p(plain.web.url());
+    for (auto path : {"/oauth/authorize", "/.well-known/oauth-authorization-server", "/.well-known/oauth-protected-resource"})
+        CHECK(p.Get(path)->status == 404);
 }

@@ -532,14 +532,17 @@ LatexPaper readLatex(const std::map<std::string, std::string>& given)
     auto end = whole.rfind("\\end{document}");
     auto preamble = begin == npos ? std::string() : whole.substr(0, begin);
     // the paper's own packages, then its preamble over them
-    static const std::regex used(R"(\\(?:usepackage|RequirePackage)\s*(?:\[[^\]]*\])?\s*\{([^}]*)\})");
-    for (std::sregex_iterator it(preamble.begin(), preamble.end(), used), last; it != last; ++it)
-        for (auto& name : split((*it)[1].str(), ','))
+    for (size_t i = 0; (i = preamble.find("\\usepackage", i)) != npos;) {
+        i += 11;
+        argument(preamble, i, '[');
+        auto names = argument(preamble, i);
+        for (auto& name : split(names.value_or(""), ','))
             for (auto& at : {folder + trim(name) + ".sty", trim(name) + ".sty"})
                 if (auto f = files.find(at); f != files.end()) {
                     collectMacros(f->second, paper.macros);
                     break;
                 }
+    }
     collectMacros(preamble, paper.macros);
     auto body = begin == npos ? whole : whole.substr(begin + 16, end == npos || end < begin ? npos : end - begin - 16);
     collectMacros(body, paper.macros);
@@ -657,6 +660,8 @@ std::string macrosFor(const LatexPaper& paper, const std::string& text)
 int findSection(const std::vector<LatexSection>& sections, const std::string& spec)
 {
     static const std::regex lead(R"(^\s*(?:§+|sections?|sec\.?|appendix|app\.?|chapter)\s*(?=[\dA-Z.]+\s*$))", std::regex::icase);
+    if (spec.size() > 300)
+        return -1;
     auto wanted = trim(std::regex_replace(spec, lead, ""));
     while (!wanted.empty() && wanted.back() == '.')
         wanted.pop_back();

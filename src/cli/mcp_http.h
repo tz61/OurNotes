@@ -3,6 +3,7 @@
 #include <chrono>
 #include <memory>
 #include <string>
+#include <vector>
 
 #include "cli/mcp_server.h"
 
@@ -15,7 +16,8 @@ class Server;
 // proxy, and speaks MCP's Streamable HTTP at /mcp.
 //
 // Who asks shows a token of that ournotesd (`Authorization: Bearer`), which says whose library
-// it is: a token taken back there is of no use here either, and none is kept. Each user's library
+// it is: a token taken back there is of no use here either, and none is kept. Or a token that this
+// server gave a chat which the user let in (mcp_oauth.h). Each user's library
 // has a copy here, synced before a tool runs and after one that changed something, so that the
 // tools are those of ournotes-cli; the files of its PDFs come as they are read, and few are kept.
 struct McpHttpOptions {
@@ -33,6 +35,10 @@ struct McpHttpOptions {
     // that all of them can be searched; and fetch arXiv's LaTeX of its papers
     bool readAhead = false;
     bool latexAhead = false;
+    // This server's address for the world ("https://mcp.example.org"): then chats sign in with OAuth
+    // too, as ChatGPT and Gemini want it (mcp_oauth.h). Empty: with a token of the ournotesd only.
+    std::string address = {};
+    std::vector<std::string> oauthAlso = {};  // hosts users may be sent back to, beside those known
     bool log = false;                       // a line for each request: who and which tool, not what
 };
 

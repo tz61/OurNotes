@@ -84,6 +84,9 @@ TEST_CASE("a part of a note is replaced, and the rest stays to the letter")
     CHECK(replaceInNote(note, "# Title", "# Another") == replaceAll(note, "Title", "Another"));
     // a blank is a blank, also at a line's end
     CHECK(replaceInNote(note, "The  **key**\nis", "It is") == replaceAll(note, "The <strong>key</strong> is", "It is"));
+    // from the blank line before a paragraph on
+    CHECK(replaceInNote(note, "\nThe end", "\nIt ends") == replaceAll(note, "The end", "It ends"));
+    CHECK(replaceInNote(note, "\n\nThe end", "") == replaceAll(note, "<p>The end</p>", ""));
     // a table's header stays as it was aligned
     const auto table = wrapped("<table><tr><th align=\"center\">A</th></tr><tr><td>1</td></tr></table>");
     CHECK(replaceInNote(table, "| 1 |", "| 2 |") == replaceAll(table, "1", "2"));

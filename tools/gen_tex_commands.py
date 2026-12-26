@@ -21,6 +21,7 @@ commands |= set(re.findall(r'\bcmd\(\s*\d+\s*,\s*L"([^"]+)"', macros))
 commands |= set(re.findall(r'\{\s*L"([^"]+)",\s*L"', formulas))
 commands |= set(re.findall(r"\b(?:sym|del)\(\s*\w+\s*,\s*(\w+)\s*\)", symbols))
 commands |= {"begin", "end", "right"}  # read by the parser itself
+commands -= {"name", "debug", "undebug"}  # (the argument of a macro there; boxes drawn round everything)
 environments = set(re.findall(r'\benv\(\s*\d+\s*,\s*L"([^"]+)"', macros))
 word = re.compile(r"^[A-Za-z]+$")
 with open(out, "w", encoding="utf-8", newline="\n") as f:

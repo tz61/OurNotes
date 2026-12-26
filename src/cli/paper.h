@@ -23,3 +23,6 @@ std::vector<std::pair<int64_t, std::string>> arxivPapers(on::Library& lib);
 // `text KEY`, of a PDF
 int printPaper(on::Library& lib, Args& args, int64_t id, const on::Json& item, const on::Json& pdf);
 void registerPaperCommands(CommandMap& commands);
+// chat-search WORDS, chat-fetch KEY: as ChatGPT wants to search anything ({"results": [{"id", "title",
+// "url"}]}) and to read what it found ({"id", "title", "text", "url"}), as JSON
+void registerChatCommands(CommandMap& commands);

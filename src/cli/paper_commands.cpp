@@ -9,6 +9,8 @@
 #include "core/ascii.h"
 #include "core/fulltext.h"
 #include "core/hash.h"
+#include "core/links.h"
+#include "core/note_markdown.h"
 #include "core/passages.h"
 #include "core/schema.h"
 #include "formats/latex_source.h"
@@ -395,6 +397,16 @@ int cmdOutline(Library& lib, Args& args)
     return 0;
 }
 
+// "The Paper (Smith, 2025)"
+std::string nameOf(const Json& item)
+{
+    if (jstr(item, "itemType") == "note")
+        return noteTitle(jstr(item, "note"));
+    auto by = creatorSummary(item.value("creators", Json::array()));
+    auto year = yearOf(jstr(item, "date"));
+    return jstr(item, "title") + (by.empty() && year.empty() ? "" : " (" + by + (by.empty() || year.empty() ? "" : ", ") + year + ")");
+}
+
 // Words in the PDFs' text (or a note's), with what is around them
 int cmdFind(Library& lib, Args& args)
 {
@@ -488,9 +500,7 @@ int cmdFind(Library& lib, Args& args)
             if (!parent || jbool(*parent, "deleted"))
                 continue;
             Hit h{top, r.key, {}, findPassages(pagesOfText(lib.fulltext().text(id, r.key)), words, 280)};
-            auto by = creatorSummary(parent->value("creators", Json::array()));
-            auto year = yearOf(jstr(*parent, "date"));
-            h.title = jstr(*parent, "title") + (by.empty() && year.empty() ? "" : " (" + by + (by.empty() || year.empty() ? "" : ", ") + year + ")");
+            h.title = nameOf(*parent);
             (h.passages.found.empty() ? scattered : hits).push_back(std::move(h));
         }
     }
@@ -531,6 +541,76 @@ int cmdFind(Library& lib, Args& args)
         for (size_t k = 0; k < std::min(kOfEach, h.passages.found.size()); ++k)
             std::cout << "[page " << h.passages.found[k].page + 1 << "] " << h.passages.found[k].text << "\n";
     }
+    return 0;
+}
+
+int cmdChatSearch(Library& lib, Args& args)
+{
+    const auto words = args.positional(0);
+    if (searchTokens(words).empty())
+        throw Error("say what to look for");
+    constexpr size_t kMost = 20;
+    Json results = Json::array();
+    std::set<std::string> seen;
+    auto add = [&](int64_t id, const std::string& key, const std::string& text) {
+        auto item = lib.item(id, key);
+        if (!item || jbool(*item, "deleted") || results.size() >= kMost || !seen.insert(key).second)
+            return;
+        Json r{{"id", key}, {"title", nameOf(*item)}, {"url", referenceTo(lib, id, key).url}};
+        if (!text.empty())
+            r["text"] = text;
+        results.push_back(std::move(r));
+    };
+    for (auto& l : lib.libraries())
+        for (auto& key : lib.search(l.id, words, SearchMode::AllFields))
+            add(l.id, lib.topLevelKey(l.id, key), {});
+    for (auto& l : lib.libraries())
+        for (auto& key : lib.fulltext().search(l.id, searchTokens(words))) {
+            const auto top = lib.topLevelKey(l.id, key);
+            if (results.size() >= kMost || seen.count(top))
+                continue;
+            auto found = findPassages(pagesOfText(lib.fulltext().text(l.id, key)), words, 280).found;
+            add(l.id, top, found.empty() ? std::string() : "[page " + std::to_string(found[0].page + 1) + "] " + found[0].text);
+        }
+    std::cout << Json{{"results", results}}.dump(-1, ' ', false, Json::error_handler_t::replace) << "\n";
+    return 0;
+}
+
+int cmdChatFetch(Library& lib, Args& args)
+{
+    auto [id, item] = findItem(lib, args.positional(0), std::nullopt);
+    constexpr size_t kMost = 60000;
+    std::string text;
+    Json about{{"itemType", jstr(item, "itemType")}};
+    if (jstr(item, "itemType") == "note") {
+        text = noteToMarkdown(jstr(item, "note")).text;
+    } else {
+        for (auto name : {"date", "publicationTitle", "DOI", "url"})
+            if (!jstr(item, name).empty())
+                about[name] = jstr(item, name);
+        if (auto abstract = jstr(item, "abstractNote"); !abstract.empty())
+            text += "# Abstract\n\n" + abstract + "\n\n";
+        for (auto& n : lib.children(id, jstr(item, "key"), "note"))
+            if (auto note = noteToMarkdown(jstr(n, "note")).text; !jbool(n, "deleted") && text.size() + note.size() < kMost / 2)
+                text += "# A note of the user's (" + jstr(n, "key") + ")\n\n" + note + "\n\n";
+        const bool pdf = jstr(item, "itemType") == "attachment" || lib.bestAttachment(id, jstr(item, "key"));
+        if (pdf) {
+            try {
+                auto [pid, att] = pdfUnder(lib, id, item);
+                auto p = openPaper(lib, pid, att, true);
+                int stopped = -1;
+                text += "# The PDF\n\n" + textBetween(p, {0, 0, (int)p.pages.size(), 0}, true, kMost - std::min(kMost, text.size()), &stopped);
+                about["pages"] = p.pages.size();
+                if (stopped >= 0)
+                    about["more"] = "read_text with from_page " + std::to_string(stopped + 1) + " goes on";
+            } catch (const std::exception& e) {
+                about["pdf"] = e.what();
+            }
+        }
+    }
+    std::cout << Json{{"id", jstr(item, "key")}, {"title", nameOf(item)}, {"text", text}, {"url", referenceTo(lib, id, jstr(item, "key")).url}, {"metadata", about}}.dump(
+                     -1, ' ', false, Json::error_handler_t::replace)
+              << "\n";
     return 0;
 }
 
@@ -675,4 +755,10 @@ void registerPaperCommands(CommandMap& commands)
 {
     commands["outline"] = cmdOutline;
     commands["find"] = cmdFind;
+}
+
+void registerChatCommands(CommandMap& commands)
+{
+    commands["chat-search"] = cmdChatSearch;
+    commands["chat-fetch"] = cmdChatFetch;
 }

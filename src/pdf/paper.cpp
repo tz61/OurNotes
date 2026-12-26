@@ -68,7 +68,7 @@ std::string textOf(const PageText& text, int l, int parts)
 bool isOfReference(const std::string& s)
 {
     static const std::regex re(R"((\b(19|20)\d\d[a-z]?\b)|arXiv|Proceedings|\bProc\.|Conference|\bIn [A-Z]|Journal|Trans\.|Transactions|\bpp\. ?\d|\bvol\. ?\d|\bdoi\b|https?:|\bet al\.|^\[\d+\]|^\[[A-Z][A-Za-z+]*\d\d[a-z]?\]|Press\b|Advances in|preprint|Workshop|\bURL\b)");
-    return std::regex_search(s, re);
+    return s.size() > 2000 || std::regex_search(s, re);
 }
 
 // "Rohan Anil, Sebastian Borgeaud, Yonghui Wu,": some entries have dozens of authors
@@ -252,6 +252,8 @@ std::vector<PaperSection> sectionsInText(Document& doc)
                 ++l;  // (it is no heading of its own)
             }
             std::smatch m;
+            if (s.size() > 400)
+                continue;
             if (std::regex_match(s, bare)) {
                 if (size >= bodySize * 0.95f && (out.empty() || !iequals(out.back().title, s)))
                     out.push_back({"", s, 1, p, at, line.box.y0});
@@ -348,14 +350,20 @@ struct Caption {
 std::vector<Caption> captionsOn(const PageText& text)
 {
     static const std::regex re(
-        R"(^((Extended Data |Supplementary )?(Figure|FIGURE|Fig\.?|FIG\.?|Table|TABLE|Tab\.|Algorithm|ALGORITHM|Listing|图|表)[\s\u00A0]*([A-Z]?\.?\d{1,3}(\.\d{1,3})?|[IVX]{1,5}))\s*([:.|]|\u2013|\u2014|\uFF1A|$)?\s*(.*)$)");
+        R"(^((Extended Data |Supplementary )?(Figure|FIGURE|Fig\.?|FIG\.?|Table|TABLE|Tab\.|Algorithm|ALGORITHM|Listing|图|表)\s*([A-Z]?\.?\d{1,3}(\.\d{1,3})?|[IVX]{1,5}))\s*([:.|]|$)?\s*(.*)$)");
+    // (the pattern is of bytes: other dashes, blanks and colons as those of ASCII)
+    auto asPlain = [](std::string s) {
+        for (auto& [from, to] : {std::pair("\u00A0", " "), std::pair("\u2013", ":"), std::pair("\u2014", ":"), std::pair("\uFF1A", ":")})
+            s = replaceAll(std::move(s), from, to);
+        return s;
+    };
     std::vector<Caption> out;
     const int size = (int)text.lines.size();
     for (int l = 0; l < size; ++l) {
         auto& line = text.lines[l];
         if (line.count > 400 || line.vertical)
             continue;
-        auto s = replaceAll(textOf(text, line), "\u00A0", " ");
+        auto s = asPlain(textOf(text, line));
         std::smatch m;
         if (!std::regex_match(s, m, re))
             continue;
@@ -384,7 +392,7 @@ std::vector<Caption> captionsOn(const PageText& text)
             if (!titleUnder && (gap > 0.7f * high || (!same && !beside && std::fabs(sizeOf(text, next) - sizeOf(text, line)) > 0.3f) ||
                                 next.box.x1 < line.box.x0 || next.box.x0 > std::max(c.box.x1, line.box.x0 + 200)))
                 break;
-            if (!same && !titleUnder && !beside && (endsWith(c.words, ".") || std::regex_match(replaceAll(textOf(text, next), "\u00A0", " "), re)))
+            if (!same && !titleUnder && !beside && (endsWith(c.words, ".") || (next.count < 400 && std::regex_match(asPlain(textOf(text, next)), re))))
                 break;
             if (!same && gap < -2 * high)
                 break;
@@ -651,7 +659,8 @@ std::pair<std::string, std::string> numberAndTitle(const std::string& s)
 {
     static const std::regex re(R"(^((?:\d{1,2}|[A-Z])(?:\.\d{1,2}){0,3}|[IVX]{1,5})[.:]?\s+(\S.*)$)");
     std::smatch m;
-    if (!std::regex_match(s, m, re) || (m[1].str() == "A" && ascii::islower((unsigned char)m[2].str()[0])))
+    // (std::regex goes deeper with each letter: not for a page's worth of them)
+    if (s.size() > 400 || !std::regex_match(s, m, re) || (m[1].str() == "A" && ascii::islower((unsigned char)m[2].str()[0])))
         return {{}, s};
     return {m[1].str(), m[2].str()};
 }
