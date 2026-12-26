@@ -3,6 +3,7 @@
 #include <iostream>
 
 #include "cli/commands.h"
+#include "cli/paper.h"
 #include "core/fulltext.h"
 #include "core/hash.h"
 #include "core/login_link.h"
@@ -12,6 +13,7 @@
 #include "core/sync/history.h"
 #include "formats/citation.h"
 #include "formats/formats.h"
+#include "formats/latex_source.h"
 #include "formats/metadata.h"
 #include "formats/pdf_metadata.h"
 #include "pdf/document.h"
@@ -580,21 +582,36 @@ void registerExtraCommands(CommandMap& commands, Config& config)
                 if (path.empty() || !fs::is_regular_file(path, ec))
                     continue;
                 auto key = jstr(d, "key");
-                auto md5 = lib.fileMd5(info.id, key, path);
-                if (index.isIndexed(info.id, key, md5)) {
+                if (paperIsRead(lib, info.id, d)) {
                     ++skipped;
                     continue;
                 }
-                try {
-                    auto doc = pdf::Document::open(path);
-                    index.store(info.id, key, md5, doc->fullText(), doc->pageCount());
+                if (readPaper(lib, info.id, d)) {
                     ++indexed;
                     std::cout << "indexed " << pathString(path.filename()) << "\n";
-                } catch (const std::exception& e) {
-                    std::cerr << "skipped " << pathString(path.filename()) << ": " << e.what() << "\n";
+                } else {
+                    std::cerr << "skipped " << pathString(path.filename()) << ": it cannot be read\n";
                 }
             }
         std::cout << indexed << " documents indexed, " << skipped << " already up to date\n";
+        if (args.flag("--latex")) {  // arXiv's source of its papers, one every few seconds
+            int fetched = 0, kept = 0, none = 0;
+            for (auto& [id, arxiv] : arxivPapers(lib)) {
+                if (formats::arxivSourceKept(arxiv, arxivCache(lib))) {
+                    ++kept;
+                    continue;
+                }
+                try {
+                    formats::arxivSource(arxiv, arxivCache(lib));
+                    ++fetched;
+                    std::cout << "LaTeX of " << arxiv << std::endl;
+                } catch (const std::exception& e) {
+                    ++none;
+                    std::cerr << arxiv << ": " << e.what() << std::endl;
+                }
+            }
+            std::cout << fetched << " papers' LaTeX fetched, " << kept << " looked for before, " << none << " without\n";
+        }
         return 0;
     };
     commands["retrieve-metadata"] = [](Library& lib, Args& args) {

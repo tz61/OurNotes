@@ -1,6 +1,7 @@
 #include "cli/mcp_http.h"
 
 #include "cli/kept_changes.h"
+#include "cli/paper.h"
 
 #include <httplib.h>
 
@@ -18,10 +19,15 @@
 #ifndef _WIN32
 #include <sys/stat.h>
 #endif
+#ifdef __GLIBC__
+#include <malloc.h>
+#endif
 
 #include "core/hash.h"
+#include "core/fulltext.h"
 #include "core/schema.h"
 #include "core/sync/engine.h"
+#include "formats/latex_source.h"
 #include "ournotes/version.h"
 #include "sync/http_transport.h"
 
@@ -213,7 +219,8 @@ struct McpHttpServer::State {
     static std::set<std::string> toRead(const std::string& tool, const Json& args)
     {
         std::set<std::string> keys;
-        if (tool == "read_text" || tool == "view_page" || tool == "annotate_pdf" || (tool == "get_link" && args.contains("page")))
+        if (tool == "read_text" || tool == "view_page" || tool == "annotate_pdf" || tool == "get_outline" || tool == "search_text" ||
+            (tool == "get_link" && (args.contains("page") || args.contains("pages"))))
             keys = {jstr(args, "key")};
         if (tool == "add_note" || tool == "edit_note") {  // places of PDFs, as pictures in the text
             const auto text = jstr(args, "text");
@@ -227,17 +234,19 @@ struct McpHttpServer::State {
     }
 
     // Those, if they are not here
-    void fetchFor(Library& lib, const std::string& token, const std::string& user, const std::set<std::string>& keys)
+    void fetchFor(Library& lib, const std::string& token, const std::string& user, const std::string& tool, const std::set<std::string>& keys)
     {
         if (keys.empty())
             return;
         Files files(folder(user));
+        const bool textOnly = tool == "read_text" || tool == "get_outline" || tool == "search_text";
         for (auto& key : keys)
-            fetch(lib, token, key, files);
+            fetch(lib, token, key, files, textOnly);
         files.keepLast(lib, std::max(options.keptFiles, keys.size()));
     }
 
-    void fetch(Library& lib, const std::string& token, const std::string& key, Files& files)
+    // textOnly: not the file of a PDF whose text is kept
+    void fetch(Library& lib, const std::string& token, const std::string& key, Files& files, bool textOnly)
     {
         for (auto& l : lib.libraries()) {
             auto item = lib.item(l.id, key);
@@ -253,6 +262,8 @@ struct McpHttpServer::State {
             for (auto& a : pdfs) {
                 if (jstr(a, "contentType") != "application/pdf" || !schema::isStoredLinkMode(jstr(a, "linkMode")) || jbool(a, "deleted"))
                     continue;
+                if (textOnly && paperIsRead(lib, l.id, a))
+                    continue;
                 if (!lib.attachmentFileExists(l.id, a)) {
                     sync::HttpTransport server(options.server, token, options.verifyTls);
                     sync::SyncOptions o;
@@ -263,6 +274,158 @@ struct McpHttpServer::State {
                 files.read(l.id, jstr(a, "key"));
             }
         }
+    }
+
+    // --- reading ahead -------------------------------------------------------------------------
+
+    // The PDFs' text and outlines (paper.h), and arXiv's LaTeX, one after the other, whenever a tool was
+    // used: what is new since. At half of one processor's time at most, and not while a tool runs.
+    struct Reader {
+        std::mutex mutex;
+        std::condition_variable wake;
+        std::map<std::string, std::string> wanted;  // user: a token, for as long as that takes
+        std::set<std::string> failed;               // not to be tried again before the next start
+        bool stop = false;
+        std::thread thread;
+    } reader;
+
+    ~State()
+    {
+        {
+            std::lock_guard lock(reader.mutex);
+            reader.stop = true;
+        }
+        reader.wake.notify_all();
+        if (reader.thread.joinable())
+            reader.thread.join();
+    }
+
+    void readLater(const std::string& user, const std::string& token)
+    {
+        if (!options.readAhead && !options.latexAhead)
+            return;
+        std::lock_guard lock(reader.mutex);
+        reader.wanted[user] = token;
+        if (!reader.thread.joinable())
+            reader.thread = std::thread([this] { readAll(); });
+        reader.wake.notify_all();
+    }
+
+    bool restFor(std::chrono::milliseconds t)  // false: to end
+    {
+        std::unique_lock lock(reader.mutex);
+        return !reader.wake.wait_for(lock, t, [&] { return reader.stop; });
+    }
+
+    void readAll()
+    {
+        for (;;) {
+            std::string user, token;
+            {
+                std::unique_lock lock(reader.mutex);
+                reader.wake.wait(lock, [&] { return reader.stop || !reader.wanted.empty(); });
+                if (reader.stop)
+                    return;
+                user = reader.wanted.begin()->first;
+                token = reader.wanted.begin()->second;
+                reader.wanted.erase(reader.wanted.begin());
+            }
+            try {
+                if (options.readAhead)
+                    readPdfs(user, token);
+                if (options.latexAhead)
+                    fetchLatex(user);
+            } catch (const std::exception& e) {
+                std::fprintf(stderr, "%s reading ahead: %s\n", nowIso().c_str(), e.what());
+            }
+            if (!restFor(std::chrono::seconds(20)))  // (looking through the library for what is new is work too)
+                return;
+        }
+    }
+
+    void readPdfs(const std::string& user, const std::string& token)
+    {
+        Library lib(folder(user));
+        lib.setFollowsLinks(false);
+        int read = 0;
+        for (auto& l : lib.libraries()) {
+            const auto known = lib.fulltext().keys(l.id);
+            for (auto& r : lib.itemRows(l.id)) {
+                if (r.itemType != "attachment" || r.contentType != "application/pdf" || r.trashed || !schema::isStoredLinkMode(r.linkMode))
+                    continue;
+                const auto started = Clock::now();
+                auto pdf = lib.item(l.id, r.key);
+                if (!pdf || reader.failed.count(r.key) || (known.count(r.key) && paperIsRead(lib, l.id, *pdf)))
+                    continue;
+                bool brought = false;
+                {
+                    std::lock_guard lock(work);  // (its file is not one that a tool takes away meanwhile)
+                    if (!lib.attachmentFileExists(l.id, *pdf)) {
+                        sync::HttpTransport server(options.server, token, options.verifyTls);
+                        sync::SyncOptions o;
+                        o.downloadFiles = false;
+                        try {
+                            brought = sync::SyncEngine(lib, server, kTarget, o).downloadAttachment(l.id, r.key);
+                        } catch (const std::exception&) {
+                        }
+                        if (!brought) {
+                            reader.failed.insert(r.key);
+                            continue;
+                        }
+                    }
+                }
+                if (!readPaper(lib, l.id, *pdf))
+                    reader.failed.insert(r.key);
+                else
+                    ++read;
+                if (brought) {
+                    std::lock_guard lock(work);
+                    Files files(folder(user));
+                    if (std::none_of(files.here.begin(), files.here.end(), [&](auto& f) { return f.first == l.id && f.second == r.key; })) {
+                        std::error_code ec;
+                        if (auto file = lib.attachmentFile(l.id, *pdf); !file.empty())
+                            fs::remove(file, ec);
+                    }
+                }
+#ifdef __GLIBC__
+                malloc_trim(0);
+#endif
+                if (!restFor(std::max(std::chrono::milliseconds(200), std::chrono::duration_cast<std::chrono::milliseconds>(Clock::now() - started))))
+                    return;
+            }
+        }
+        if (read && options.log)
+            std::fprintf(stderr, "%s %s: the text of %d PDFs read ahead\n", nowIso().c_str(), user.c_str(), read);
+    }
+
+    void fetchLatex(const std::string& user)
+    {
+        std::vector<std::string> ids;
+        fs::path cache;
+        {
+            Library lib(folder(user));
+            cache = arxivCache(lib);
+            for (auto& [l, id] : arxivPapers(lib))
+                if (!formats::arxivSourceKept(id, cache) && !reader.failed.count(id))
+                    ids.push_back(id);
+        }
+        int fetched = 0, unanswered = 0;
+        for (auto& id : ids) {
+            try {
+                formats::arxivSource(id, cache);
+                ++fetched;
+            } catch (const std::exception&) {  // (none, which is kept; or arXiv does not answer: at the next start)
+                if (!formats::arxivSourceKept(id, cache)) {
+                    reader.failed.insert(id);
+                    if (++unanswered == 3)
+                        break;
+                }
+            }
+            if (!restFor(std::chrono::seconds(4)))
+                return;
+        }
+        if (!ids.empty() && options.log)
+            std::fprintf(stderr, "%s %s: LaTeX of %d of %d papers fetched from arXiv\n", nowIso().c_str(), user.c_str(), fetched, (int)ids.size());
     }
 
     // --- a message -----------------------------------------------------------------------------
@@ -284,6 +447,7 @@ struct McpHttpServer::State {
             lib->setFollowsLinks(false);
             return lib;
         };
+        std::optional<KeptChanges> kept;
         o.before = [&](const std::string& tool, const Json& args) {
             auto lib = open();
             const auto files = toRead(tool, args);
@@ -292,19 +456,21 @@ struct McpHttpServer::State {
                     syncCopy(*lib, token);
                     synced[user] = Clock::now();
                 }
-                fetchFor(*lib, token, user, files);
+                fetchFor(*lib, token, user, tool, files);
             } catch (const std::exception& e) {
                 throw Error(std::string("the user's library cannot be read from the server just now: ") + e.what());
             }
-            KeptChanges(o.dataDir).before(*lib, tool, args);
+            kept.emplace(o.dataDir);
+            kept->before(*lib, tool, args);
         };
         o.after = [&](bool changes) -> std::string {
+            readLater(user, token);
             if (!changes)
                 return {};
             auto lib = open();
-            std::string kept;
-            if (auto number = KeptChanges(o.dataDir).after(*lib))
-                kept = "(change " + std::to_string(number) + ": undo_change puts back what was there)";
+            std::string said;
+            if (auto number = kept ? kept->after(*lib) : 0)
+                said = "(change " + std::to_string(number) + ": undo_change undoes it)";
             try {
                 auto report = syncCopy(*lib, token);
                 synced[user] = Clock::now();
@@ -315,10 +481,10 @@ struct McpHttpServer::State {
                 files.keepLast(*lib, options.keptFiles);
             } catch (const std::exception& e) {
                 synced.erase(user);
-                return kept + (kept.empty() ? "" : "\n") +
+                return said + (said.empty() ? "" : "\n") +
                        "(It is kept, but could not be sent to the user's devices yet; the next tool sends it: " + e.what() + ")";
             }
-            return kept;
+            return said;
         };
         auto started = Clock::now();
         auto reply = answerMcp(commands, o, message);
@@ -460,6 +626,7 @@ int serveMcpHttp(Args& args)
     options.verifyTls = !args.flag("--insecure");
     options.links = args.option("--links");
     options.log = true;
+    options.readAhead = options.latexAhead = !args.flag("--no-reading-ahead");
     if (port < 1 || port > 65535 || options.server.empty() || args.option("--data-dir").empty()) {
         std::cerr << "usage: ournotes-cli mcp --http [HOST:]PORT --server URL [--insecure] [--links URL] --data-dir DIR\n"
                      "       (DIR: for copies of the users' libraries, not a library; see docs/mcp.md)\n";

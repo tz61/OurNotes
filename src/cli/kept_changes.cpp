@@ -75,6 +75,12 @@ Json* numbered(Json& all, int64_t number)
 std::optional<Json> objectNow(Library& lib, const Json& object)
 {
     auto l = lib.libraryByUid(jstr(object, "library"));
+    if (l && jstr(object, "kind") == "collection") {
+        for (auto& c : lib.collections(l->id))
+            if (jstr(c, "key") == jstr(object, "key"))
+                return c;
+        return std::nullopt;
+    }
     return l ? lib.item(l->id, jstr(object, "key")) : std::nullopt;
 }
 
@@ -123,6 +129,8 @@ std::string nameOf(const Json& d)
     auto type = jstr(d, "itemType");
     if (type == "note")
         return shown("title", trim(htmlToText(jstr(d, "note"))).substr(0, 80));
+    if (type.empty() && d.contains("name"))  // a collection
+        return jstr(d, "name");
     if (type == "annotation")
         return shown("title", jstr(d, "annotationText").empty() ? jstr(d, "annotationComment") : jstr(d, "annotationText"));
     return jstr(d, "title");
@@ -141,14 +149,14 @@ int cmdChanges(Library& lib, Args& args)
         for (auto& o : (*it)["objects"]) {
             const Json &before = o["before"], &after = o["after"];
             const Json& any = before.is_null() ? after : before;
-            Json shownObject{{"key", jstr(o, "key")}, {"type", jstr(any, "itemType")}, {"name", nameOf(any)}};
+            Json shownObject{{"key", jstr(o, "key")}, {"type", jstr(o, "kind") == "collection" ? "collection" : jstr(any, "itemType")}, {"name", nameOf(any)}};
             if (after.is_null()) {
                 shownObject["deleted"] = true;
                 for (auto name : {"annotationType", "annotationPageLabel", "annotationComment"})
                     if (!jstr(before, name).empty())
                         shownObject[name] = shown(name, before[name]);
             } else if (before.is_null()) {
-                shownObject["putBack"] = true;
+                shownObject[jstr(*it, "tool") == "undo_change" ? "putBack" : "added"] = true;
             } else {
                 Json fields = Json::object();
                 for (auto& f : fieldsChanged(before, after))
@@ -184,6 +192,10 @@ int cmdUndo(Library& lib, Args& args)
     // First all is looked at, then all is done
     std::vector<std::function<void()>> steps;
     std::vector<std::string> keys;
+    std::set<std::string> made;  // what the change added
+    for (auto& o : (*change)["objects"])
+        if (o["before"].is_null())
+            made.insert(jstr(o, "key"));
     for (auto& o : (*change)["objects"]) {
         auto key = jstr(o, "key");
         auto l = lib.libraryByUid(jstr(o, "library"));
@@ -193,20 +205,42 @@ int cmdUndo(Library& lib, Args& args)
         requireEditable(lib, id);
         const Json before = o["before"], after = o["after"];
         auto now = lib.item(id, key);
+        if (after.is_null() && jstr(o, "kind") == "collection")
+            throw Error("a collection does not come back this way: create_collection makes it again");
         if (after.is_null()) {  // it was deleted
             if (now)
                 continue;
             if (auto parent = jstr(before, "parentItem"); !parent.empty() && !lib.item(id, parent))
                 throw Error(key + " cannot be put back: what it was in (" + parent + ") is not in the library any more");
             steps.push_back([&lib, id, before] { lib.createItem(id, before); });
-        } else if (before.is_null()) {  // it was put back after a deletion: deleted again
-            if (!now)
+        } else if (jstr(o, "kind") == "collection") {  // it was made (or, after an undo, made again)
+            auto there = objectNow(lib, o);
+            if (!there)
                 continue;
-            if (jstr(*now, "itemType") != "annotation")
-                throw Error(key + " is not deleted from here");
+            auto in = lib.collectionItemKeys(id, key, true);
+            const auto all = lib.collections(id);
+            const bool more = std::any_of(all.begin(), all.end(), [&](const Json& c) { return jstr(c, "parentCollection") == key; });
+            if (!in.empty() || more)
+                throw Error("the collection " + jstr(*there, "name") + " is not empty any more: the user deletes it in the app");
+            steps.push_back([&lib, id, key] { lib.deleteCollection(id, key); });
+        } else if (before.is_null()) {  // it was added, or put back after a deletion: away again
+            if (!now || jbool(*now, "deleted"))
+                continue;
             if (content(now) != after && !anyway)
-                throw Error(key + " was changed again since: with anyway it is deleted all the same");
-            steps.push_back([&lib, id, key] { lib.eraseItems(id, {key}); });
+                throw Error(key + " was changed again since, by the user or by another tool: with anyway it goes all the same");
+            if (jstr(*now, "itemType") == "annotation") {
+                steps.push_back([&lib, id, key] { lib.eraseItems(id, {key}); });
+            } else {
+                if (made.count(jstr(*now, "parentItem")))  // (with what it is under)
+                    continue;
+                if (!anyway)
+                    for (auto& c : lib.children(id, key)) {
+                        const bool own = made.count(jstr(c, "key")) > 0;
+                        if (!own || !lib.annotations(id, jstr(c, "key")).empty())
+                            throw Error(key + " has notes, files or annotations now that were not added with it: with anyway it goes to the trash with them");
+                    }
+                steps.push_back([&lib, id, key] { lib.trashItems(id, {key}); });
+            }
         } else {
             if (!now)
                 throw Error(key + " was deleted since");
@@ -256,10 +290,21 @@ KeptChanges::KeptChanges(fs::path dir) : file_(std::move(dir) / kFile) {}
 void KeptChanges::before(Library& lib, const std::string& tool, const Json& args)
 {
     static const std::map<std::string, const char*> kTools = {
-        {"edit_note", "note_key"}, {"set_fields", "key"}, {"edit_annotation", "key"}, {"delete_annotations", "keys"}, {"undo_change", ""}};
+        {"edit_note", "note_key"}, {"set_fields", "key"}, {"edit_annotation", "key"}, {"delete_annotations", "keys"}, {"undo_change", ""},
+        {"tag_items", "keys"}, {"file_items", "keys"}, {"add_related", "keys"},
+        {"add_note", nullptr}, {"add_items", nullptr}, {"annotate_pdf", nullptr}, {"create_collection", nullptr}};
     auto it = kTools.find(tool);
     if (it == kTools.end())
         return;
+    if (!it->second) {  // (what is new is known afterwards)
+        adding_ = tool;
+        for (auto& l : lib.libraries()) {
+            there_[l.uid] = lib.allKeys(l.id);
+            for (auto& c : lib.collections(l.id))
+                collections_[l.uid].insert(jstr(c, "key"));
+        }
+        return;
+    }
     auto all = load(file_);
     for (auto& c : all["changes"])  // (one that was broken off, as by a power cut)
         if (c.contains("begun"))
@@ -271,10 +316,18 @@ void KeptChanges::before(Library& lib, const std::string& tool, const Json& args
     if (tool == "undo_change") {
         if (auto* c = numbered(all, jint(args, "change")))
             for (auto& o : (*c)["objects"])
-                if (auto l = lib.libraryByUid(jstr(o, "library")))
+                if (auto l = lib.libraryByUid(jstr(o, "library")); l && jstr(o, "kind") == "collection") {
+                    auto now = objectNow(lib, o);
+                    objects.push_back(Json{{"library", l->uid}, {"key", jstr(o, "key")}, {"kind", "collection"}, {"before", now ? content(now) : Json()}});
+                } else if (l) {
                     take(l->uid, l->id, jstr(o, "key"));
+                }
     } else {
-        for (auto& key : stringsOf(args, it->second))
+        auto keys = stringsOf(args, it->second);
+        if (tool == "add_related")
+            for (auto& key : stringsOf(args, "key"))
+                keys.push_back(key);
+        for (auto& key : keys)
             for (auto& l : lib.libraries())
                 if (lib.item(l.id, key))
                     take(l.uid, l.id, key);
@@ -290,6 +343,26 @@ void KeptChanges::before(Library& lib, const std::string& tool, const Json& args
 int64_t KeptChanges::after(Library& lib)
 {
     auto all = load(file_);
+    if (!adding_.empty()) {
+        Json objects = Json::array();
+        for (auto& l : lib.libraries()) {
+            for (auto& key : lib.allKeys(l.id))
+                if (!there_[l.uid].count(key))
+                    objects.push_back(Json{{"library", l.uid}, {"key", key}, {"before", nullptr}, {"after", content(lib.item(l.id, key))}});
+            for (auto& c : lib.collections(l.id))
+                if (!collections_[l.uid].count(jstr(c, "key")))
+                    objects.push_back(Json{{"library", l.uid}, {"key", jstr(c, "key")}, {"kind", "collection"}, {"before", nullptr}, {"after", content(c)}});
+        }
+        const auto tool = adding_;
+        adding_.clear();
+        if (objects.empty())
+            return 0;
+        const auto number = jint(all, "last") + 1;
+        all["last"] = number;
+        all["changes"].push_back(Json{{"number", number}, {"time", nowIso()}, {"tool", tool}, {"objects", objects}});
+        save(file_, all);
+        return number;
+    }
     auto& changes = all["changes"];
     if (changes.empty() || !changes.back().contains("begun"))
         return 0;

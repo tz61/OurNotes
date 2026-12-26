@@ -89,6 +89,9 @@ struct OutlineEntry {
     std::vector<OutlineEntry> children;
 };
 
+// "REFERENCES", "VII. References", "Bibliography": the line over a list of references
+bool isReferencesHeading(const PageText& text, const TextLine& line);
+
 struct Link {
     Rect rect;
     int page = -1;  // internal target, -1 for external
@@ -136,6 +139,8 @@ public:
     // Where raster images are drawn on a page (page space, within their clipping), e.g.
     // to leave photos alone when recolouring a page. Images in patterns are left out.
     std::vector<Rect> imageRects(int page);
+    // The same of lines and filled shapes: what a chart, a diagram or a table's rules are made of
+    std::vector<Rect> drawnRects(int page);
 
     // Drops cached pages, page text and MuPDF's resource store (fonts, images); they are
     // loaded again when needed. For documents that are not being looked at.
@@ -185,6 +190,7 @@ private:
     Document() = default;
     size_t renderFile(int page, float scale, const Rect& clip, const std::vector<Json>& annotations, bool withPage,
                     const fs::path& out, size_t mostOfJpeg);  // (0: a PNG)
+    std::vector<Rect> boxesOn(int page, bool paths);
     void* loadPage(int page);  // fz_page*, cached
     void* drawingOf(int page);  // fz_display_list*, the last few kept
     static Image draw(void* context, Impl& impl, int page, float scale, const int (&box)[4], void* drawing, LinkText* links, bool darkenText);

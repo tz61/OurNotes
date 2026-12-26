@@ -24,9 +24,11 @@
 #include "cli/agent_guide.h"
 #include "cli/commands.h"
 #include "cli/mcp_server.h"
+#include "cli/paper.h"
 #include "core/hash.h"
 #include "core/ascii.h"
 #include "core/links.h"
+#include "core/note_markdown.h"
 #include "core/reading_log.h"
 #include "core/schema.h"
 #include "formats/metadata.h"
@@ -113,25 +115,43 @@ Json attachmentJson(Library& lib, int64_t id, const Json& a)
     return j;
 }
 
-// An item with what is under it, for --json.
-Json itemJson(Library& lib, int64_t id, const std::string& libraryName, const Json& d, bool full)
+// A note's text as Markdown, in `j`; and what of it that does not show
+void addMarkdown(Json& j, const std::string& html)
+{
+    auto m = noteToMarkdown(html);
+    j["markdown"] = m.text;
+    if (!m.lost.empty())
+        j["not_in_markdown"] = std::vector<std::string>(m.lost.begin(), m.lost.end());
+}
+
+// An item with what is under it, for --json. Its notes as HTML and plain text, or as Markdown
+Json itemJson(Library& lib, int64_t id, const std::string& libraryName, const Json& d, bool full, bool markdown = false)
 {
     Json notes = Json::array(), atts = Json::array();
     for (auto& c : lib.children(id, jstr(d, "key"))) {
         if (jbool(c, "deleted"))
             continue;
-        if (jstr(c, "itemType") == "note")
-            notes.push_back(full ? Json{{"key", jstr(c, "key")},
-                                        {"title", noteTitle(jstr(c, "note"))},
-                                        {"html", jstr(c, "note")},
-                                        {"text", htmlToText(jstr(c, "note"))}}
-                                 : Json{{"key", jstr(c, "key")}, {"title", noteTitle(jstr(c, "note"))}});
-        else if (jstr(c, "itemType") == "attachment")
+        if (jstr(c, "itemType") == "note") {
+            Json n{{"key", jstr(c, "key")}, {"title", noteTitle(jstr(c, "note"))}};
+            if (full && !jstr(c, "createdBy").empty())
+                n["createdBy"] = jstr(c, "createdBy");
+            if (full && markdown) {
+                addMarkdown(n, jstr(c, "note"));
+            } else if (full) {
+                n["html"] = jstr(c, "note");
+                n["text"] = htmlToText(jstr(c, "note"));
+            }
+            notes.push_back(std::move(n));
+        } else if (jstr(c, "itemType") == "attachment")
             atts.push_back(attachmentJson(lib, id, c));
     }
     Json j{{"library", libraryName}, {"libraryId", id}, {"notes", notes}, {"attachments", atts}};
     if (full) {
         j["item"] = d;
+        if (markdown && jstr(d, "itemType") == "note") {
+            j["item"].erase("note");
+            addMarkdown(j["item"], jstr(d, "note"));
+        }
     } else {
         j["key"] = jstr(d, "key");
         j["itemType"] = jstr(d, "itemType");
@@ -263,7 +283,7 @@ int cmdShow(Library& lib, Args& args)
 {
     auto [id, item] = findItem(lib, args.positional(0), libraryOption(lib, args));
     if (args.flag("--json")) {
-        std::cout << itemJson(lib, id, libraryName(lib, id), item, true).dump(2) << "\n";
+        std::cout << itemJson(lib, id, libraryName(lib, id), item, true, args.flag("--markdown")).dump(2, ' ', false, Json::error_handler_t::replace) << "\n";
         return 0;
     }
     std::cout << item.dump(2) << "\n";
@@ -279,6 +299,16 @@ int cmdShow(Library& lib, Args& args)
 int cmdLink(Library& lib, Args& args)
 {
     requirePositionals(args, 1);
+    if (auto pages = commaList(args.option("--page")); pages.size() > 1) {  // a line for each
+        if (args.flag("--quote") || args.flag("--json"))
+            throw Error("--quote and --json are for one page");
+        for (auto& p : pages) {
+            Args one = args;
+            one.options["--page"] = p;
+            cmdLink(lib, one);
+        }
+        return 0;
+    }
     auto [id, item] = findItem(lib, args.positional(0), libraryOption(lib, args));
     int page = 0;
     std::string label;
@@ -384,6 +414,10 @@ std::optional<std::string> attributeAt(const std::string& t, size_t at, std::str
 int cmdText(Library& lib, Args& args)
 {
     auto [id, item] = findItem(lib, args.positional(0), libraryOption(lib, args));
+    if (jstr(item, "itemType") == "note" && args.flag("--markdown")) {
+        std::cout << noteToMarkdown(jstr(item, "note")).text << "\n";
+        return 0;
+    }
     if (jstr(item, "itemType") == "note") {
         // its pictures as where their files are, to be looked at
         auto html = jstr(item, "note");
@@ -411,27 +445,7 @@ int cmdText(Library& lib, Args& args)
         return 0;
     }
     auto [pid, pdf] = pdfOf(lib, args);
-    requireFile(lib, pid, pdf);
-    auto doc = pdf::Document::open(lib.attachmentFile(pid, pdf));
-    int total = doc->pageCount();
-    int first = (int)numberOption(args, "--from", 1, 1, std::max(1, total)) - 1;
-    int end = total;
-    if (!args.option("--pages").empty())
-        end = std::min(total, first + (int)numberOption(args, "--pages", 1, 1, 1e6));
-    const auto most = (size_t)numberOption(args, "--most", 0, 1000, 1e9);  // bytes, in whole pages (0: all)
-    size_t given = 0;
-    for (int i = first; i < end; ++i) {
-        auto page = "[page " + std::to_string(i + 1) + "]\n" + doc->pageText(i) + "\n";
-        if (most && i > first && given + page.size() > most) {
-            end = i;
-            break;
-        }
-        given += page.size();
-        std::cout << page;
-    }
-    if (first > 0 || end < total)  // (a part: where it is in the whole)
-        std::cout << "[pages " << (first + 1) << "-" << end << " of " << total << "]\n";
-    return 0;
+    return printPaper(lib, args, pid, item, pdf);
 }
 
 int cmdAnnotations(Library& lib, Args& args)
@@ -458,6 +472,8 @@ int cmdAnnotations(Library& lib, Args& args)
                                    {"comment", jstr(a, "annotationComment")},
                                    {"color", jstr(a, "annotationColor")},
                                    {"tags", tags}});
+                if (!jstr(a, "createdBy").empty())
+                    out.back()["createdBy"] = jstr(a, "createdBy");
                 continue;
             }
             std::cout << "p." << jstr(a, "annotationPageLabel", "?") << "  " << jstr(a, "annotationType") << "  "
@@ -701,6 +717,50 @@ std::string noteBody(std::string h)
     return h;
 }
 
+// What became of a note's text, for one who cannot look at it: how many formulas and pictures it has,
+// and what the app will not show as it was meant.
+void checkNote(Library& lib, int64_t id, const std::string& key, const std::string& html)
+{
+    std::cout << referenceMarkdown(referenceTo(lib, id, key)) << "\n";
+    int formulas = 0;
+    auto problems = formulaProblems(html, &formulas);
+    int pictures = 0;
+    const auto own = ownPictures(lib, id, key);
+    for (auto [at, length] : imgTags(html, true)) {
+        auto t = html.substr(at, length);
+        std::optional<std::string> stored;
+        size_t end = 0;
+        for (size_t i = 0; i < t.size() && !stored; ++i)
+            stored = attributeAt(t, i, "data-attachment-key", end);
+        if (stored && own.count(*stored))
+            ++pictures;
+        else
+            problems.push_back("a picture that is not stored in the note: " + t.substr(0, 120));
+    }
+    // (a $ in the text that begins no formula: "$ x $", or one not closed)
+    const auto text = htmlToText(html);
+    std::string outside;
+    {
+        auto rest = html;
+        for (size_t at = 0; (at = rest.find("class=\"math\"", at)) != std::string::npos;) {
+            auto from = rest.find('>', at), to = rest.find("</", at);
+            if (from == std::string::npos || to == std::string::npos || to < from)
+                break;
+            rest.erase(from + 1, to - from - 1);
+            at = from;
+        }
+        outside = htmlToText(rest);
+    }
+    if (std::count(outside.begin(), outside.end(), '$') >= 2)
+        problems.push_back("$ signs that are text, not formulas (a formula's $ has no blank inside it: $x$, not $ x $)");
+    if (outside.find("\\(") != std::string::npos || outside.find("\\[") != std::string::npos || outside.find("\\begin{") != std::string::npos)
+        problems.push_back("LaTeX that is text, not a formula: formulas are written $...$ or $$...$$");
+    std::cout << text.size() << " bytes of text, " << formulas << (formulas == 1 ? " formula, " : " formulas, ") << pictures
+              << (pictures == 1 ? " picture" : " pictures") << (problems.empty() ? "; nothing wrong was found" : "; to be mended:") << "\n";
+    for (auto& p : problems)
+        std::cout << "- " << p << "\n";
+}
+
 int cmdAddNote(Library& lib, Args& args)
 {
     auto spec = args.option("--collection");
@@ -730,16 +790,20 @@ int cmdAddNote(Library& lib, Args& args)
     if (trim(htmlToText(html)).empty() && html.find("<img") == std::string::npos)
         throw Error("the note is empty");
     Json data{{"itemType", "note"}, {"note", html}};
+    if (!author().empty())
+        data["createdBy"] = author();
     if (!parent.empty())
         data["parentItem"] = parent;
     if (into)
         data["collections"] = Json::array({into->key});
     auto key = jstr(lib.createItem(id, data), "key");
     if (!pictures.empty()) {
-        auto shown = storeNotePictures(lib, id, key, html, pictures);
-        lib.updateItem(id, key, [&](Json& d) { d["note"] = shown; });
+        html = storeNotePictures(lib, id, key, html, pictures);
+        lib.updateItem(id, key, [&](Json& d) { d["note"] = html; });
     }
     std::cout << key << "\n";
+    if (args.flag("--check"))
+        checkNote(lib, id, key, html);
     return 0;
 }
 
@@ -856,10 +920,29 @@ int cmdEditNote(Library& lib, Args& args)
     if (jstr(note, "itemType") != "note")
         throw Error(jstr(note, "key") + " is not a note");
     requireEditable(lib, id);
-    if (confined() && !args.flag("--append") && jstr(note, "note").size() > kReadWhole)
+    const auto old = args.option("--old");
+    if (args.flag("--old") && args.flag("--append"))
+        throw Error("words to replace, or a text to append: not both");
+    if (confined() && !args.flag("--append") && !args.flag("--old") && jstr(note, "note").size() > kReadWhole)
         throw Error("the note is too long to have been read whole here, and what was not read would be lost: add to its end "
                     "(append), or the user changes it in the app");
-    auto html = asNoteHtml(args, contentFrom(args, 1));
+    std::string html;
+    if (args.flag("--old")) {  // words of it by others (or by none)
+        const auto was = jstr(note, "note");
+        const auto given = contentFrom(args, 1);
+        if (args.flag("--html") || (!args.flag("--markdown") && looksLikeHtml(old))) {
+            const auto at = old.empty() ? std::string::npos : was.find(old);
+            if (at == std::string::npos)
+                throw Error("the note's HTML does not have that: give it to the letter, as the note has it");
+            if (was.find(old, at + 1) != std::string::npos)
+                throw Error("the note's HTML has that more than once: give more of what is around it, so that it is one place");
+            html = was.substr(0, at) + given + was.substr(at + old.size());
+        } else {
+            html = replaceInNote(was, old, given);
+        }
+    } else {
+        html = asNoteHtml(args, contentFrom(args, 1));
+    }
     if (trim(htmlToText(html)).empty() && html.find("<img") == std::string::npos)
         throw Error("the text is empty: the note is left as it was (to delete it: delete " + jstr(note, "key") +
                     " --yes)");
@@ -870,6 +953,8 @@ int cmdEditNote(Library& lib, Args& args)
         html = "<div data-schema-version=\"9\">" + noteBody(jstr(note, "note")) + noteBody(html) + "</div>";
     lib.updateItem(id, jstr(note, "key"), [&](Json& d) { d["note"] = html; });
     std::cout << jstr(note, "key") << "\n";
+    if (args.flag("--check"))
+        checkNote(lib, id, jstr(note, "key"), html);
     return 0;
 }
 
@@ -1133,6 +1218,10 @@ static bool g_confined = false;
 bool confined() { return g_confined; }
 void setConfined(bool on) { g_confined = on; }
 
+static std::string g_author;
+const std::string& author() { return g_author; }
+void setAuthor(std::string name) { g_author = std::move(name); }
+
 void requireFile(Library& lib, int64_t id, const Json& att)
 {
     if (lib.attachmentFileExists(id, att))
@@ -1215,6 +1304,7 @@ void registerAllCommands(CommandMap& commands, Config& config)
     registerExtraCommands(commands, config);
     registerEditCommands(commands, config);
     registerAnnotationCommands(commands, config);
+    registerPaperCommands(commands);
     registerMcpCommand(commands);
 }
 

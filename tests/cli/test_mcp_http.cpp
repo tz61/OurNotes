@@ -54,7 +54,7 @@ struct Setup {
     std::string token, session;
     Library computer{dir.path / "computer"};
 
-    explicit Setup(size_t keptFiles = 8, const std::string& links = {})
+    explicit Setup(size_t keptFiles = 8, const std::string& links = {}, bool readAhead = false)
     {
         store.createUser("ada", "pw");
         store.createUser("bob", "pw");
@@ -68,6 +68,7 @@ struct Setup {
         o.known = std::chrono::milliseconds(0);
         o.keptFiles = keptFiles;
         o.links = links;
+        o.readAhead = readAhead;
         mcp = std::make_unique<McpHttpServer>(commands, o);
         mcp->mount(web.http);
         web.start();
@@ -184,7 +185,8 @@ TEST_CASE("mcp over http: only with a token of the server, only from Claude, and
         tools[jstr(t, "name")] = t;
     }
     for (auto name : {"search_items", "get_item", "read_text", "get_annotations", "add_items", "add_note", "annotate_pdf",
-                      "file_items", "create_collection", "tag_items", "list_changes", "view_page", "reading_time"}) {
+                      "file_items", "create_collection", "tag_items", "list_changes", "view_page", "reading_time",
+                      "search_text", "get_outline", "add_related"}) {
         REQUIRE(tools.count(name));
         CHECK_FALSE(tools[name]["annotations"]["destructiveHint"].get<bool>());
     }
@@ -323,8 +325,8 @@ TEST_CASE("mcp over http: notes, fields and annotations are changed, and what wa
     const std::string mine = "<div data-schema-version=\"9\"><p>My <span style=\"color: #ff6666\">red</span> words</p></div>";
     auto note = jstr(s.computer.createNote(lib, mine, paper), "key");
     s.sync();
-    auto mark = trim(s.ok("annotate_pdf", {{"key", paper}, {"quote", "Hello World"}, {"comment", "greets"}, {"color", "red"}}));
-    CHECK(s.ok("list_changes", Json::object()) == "[]\n");  // (what is only added is not one)
+    auto mark = trim(s.ok("annotate_pdf", {{"key", paper}, {"quote", "Hello World"}, {"comment", "greets"}, {"color", "red"}})).substr(0, 8);
+    CHECK(Json::parse(s.ok("list_changes", Json::object())).size() == 1);  // (what is added is one)
     s.sync();
     auto had = *s.computer.item(lib, mark);
     auto number = [](const std::string& answer) {
@@ -349,10 +351,10 @@ TEST_CASE("mcp over http: notes, fields and annotations are changed, and what wa
     auto c4 = number(s.ok("delete_annotations", {{"keys", {mark}}}));
     s.sync();
     CHECK_FALSE(s.computer.item(lib, mark));
-    CHECK(std::vector<int>{c1, c2, c3, c4} == std::vector<int>{1, 2, 3, 4});
+    CHECK(std::vector<int>{c1, c2, c3, c4} == std::vector<int>{2, 3, 4, 5});
     auto list = Json::parse(s.ok("list_changes", Json::object()));
-    REQUIRE(list.size() == 4);
-    CHECK(list[0]["change"] == 4);
+    REQUIRE(list.size() == 5);
+    CHECK(list[0]["change"] == 5);
     CHECK(list[0]["objects"][0]["deleted"] == true);
     CHECK(list[0]["objects"][0]["name"] == "Hello World");
     CHECK(list[2]["objects"][0]["fields"]["note"]["before"] == "My red words");
@@ -360,7 +362,7 @@ TEST_CASE("mcp over http: notes, fields and annotations are changed, and what wa
     CHECK(list[3]["objects"][0]["fields"].size() == 2);
     CHECK(Json::parse(s.ok("list_changes", {{"limit", 1}})).size() == 1);
 
-    CHECK(number(s.ok("undo_change", {{"change", c4}})) == 5);
+    CHECK(number(s.ok("undo_change", {{"change", c4}})) == 6);
     s.ok("undo_change", {{"change", c3}});
     s.sync();
     REQUIRE(s.computer.item(lib, mark));  // the same annotation, as it was
@@ -377,7 +379,7 @@ TEST_CASE("mcp over http: notes, fields and annotations are changed, and what wa
     CHECK(has(s.refused("undo_change", {{"change", 99}}), "no change 99"));
     s.refused("undo_change", Json::object());
     // an undo is undone too: of a deletion, the annotation is deleted again
-    s.ok("undo_change", {{"change", 5}, {"anyway", true}});
+    s.ok("undo_change", {{"change", 6}, {"anyway", true}});
     s.sync();
     CHECK_FALSE(s.computer.item(lib, mark));
 
@@ -445,7 +447,7 @@ TEST_CASE("mcp over http: a page is seen, a place on it marked, and put into a n
     CHECK(has(s.refused("view_page", {{"key", paper}, {"area", {1, 2, 3}}}), "four numbers"));
     CHECK(has(s.refused("view_page", {{"key", paper}, {"area", {0, 0, 5000, 5000}}}), "off the page"));
     // an area marked is an annotation as the app's own, and is seen by its key
-    auto area = trim(s.ok("annotate_pdf", {{"key", paper}, {"type", "area"}, {"page", 1}, {"area", {60, 70, 400, 140}}, {"comment", "the title"}}));
+    auto area = trim(s.ok("annotate_pdf", {{"key", paper}, {"type", "area"}, {"page", 1}, {"area", {60, 70, 400, 140}}, {"comment", "the title"}})).substr(0, 8);
     CHECK(has(s.refused("annotate_pdf", {{"key", paper}, {"type", "area"}, {"page", 1}}), "area"));
     CHECK(has(s.refused("annotate_pdf", {{"key", paper}, {"type", "area"}, {"area", {60, 70, 400, 140}}}), "page"));
     CHECK(has(s.refused("annotate_pdf", {{"key", paper}}), "quote"));
@@ -457,7 +459,7 @@ TEST_CASE("mcp over http: a page is seen, a place on it marked, and put into a n
     CHECK(mark["annotationPosition"]["rects"][0] == Json::array({60.0, 652.0, 400.0, 722.0}));
     // a place of the page in a note: the note's own picture, that comes to the computer with it
     auto note = trim(s.ok("add_note", {{"text", "# Figures\n\n![The *title*](pdf:" + paper + "?page=1&area=60,70,400,140)\n\nand all of it:\n\n![](pdf:" + pdf + "?page=1)"},
-                                       {"item_key", paper}}));
+                                       {"item_key", paper}})).substr(0, 8);
     s.sync();
     auto html = jstr(*s.computer.item(lib, note), "note");
     INFO(html);
@@ -577,8 +579,8 @@ TEST_CASE("mcp over http: an annotation with a picture is not deleted, and one w
         {"annotationPicture", picture}, {"annotationPageLabel", "1"}, {"annotationSortIndex", "00000|000000|00000"},
         {"annotationPosition", Json{{"pageIndex", 0}, {"rects", Json::array({Json::array({10, 10, 50, 50})})}}}}), "key");
     s.sync();
-    auto mark = trim(s.ok("annotate_pdf", {{"key", paper}, {"quote", "Hello World"}}));
-    CHECK(has(s.refused("delete_annotations", {{"keys", {mark, withPicture}}}), "has a picture"));
+    auto mark = s.ok("annotate_pdf", {{"key", paper}, {"quote", "Hello World"}}).substr(0, 8);
+    CHECK(has(s.refused("delete_annotations", {{"keys", {mark, withPicture}}, {"users_own", true}}), "has a picture"));
     s.sync();
     CHECK(s.computer.item(lib, mark));
     CHECK(s.computer.item(lib, withPicture));
@@ -587,7 +589,7 @@ TEST_CASE("mcp over http: an annotation with a picture is not deleted, and one w
     s.sync();
     s.computer.eraseItems(lib, {paper});
     s.sync();
-    CHECK(has(s.refused("undo_change", {{"change", 1}}), "cannot be put back"));
+    CHECK(has(s.refused("undo_change", {{"change", 2}}), "cannot be put back"));
 }
 
 TEST_CASE("mcp over http: the ournotesd out of reach is said, and what was added then goes out later")
@@ -820,4 +822,89 @@ TEST_CASE("links are given out by way of a page that opens them in OurNotes, and
         o.links = none;
         CHECK_THROWS_AS(McpHttpServer(plain.commands, o), Error);
     }
+}
+
+TEST_CASE("mcp over http: what was added is taken away again")
+{
+    Setup s;
+    auto lib = s.library();
+    std::string pdf;
+    auto paper = paperWithPdf(s.computer, lib, s.dir.path, "Paper", &pdf);
+    auto other = paperWithPdf(s.computer, lib, s.dir.path, "Other");
+    s.sync();
+    auto number = [](const std::string& answer) {
+        auto at = answer.find("(change ");
+        REQUIRE(at != std::string::npos);
+        return std::stoi(answer.substr(at + 8));
+    };
+    auto added = s.ok("add_note", {{"text", "Wrong"}, {"item_key", paper}});
+    const auto note = added.substr(0, 8);
+    auto marks = s.ok("annotate_pdf", {{"key", paper}, {"quote", "Hello World"}});
+    auto tagged = s.ok("tag_items", {{"keys", {paper}}, {"add", {"x"}}});
+    auto made = s.ok("create_collection", {{"name", "New"}});
+    auto related = s.ok("add_related", {{"key", paper}, {"keys", {other}}});
+    auto filed = s.ok("file_items", {{"keys", {paper}}, {"collection", "New"}});
+    s.sync();
+    CHECK(s.computer.annotations(lib, pdf).size() == 1);
+    CHECK(s.computer.relatedKeys(lib, other).size() == 1);
+    auto list = Json::parse(s.ok("list_changes", Json::object()));
+    REQUIRE(list.size() == 6);
+    CHECK(list[5]["objects"][0]["added"] == true);
+    CHECK(list[5]["objects"][0]["key"] == note);
+    CHECK(list[2]["objects"][0]["type"] == "collection");
+    // a collection that is not empty stays
+    CHECK(has(s.refused("undo_change", {{"change", number(made)}}), "not empty"));
+    for (auto& c : {filed, made, related, tagged, marks, added})
+        s.ok("undo_change", {{"change", number(c)}});
+    s.sync();
+    CHECK(s.computer.annotations(lib, pdf).empty());
+    CHECK(s.computer.collections(lib).empty());
+    CHECK(s.computer.relatedKeys(lib, other).empty());
+    CHECK(s.computer.item(lib, paper)->at("tags").empty());
+    REQUIRE(s.computer.item(lib, note));  // in the trash
+    CHECK(jbool(*s.computer.item(lib, note), "deleted"));
+    CHECK(has(s.refused("undo_change", {{"change", number(added)}}), "already"));
+    // that undone: out of the trash
+    auto undone = Json::parse(s.ok("list_changes", Json::object()))[0]["change"].get<int>();
+    s.ok("undo_change", {{"change", undone}});
+    s.sync();
+    CHECK_FALSE(jbool(*s.computer.item(lib, note), "deleted"));
+    // changed by the user since: only when that is wanted
+    auto second = s.ok("add_note", {{"text", "Second"}, {"item_key", paper}});
+    s.sync();
+    s.computer.updateItem(lib, second.substr(0, 8), [](Json& d) { d["note"] = "<p>Mine now</p>"; });
+    s.sync();
+    CHECK(has(s.refused("undo_change", {{"change", number(second)}}), "changed again since"));
+    s.ok("undo_change", {{"change", number(second)}, {"anyway", true}});
+}
+
+TEST_CASE("mcp over http: the PDFs are read ahead, and then answer without their files")
+{
+    Setup s(8, {}, true);
+    auto lib = s.library();
+    std::string pdf1, pdf2;
+    auto paper = paperWithPdf(s.computer, lib, s.dir.path, "One", &pdf1);
+    paperWithPdf(s.computer, lib, s.dir.path, "Two", &pdf2);
+    s.sync();
+    s.ok("list_libraries", Json::object());
+    std::string found;
+    for (int i = 0; i < 100 && !has(found, "2 of 2 PDFs"); ++i) {
+        std::this_thread::sleep_for(std::chrono::milliseconds(100));
+        found = s.ok("search_text", {{"query", "hello world"}});
+    }
+    CHECK(has(found, "2 of 2 PDFs"));
+    CHECK(has(found, paper + "  One (2017): 1 place"));
+    for (int i = 0; i < 50 && !s.filesHere().empty(); ++i)
+        std::this_thread::sleep_for(std::chrono::milliseconds(100));
+    CHECK(s.filesHere().empty());  // (fetched for that, and not kept)
+    CHECK(has(s.ok("read_text", {{"key", paper}}), "Hello World"));
+    CHECK(has(s.ok("search_text", {{"query", "second line"}, {"key", pdf2}}), "[page 1]"));
+    CHECK(has(s.ok("get_outline", {{"key", paper}}), "1 pages"));
+    CHECK(s.filesHere().empty());
+    // a page as a picture needs the file
+    s.ok("view_page", {{"key", paper}});
+    CHECK(s.filesHere() == std::set<std::string>{pdf1});
+    // another user's search finds nothing of it
+    s.token = s.store.createToken("bob", "Claude");
+    CHECK_FALSE(has(s.ok("search_text", {{"query", "hello world"}}), "One"));
 }

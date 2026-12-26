@@ -233,7 +233,8 @@ Sheet {
                         }
                         Text {
                             anchors.right: parent.right
-                            text: qsTr("Page %1").arg(mark.modelData.page)
+                            // (who made it, where it was not the user)
+                            text: (mark.modelData.by ? mark.modelData.by + " \u00b7 " : "") + qsTr("Page %1").arg(mark.modelData.page)
                             textFormat: Text.PlainText
                             color: Theme.soft
                             font.pixelSize: Theme.tiny

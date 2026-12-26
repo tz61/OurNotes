@@ -1780,6 +1780,7 @@ QVariantList Reader::annotationList() const
                            {"text", jqs(a->data, "annotationText")},
                            {"comment", a->comment},
                            {"picture", a->picture},
+                           {"by", jqs(a->data, "createdBy").left(40)},
                            {"page", pageLabel(a->page)},
                            {"y", places_[a->page].top() + a->bounds.top()}};
     return out;

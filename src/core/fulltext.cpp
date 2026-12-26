@@ -96,6 +96,15 @@ int FulltextIndex::count(int64_t lib)
     return (int)db_.scalarInt("SELECT COUNT(*) FROM docs WHERE library_id=? AND md5 NOT LIKE 'begun %'", lib).value_or(0);
 }
 
+std::set<std::string> FulltextIndex::keys(int64_t lib)
+{
+    std::set<std::string> out;
+    auto st = db_.query("SELECT key FROM docs WHERE library_id=? AND md5 NOT LIKE 'begun %'", lib);
+    while (st.step())
+        out.insert(st.str(0));
+    return out;
+}
+
 std::set<std::string> FulltextIndex::search(int64_t lib, const std::vector<std::string>& tokens)
 {
     std::set<std::string> out;

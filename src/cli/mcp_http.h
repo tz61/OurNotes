@@ -29,6 +29,10 @@ struct McpHttpOptions {
     // "https://example.org/o/": links are given out by way of it, since Claude's apps follow no
     // others. Empty: as ournotes://item/...
     std::string links = {};
+    // Read the text and the outline of every PDF ahead, one after the other while nothing is asked, so
+    // that all of them can be searched; and fetch arXiv's LaTeX of its papers
+    bool readAhead = false;
+    bool latexAhead = false;
     bool log = false;                       // a line for each request: who and which tool, not what
 };
 

@@ -531,6 +531,7 @@ int cmdDelete(Library& lib, Args& args)
     bool annotations = args.flag("--annotations-only");  // anything else given: nothing deleted
     std::map<int64_t, std::vector<std::string>> byLibrary;
     std::map<std::string, std::string> summaries;
+    std::string others;  // of another's making
     auto only = libraryOption(lib, args);
     for (auto& k : keys) {
         auto [id, d] = findItem(lib, k, only);
@@ -542,10 +543,14 @@ int cmdDelete(Library& lib, Args& args)
         if (confined() && lib.annotationPicture(id, d))  // (its file would be gone from the server)
             throw Error(k + " has a picture, which could not be put back: nothing was deleted; the user deletes it in the app");
         requireEditable(lib, id);
+        if (const auto by = args.option("--only-by"); !by.empty() && jstr(d, "createdBy") != by)
+            others += "\n" + k + "  " + annotationSummary(d);
         byLibrary[id].push_back(k);
         if (annotations)
             summaries[k] = annotationSummary(d);
     }
+    if (!others.empty())
+        throw Error("nothing was deleted: these are not " + args.option("--only-by") + "'s but the user's own (or from before that was noted):" + others);
     requireYes(args, annotations ? "this deletes " + std::to_string(keys.size()) + " annotation(s) for good"
                                  : "this deletes " + std::to_string(keys.size()) +
                                        " item(s) for good, with the notes, attachments, files and annotations under them");
