@@ -27,7 +27,7 @@ constexpr const char* kAccess = "oat_";
 constexpr const char* kRefresh = "ort_";
 constexpr size_t kMostClients = 200, kMostGrants = 200, kMostAsked = 500;
 constexpr std::chrono::minutes kToDecide{15};    // from the page shown to the answer
-constexpr std::chrono::seconds kCode{60};        // that a code is good for
+constexpr std::chrono::seconds kCode{300};       // that a code is good for
 constexpr int64_t kGrace = 60;                   // seconds in which a used refresh token may come again (its answer was lost)
 constexpr int64_t kUnused = 90 * 24 * 3600;      // after which a chat that did not come is forgotten
 
@@ -39,7 +39,10 @@ const std::map<std::string, std::string>& knownHosts()
         {"chatgpt.com", "ChatGPT"},
         {"claude.ai", "Claude"},
         {"claude.com", "Claude"},
+        // (developers.google.com/connected-apps/mcp/oauth: Gemini names all three when it registers)
         {"oauth-redirect.googleusercontent.com", "Gemini"},
+        {"oauth-redirect-sandbox.googleusercontent.com", "Gemini"},
+        {"oauth-redirect-test.googleusercontent.com", "Gemini"},
         {"gemini.google.com", "Gemini"},
         {"vertexaisearch.cloud.google.com", "Gemini"},
     };
@@ -346,15 +349,21 @@ struct McpOAuth::State {
         auto j = Json::parse(req.body, nullptr, false);
         if (!j.is_object())
             return sendError(res, 400, "invalid_client_metadata", "a JSON object is wanted");
+        // Of several addresses those that users may be sent back to are registered, and the answer says
+        // which (RFC 7591); with none of them the client is of no use here
         Json redirects = Json::array();
         if (j.contains("redirect_uris") && j["redirect_uris"].is_array())
             for (auto& r : j["redirect_uris"]) {
-                if (!r.is_string() || !allowedRedirect(r.get<std::string>()))
-                    return sendError(res, 400, "invalid_redirect_uri", "this server sends its users back to ChatGPT, Claude, Gemini and programs on their own computer only (--oauth-also)");
-                redirects.push_back(r);
+                const auto to = r.is_string() ? r.get<std::string>() : std::string();
+                if (redirects.size() < 20 && allowedRedirect(to)) {
+                    redirects.push_back(r);
+                    continue;
+                }
+                auto a = parseAddress(to);
+                std::fprintf(stderr, "%s oauth: not sent back to: %.80s\n", nowIso().c_str(), a ? (a->scheme + "://" + a->host).c_str() : "what is no address");
             }
-        if (redirects.empty() || redirects.size() > 20)
-            return sendError(res, 400, "invalid_redirect_uri", "redirect_uris is missing");
+        if (redirects.empty())
+            return sendError(res, 400, "invalid_redirect_uri", "this server sends its users back to ChatGPT, Claude, Gemini and programs on their own computer only (--oauth-also)");
         auto method = jstr(j, "token_endpoint_auth_method");
         if (method.empty())
             method = "client_secret_basic";  // (as RFC 7591 has it)
@@ -559,17 +568,18 @@ struct McpOAuth::State {
 
     static std::string scopeOf(bool write) { return write ? "library.read library.write offline_access" : "library.read offline_access"; }
 
-    // A pair of new ones for a grant; what was the refresh token is good for a moment longer
-    Json give(Json& grant, const std::string& token)  // (locked)
+    // A pair of new ones for a grant; what was the refresh token is good for a moment longer. `same`: the
+    // refresh token that was shown stays, as Google wants it
+    Json give(Json& grant, const std::string& token, const std::string& same = {})  // (locked)
     {
-        const auto access = kAccess + randomToken(32), refresh = kRefresh + randomToken(32);
+        const auto access = kAccess + randomToken(32), refresh = same.empty() ? kRefresh + randomToken(32) : same;
         Json list = Json::array();
         for (auto& a : grant.value("access", Json::array()))
             if (jint(a, "until") > now() && list.size() < 8)
                 list.push_back(a);
         list.push_back(Json{{"name", nameOf(access)}, {"box", toHex(boxed(access, token))}, {"until", now() + options.accessSeconds}});
         grant["access"] = list;
-        if (grant.contains("refresh"))
+        if (grant.contains("refresh") && same.empty())
             grant["before"] = Json{{"name", grant["refresh"]["name"]}, {"box", grant["refresh"]["box"]}, {"at", now()}};
         grant["refresh"] = Json{{"name", nameOf(refresh)}, {"box", toHex(boxed(refresh, token))}};
         grant["used"] = now();
@@ -628,6 +638,7 @@ struct McpOAuth::State {
         }
         if (type == "refresh_token") {
             const auto given = param(req, "refresh_token"), name = nameOf(given);
+            const bool secret = clientOf(client).contains("secret");
             std::string id, token;
             bool stolen = false;
             {
@@ -664,7 +675,9 @@ struct McpOAuth::State {
             std::lock_guard lock(mutex);
             for (auto& g : kept["grants"])
                 if (jstr(g, "id") == id) {
-                    auto out = give(g, token);
+                    // (one that has no secret gets another each time, as OAuth 2.1 has it)
+                    const bool stays = secret || jstr(g, "chat") == "Gemini";
+                    auto out = give(g, token, stays ? given : std::string());
                     save();
                     return sendJson(res, 200, out);
                 }

@@ -1176,14 +1176,24 @@ TEST_CASE("mcp over http: tokens of a chat are changed, taken back, and nobody e
         devices.insert(jstr(t, "device"));
     CHECK(devices.count("Gemini"));
 
-    // renewed: both are new; the one before still for a moment (its answer may have been lost)
+    // renewed: Gemini keeps its refresh token, as Google wants it, however often
     const auto first = chat.refresh, oldAccess = chat.access;
-    chat.renew(first);
-    CHECK(chat.refresh != first);
-    CHECK(s.post(ping)->status == 200);
+    for (int i = 0; i < 3; ++i) {
+        chat.renew(first);
+        CHECK(chat.refresh == first);
+        CHECK(chat.access != oldAccess);
+        CHECK(s.post(ping)->status == 200);
+    }
     s.token = oldAccess;
     CHECK(s.post(ping)->status == 200);  // (to its hour's end)
-    chat.renew(first);
+    // a chat without a secret gets another each time; the one before is good for a moment (its answer may have been lost)
+    Chat open{s, {}, {}, {}, {}, {}};
+    open.registerAs("ChatGPT", "https://chatgpt.com/connector_platform_oauth_redirect");
+    open.exchange(open.signIn({{"username", "ada"}, {"password", "pw"}}));
+    const auto before = open.refresh;
+    open.renew(before);
+    CHECK(open.refresh != before);
+    open.renew(before);
     // of another client, or without its secret: no
     Chat other{s, {}, {}, {}, {}, {}};
     other.registerAs("Claude", "https://claude.ai/api/mcp/auth_callback");
@@ -1214,7 +1224,7 @@ TEST_CASE("mcp over http: tokens of a chat are changed, taken back, and nobody e
         if (jstr(t, "device") == "Gemini")
             s.store.revokeTokenById("ada", jstr(t, "id"));
     CHECK(at(chat.access) == 401);
-    CHECK(Json::parse(readFile(o.dir / "oauth.json"))["grants"].empty());
+    CHECK(Json::parse(readFile(o.dir / "oauth.json"))["grants"].size() == 1);  // (the other chat's)
     second.stop();
 }
 
@@ -1228,6 +1238,13 @@ TEST_CASE("mcp over http: OAuth leads nobody to a stranger")
         auto res = c.Post("/oauth/register", Json{{"client_name", "ChatGPT"}, {"redirect_uris", Json::array({to})}}.dump(), "application/json");
         CHECK(res->status == 400);
     }
+    // of several addresses the good ones are taken, as Gemini names three
+    auto several = c.Post("/oauth/register", Json{{"redirect_uris", {"https://oauth-redirect.googleusercontent.com/r/a", "https://oauth-redirect-sandbox.googleusercontent.com/r/a", "https://evil.example/",
+                                                                     "https://oauth-redirect-test.googleusercontent.com/a/b", "https://script.googleusercontent.com/r/a"}}}.dump(), "application/json");
+    CHECK(several->status == 201);
+    CHECK(Json::parse(several->body)["redirect_uris"].size() == 3);
+    CHECK_FALSE(has(several->body, "evil"));
+    CHECK_FALSE(has(several->body, "script."));
     CHECK(c.Post("/oauth/register", "[]", "application/json")->status == 400);
     CHECK(c.Post("/oauth/register", "{}", "application/json")->status == 400);
     CHECK(c.Post("/oauth/register", std::string(40000, ' '), "application/json")->status == 413);
