@@ -14914,6 +14914,24 @@ TEST_CASE("reader: a PDF is read aloud with the mouse and the keys, and the page
         CHECK(reader->isOn());
         CHECK(!view->hasTextSelection());
         CHECK(voice->texts[0].text.startsWith("while"));  // (the citation is not read)
+        // with a tool in hand Esc puts that down, and it is read on; R ends it with any tool
+        for (auto [key, tool] : {std::pair{Qt::Key_2, ReaderTool::Highlight}, {Qt::Key_3, ReaderTool::Underline}, {Qt::Key_7, ReaderTool::Ink}}) {
+            QTest::keyClick(view, key);
+            REQUIRE(view->tool() == tool);
+            CHECK(reader->isOn());
+            QTest::keyClick(view, Qt::Key_Escape);
+            CHECK(view->tool() == ReaderTool::Select);
+            CHECK(reader->isOn());
+            CHECK(reader->text() == "while");
+        }
+        QTest::keyClick(view, Qt::Key_2);
+        QTest::keyClick(view, Qt::Key_R);
+        CHECK(!reader->isOn());
+        CHECK(view->tool() == ReaderTool::Highlight);
+        QTest::keyClick(view, Qt::Key_R);
+        CHECK(reader->isOn());
+        QTest::keyClick(view, Qt::Key_Escape);
+        CHECK(reader->isOn());
         // Esc ends it, and a click is a click again
         QTest::keyClick(view, Qt::Key_Escape);
         CHECK(!reader->isOn());
