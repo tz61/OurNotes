@@ -4,6 +4,7 @@
 
 #include <httplib.h>
 
+#include <functional>
 #include <iostream>
 #include <sstream>
 #include <thread>
@@ -201,6 +202,23 @@ TEST_CASE("mcp over http: only with a token of the server, only from Claude, and
     for (auto name : {"trash_items", "replace_file"})
         CHECK_FALSE(tools.count(name));
     CHECK_FALSE(tools["tag_items"]["inputSchema"]["properties"].contains("remove"));
+    // (Gemini takes no object, however deep in a tool's arguments, that does not say what is in it)
+    std::function<void(const std::string&, const Json&)> told = [&](const std::string& where, const Json& schema) {
+        CAPTURE(where);
+        if (jstr(schema, "type") == "object" && where.find('/') != std::string::npos)
+            CHECK((schema.contains("properties") && !schema["properties"].empty()));
+        if (jstr(schema, "type") == "array") {
+            REQUIRE(schema.contains("items"));
+            told(where + "/items", schema["items"]);
+        }
+        if (schema.contains("properties"))
+            for (auto& [name, p] : schema["properties"].items()) {
+                CHECK_FALSE(jstr(p, "description").empty());
+                told(where + "/" + name, p);
+            }
+    };
+    for (auto& [name, t] : tools)
+        told(name, t["inputSchema"]);
     CHECK(tools["search_items"]["inputSchema"]["properties"]["mode"]["enum"] == Json::array({"quick", "all"}));
     // a tool, with a stream asked for: an event
     res = s.post(Json{{"jsonrpc", "2.0"}, {"id", 3}, {"method", "tools/call"}, {"params", Json{{"name", "list_libraries"}}}},
