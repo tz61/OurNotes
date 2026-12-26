@@ -406,9 +406,10 @@ struct McpHttpServer::State {
                 std::vector<std::string> later;
                 for (auto& t : left) {
                     try {
-                        if (auto user = userOf(t); !user.empty())
+                        if (auto user = userOf(t); !user.empty()) {
                             watchFor(user, t);
-                        else
+                            readLater(user, t);  // (what was left before a restart)
+                        } else
                             std::fprintf(stderr, "%s a token in %s is of nobody (any more)\n", nowIso().c_str(), pathString(options.tokenFile).c_str());
                     } catch (const std::exception&) {  // (the ournotesd is not up yet)
                         later.push_back(t);
