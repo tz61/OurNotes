@@ -1,4 +1,4 @@
-# OurNotes in a chat with Claude (MCP)
+# OurNotes in a chat: Claude, ChatGPT, Gemini (MCP)
 
 `ournotes-cli mcp` is a [Model Context Protocol](https://modelcontextprotocol.io) server:
 a chat in the Claude desktop app (or another MCP client) can search the library, read its
@@ -76,6 +76,8 @@ is the next section.
 
 ## On the web and the phone
 
+(ChatGPT and Gemini: set up the same way, then see [below](#chatgpt-gemini-and-others-signing-in-with-oauth).)
+
 Claude on the web and in the phone app reaches a *custom connector* over the internet, from
 Anthropic's own addresses. If you have an [ournotesd server](server.md), `ournotes-cli mcp
 --http` beside it is one: you ask for papers on a subject, and those you want are in your
@@ -90,8 +92,13 @@ deleted, moved to the trash or replaced (Claude's research mode uses a connector
 without asking each time).
 Who asks shows a token of your ournotesd server, which you give Claude and can take back; the
 service itself keeps none. Paths of files and addresses of pictures are refused, so that a
-text Claude has read cannot send it to the server's own files or network. Searching the
-PDFs' text is not offered; reading a PDF is.
+text Claude has read cannot send it to the server's own files or network.
+
+While nothing is asked, the service reads the text of the library's PDFs one after the other, so that
+all of them can be searched, and fetches the LaTeX source of those that are on arXiv (one every few
+seconds). Both are kept beside the copy of the library, without the PDFs; `--no-reading-ahead` turns
+that off, and then each is read when it is asked for. A new library of some hundred papers takes a
+quarter of an hour or two.
 
 1. On the server, put `ournotes-cli` in `/usr/local/bin` and start the service, which listens
    on 127.0.0.1:8643 only:
@@ -147,6 +154,60 @@ PDFs' text is not offered; reading a PDF is.
    `https://…/mcp`, and as the way to sign in *API key*, sent as *Authorization: Bearer*, with
    that token. The phone app has the connector then as well.
 
+### ChatGPT, Gemini and others: signing in with OAuth
+
+ChatGPT and Gemini take no token: they send you to a page where you sign in and say what they may do
+(OAuth). The service has such a page of its own once it is told its address for the world, with
+`--address` (`sudo systemctl edit ournotes-mcp`):
+
+```ini
+[Service]
+ExecStart=
+ExecStart=/usr/local/bin/ournotes-cli mcp --http 127.0.0.1:8643 --server https://127.0.0.1:8642 --insecure --address https://mcp.example.org --data-dir /var/lib/ournotes-mcp
+```
+
+and the reverse proxy passes these on besides `/mcp`, to every address (your browser opens the page;
+Google does not say from which addresses Gemini comes):
+
+```nginx
+location /oauth/ {
+    proxy_pass http://127.0.0.1:8643;
+}
+location /.well-known/oauth- {
+    proxy_pass http://127.0.0.1:8643;
+}
+```
+
+If something in front of the server checks for browsers (Cloudflare's challenge, for one), let `/mcp`,
+`/oauth/` and `/.well-known/oauth-` through without it: a chat's servers cannot answer it.
+
+Then, with `https://mcp.example.org/mcp` as the address:
+
+- **ChatGPT**, on the web: [chatgpt.com/plugins](https://chatgpt.com/plugins), the plus button, *Add custom MCP
+  server*, *OAuth* as authentication, *Create as a plugin*. In a chat: `@` and its name. OpenAI
+  [names](https://help.openai.com/en/articles/12584461-creating-custom-mcp-apps-in-chatgpt) Business, Enterprise
+  and Edu as the plans that have this (December 2026).
+- **Gemini**, on the web at gemini.google.com: *Settings → Connected Apps → Custom apps → Add a custom app*. In a
+  chat: `@` and its name, in the phone app too. Google
+  [asks](https://support.google.com/gemini/answer/17209137) for a personal account, 18 years or over, in the US,
+  in English, with *History* on (December 2026).
+- **Claude**: *Add custom connector* with the address, and *OAuth* as the sign-in method.
+
+The page asks for the user name and the password of your `ournotesd`, or for a sign-in link that OurNotes
+makes on a device of yours (*Sign In Another Device*). A box says whether the chat may change things or only
+read. The password goes to your own server and nowhere else.
+
+- What a chat gets is a token for the tools here, not for your server: it is good for an hour, and the one
+  it gets the next with is used once. `sudo ournotesd tokens alice` lists the chat by its name, and
+  `sudo ournotesd revoke-token alice ID` ends it.
+- You are only ever sent back to ChatGPT, Claude, Gemini or a program on your own computer. Others are to be
+  named: `--oauth-also chat.example.com`.
+- A link to that page that somebody sends you would let *their* chat in: sign in there only when you have
+  just added OurNotes to a chat yourself.
+
+Notes and marks say which chat made them (`createdBy`), and a chat deletes only its own annotations
+unless you ask for yours to go.
+
 `journalctl -u ournotes-mcp` tells which tool was used when, not with what.
 
 Claude does not hand the files of a chat (one you gave it, a PDF it made) to a connector that is
@@ -162,43 +223,55 @@ Reading (always offered):
 | `list_libraries` | your libraries and group libraries |
 | `list_collections` | every collection's path (`FA26/CS8803`), key and number of items |
 | `search_items` | items by words (titles and authors; every field and the notes; or the PDFs' text too), collection, tags, unfiled or in the trash; 50 at a time unless asked for more or fewer |
-| `get_item` | one item's fields, notes and attachments |
-| `read_text` | a PDF's text, 20 pages at a time from any page, or a note's |
+| `search_text` | where words stand in the PDFs' text, with their pages and the sentences around them: in all PDFs, a collection's, or one |
+| `get_item` | one item's fields, notes (as Markdown) and attachments |
+| `get_outline` | a PDF's sections with their pages; its figures and tables, with the area where each is |
+| `read_text` | a PDF's text by section or pages, without the references if wanted; an arXiv paper's LaTeX by section; a note |
 | `view_page` | a PDF's page, or a part of it, as a picture with its annotations: figures, tables, scanned pages |
 | `get_annotations` | your highlights, underlines, notes and drawings in an item's PDFs |
 | `reading_time` | how long you read PDFs on your devices, by day and by paper; with `sessions`, when and on which |
 | `list_tags`, `get_related` | tags; the items marked as related |
 | `format_citations` | a bibliography or in-text citations in a style (APA, IEEE, ...) |
 | `export_items` | BibTeX, RIS or CSL JSON |
-| `get_link` | a Markdown link that opens an item, a note or a page in OurNotes: from other apps on the phone and the tablet (since 0.3.8; from Claude's app with `--links`, see above), on the computer from its notes |
+| `get_link` | a Markdown link (or one for each of several pages) that opens an item, a note or a page in OurNotes: from other apps on the phone and the tablet (since 0.3.8; from Claude's app with `--links`, see above), on the computer from its notes |
 
 An answer holds some 60,000 bytes (about 25,000 tokens, the most that Claude Code takes). What is
 longer comes in parts, always of whole entries: a list has `total` and, where there is more,
 `next_offset`, which the same tool takes as `offset`; a PDF ends at a page and says which. An item's
 notes that are too long together are named, to be asked for by their own keys.
 
+To answer a question about a paper, `search_text` with its key gives the lines that matter, some hundred
+tokens in place of tens of thousands. LaTeX is longer than the text by half, but its formulas can be
+copied: it comes a section at a time, as one file, without comments, drawings and references, with the
+paper's own commands that the section uses defined before it. It is fetched from arXiv when it is first asked
+for. A paper that arXiv has as a PDF only is read as text, and the answer says so.
+
 Changing (with `--write`):
 
 | Tool | What it does |
 |------|--------------|
-| `add_note`, `edit_note` | a note (in Markdown) under an item or of its own; replaced or added to |
+| `add_note`, `edit_note` | a note (in Markdown) under an item or of its own; words of it replaced, all of it, or something added. The answer says how many formulas and pictures it has, and which the app cannot show |
 | `set_fields` | an item's title, date, abstract, DOI and other fields |
 | `tag_items`, `file_items` | tags added and removed; items put into a collection |
+| `add_related` | items marked as related to each other |
 | `create_collection` | a new collection |
-| `annotate_pdf` | a highlight, underline or note on a passage of a PDF, found by its words; or an area of a page marked |
+| `annotate_pdf` | a highlight, underline or note on a passage of a PDF, found by its words; or an area of a page marked; several at once with `marks` |
 | `edit_annotation` | an annotation's comment or colour |
 | `replace_file` | a PDF's file replaced by a new version (a path on your computer), its annotations, links and page kept; or the previous file put back |
 | `add_items` | items by DOI, arXiv ID, ISBN or PMID (looked up online) |
 | `trash_items` | items, notes or attachments moved to the trash |
-| `delete_annotations` | highlights, notes and drawings in PDFs deleted (annotations only) |
+| `delete_annotations` | highlights, notes and drawings in PDFs deleted (annotations only; the chat's own, unless you asked for yours to go) |
+
+On the web, `list_changes` shows what the tools changed, deleted or added, and `undo_change` undoes it: what
+was changed or deleted is put back, what was added goes to the trash.
 
 Notes are written in Markdown; coloured text is `<span style="color: #ff6666">...</span>`
 in it (the app's colours: red `#ff6666`, blue `#2ea8e5`, green `#5fb236`, ...), and
 `<u>`, `<s>`, `<sub>`, `<sup>` work too. A figure or any place of a PDF's page is put in as a picture
 with `![caption](pdf:KEY?page=3&area=72,90,540,300)` (points from the page's top left; without
-`area`, the whole page). To change a note you formatted, Claude reads its
-HTML with `get_item`, changes what it should, and sends it back whole with `format: html`,
-so your colours stay. If the note is open in OurNotes when Claude changes it, Ctrl+Z in
+`area`, the whole page). A part of a note is changed by its words (`old_text`): only the paragraphs
+they are in are written anew, and the rest of the note stays to the letter, your colours too. What
+Markdown does not have (a centred paragraph, say) is named, and changed as HTML with `format: html`. If the note is open in OurNotes when Claude changes it, Ctrl+Z in
 the note takes the change back (and Ctrl+Shift+Z brings it again), while it stays open.
 
 Each tool runs the `ournotes-cli` command of the same purpose (`items`, `show`, `text`,

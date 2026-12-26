@@ -1082,7 +1082,7 @@ TEST_CASE("mcp over http: a chat signs its user in with OAuth, and has what the 
     // yes, but only to read
     auto code = chat.signIn({{"username", "ada"}, {"password", "pw"}});
     auto given = chat.exchange(code);
-    CHECK(given["scope"] == "library.read");
+    CHECK(given["scope"] == "library.read offline_access");
     CHECK(startsWith(chat.access, "oat_"));
     CHECK(has(s.ok("search_items", {{"query", "attention"}}), paper));
     CHECK(has(s.refused("add_note", {{"text", "x"}, {"item_key", paper}}), "add_note"));

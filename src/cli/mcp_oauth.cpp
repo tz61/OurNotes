@@ -557,7 +557,7 @@ struct McpOAuth::State {
         return given.empty() || given == options.resource || given == options.issuer;
     }
 
-    static std::string scopeOf(bool write) { return write ? "library.read library.write" : "library.read"; }
+    static std::string scopeOf(bool write) { return write ? "library.read library.write offline_access" : "library.read offline_access"; }
 
     // A pair of new ones for a grant; what was the refresh token is good for a moment longer
     Json give(Json& grant, const std::string& token)  // (locked)
@@ -790,7 +790,8 @@ void McpOAuth::mount(httplib::Server& server)
                              {"grant_types_supported", Json::array({"authorization_code", "refresh_token"})},
                              {"code_challenge_methods_supported", Json::array({"S256"})},
                              {"token_endpoint_auth_methods_supported", Json::array({"none", "client_secret_basic", "client_secret_post"})},
-                             {"scopes_supported", Json::array({"library.read", "library.write"})},
+                             // (offline_access: ChatGPT and Claude ask for it, and stay signed in then)
+                             {"scopes_supported", Json::array({"library.read", "library.write", "offline_access"})},
                              {"authorization_response_iss_parameter_supported", true},
                              {"client_id_metadata_document_supported", true}}
                             .dump(),

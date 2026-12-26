@@ -68,7 +68,13 @@ ournotes-cli items --search "diffusion" --json        # all libraries; --library
 ournotes-cli show ABCD2345 --json          # the item, its notes (HTML and text), its attachments
 ournotes-cli text ABCD2345 --pages 15      # the item's PDF as text, "[page N]" before each page
 ournotes-cli text ABCD2345 --from 16 --pages 15     # pages 16 to 30
-ournotes-cli text NOTE2345                 # a note as text
+ournotes-cli text NOTE2345                 # a note as text (--markdown: with its formatting)
+ournotes-cli outline ABCD2345              # sections with their pages; figures and tables with their areas
+ournotes-cli text ABCD2345 --section 3.1   # one section (a number or a title), with those in it
+ournotes-cli text ABCD2345 --no-references # without the list of references
+ournotes-cli text ABCD2345 --source latex --section 3.1   # arXiv's LaTeX of it (without --section: which there are)
+ournotes-cli find "GPU-hours"              # in every PDF: papers, pages, the sentences around it (first: index)
+ournotes-cli find "GPU-hours" --in ABCD2345    # in one PDF or note; also --collection C, --json
 ournotes-cli annotations ABCD2345 --json   # highlights and comments in its PDFs
 ournotes-cli export ABCD2345 --format csljson         # or bibtex, ris
 ournotes-cli cite --collection "FA26/CS8803" --style apa
@@ -99,6 +105,7 @@ ournotes-cli add-note ABCD2345 - < summary.md               # a note under the i
 ournotes-cli add-note --collection "FA26/CS8803" "Exam on Friday"  # a note of its own, in the collection
 ournotes-cli edit-note NOTE2345 - < new.md                  # replace its text
 ournotes-cli edit-note NOTE2345 --append --text "Checked again on Friday."
+ournotes-cli edit-note NOTE2345 --old "**Key**: 3" "**Key**: 4"   # words of its Markdown, the rest left as it is
 
 ournotes-cli new-collection "Week 1" --parent "FA26/CS8803"        # prints the new key
 ournotes-cli file ABCD2345 --collection "FA26/CS8803/Week 1"        # unfile takes it out
@@ -269,7 +276,7 @@ Leave syncing to the app: do not run `ournotes-cli sync` unless the user asks fo
 - List before you change: show the user what a bulk change will touch (`items --json`),
   and ask before renaming, retagging or trashing many items.
 - Prefer adding (a note, a tag) to rewriting what the user wrote: `edit-note` replaces a
-  note's text, so read it first (`text NOTE2345`), and use `--append` to add to it.
+  note's text, so change a part of it with `--old`, or use `--append` to add to it.
 - Changes reach every computer and the server the library syncs with.
 
 ## In a chat: `ournotes-cli mcp`

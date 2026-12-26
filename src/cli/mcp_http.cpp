@@ -42,8 +42,8 @@ constexpr std::chrono::seconds kSign{10};                // while a tool runs: t
 constexpr size_t kMostFiles = 5;                         // PDFs that one note's pictures are of
 constexpr const char* kFilesHere = "files-here.json";    // the PDFs fetched, the last read last
 constexpr const char* kTarget = "server";
-// Browsers say from which page a request is: from another than these it is not Claude's
-const std::set<std::string> kOrigins = {"https://claude.ai", "https://claude.com"};
+// Browsers say from which page a request is: from another than these it is no chat's
+const std::set<std::string> kOrigins = {"https://claude.ai", "https://claude.com", "https://chatgpt.com", "https://gemini.google.com"};
 
 void sendJson(httplib::Response& res, int status, const Json& j)
 {

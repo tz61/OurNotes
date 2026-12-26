@@ -53,5 +53,5 @@ private:
     std::unique_ptr<State> state_;
 };
 
-// mcp --http [HOST:]PORT --server URL [--insecure] [--links URL] [--data-dir DIR]
+// mcp --http [HOST:]PORT --server URL [--insecure] [--address URL] [--links URL] [--data-dir DIR]
 int serveMcpHttp(Args& args);
