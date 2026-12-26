@@ -34,6 +34,11 @@ This version is about chats that work with your library: Claude, and now ChatGPT
 - What a chat added can be undone as well: it goes to the trash
 - Several passages are marked at once; items are marked as related
 
+**On your server**
+
+- The text of all PDFs is read ahead, so that they can be searched, and arXiv's LaTeX is fetched: within seconds
+  after a paper was added on any device. 287 PDFs took six minutes and 60 MB on a small server
+
 The same is there on the command line: `ournotes-cli find`, `outline`, `text --section`, `text --source latex`,
 `edit-note --old`. For chats on the web, `ournotes-cli` is to be updated on the server; `ournotesd` is as it was.
 

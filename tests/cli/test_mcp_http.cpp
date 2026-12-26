@@ -14,6 +14,7 @@
 #include "cli/mcp_http.h"
 #include "core/hash.h"
 #include "core/login_link.h"
+#include "core/fulltext.h"
 #include "core/library.h"
 #include "core/reading_log.h"
 #include "core/sync/engine.h"
@@ -72,6 +73,7 @@ struct Setup {
         o.keptFiles = keptFiles;
         o.links = links;
         o.readAhead = readAhead;
+        o.settle = std::chrono::milliseconds(50);
         o.address = address;
         mcp = std::make_unique<McpHttpServer>(commands, o);
         mcp->mount(web.http);
@@ -922,6 +924,23 @@ TEST_CASE("mcp over http: the PDFs are read ahead, and then answer without their
     CHECK(has(s.ok("search_text", {{"query", "second line"}, {"key", pdf2}}), "[page 1]"));
     CHECK(has(s.ok("get_outline", {{"key", paper}}), "1 pages"));
     CHECK(s.filesHere().empty());
+    // a paper added on the computer: read as soon as it is synced, before any chat asks
+    std::string pdf3;
+    auto third = paperWithPdf(s.computer, lib, s.dir.path, "Three", &pdf3);
+    s.sync();
+    bool read = false;
+    for (int i = 0; i < 100 && !read; ++i) {
+        std::this_thread::sleep_for(std::chrono::milliseconds(100));
+        Library copy(s.dir.path / "copies" / "user-ada");
+        for (auto& l : copy.libraries())
+            read = read || copy.fulltext().keys(l.id).count(pdf3);
+    }
+    CHECK(read);
+    CHECK(has(s.ok("search_text", {{"query", "hello world"}, {"key", third}}), "[page 1]"));
+    // the token taken back: nothing more is looked at, until another one comes
+    s.store.revokeToken(s.token);
+    s.token = s.store.createToken("ada", "Claude");
+    s.ok("list_libraries", Json::object());
     // a page as a picture needs the file
     s.ok("view_page", {{"key", paper}});
     CHECK(s.filesHere() == std::set<std::string>{pdf1});
@@ -1247,4 +1266,39 @@ TEST_CASE("mcp over http: OAuth leads nobody to a stranger")
     httplib::Client p(plain.web.url());
     for (auto path : {"/oauth/authorize", "/.well-known/oauth-authorization-server", "/.well-known/oauth-protected-resource"})
         CHECK(p.Get(path)->status == 404);
+}
+
+TEST_CASE("mcp over http: with a token of its own the PDFs are read before any chat comes")
+{
+    Setup s;
+    auto lib = s.library();
+    std::string pdf;
+    paperWithPdf(s.computer, lib, s.dir.path, "One", &pdf);
+    s.sync();
+    writeFileAtomic(s.dir.path / "token", "# for reading ahead\n" + s.store.createToken("ada", "MCP service") + "\n" + std::string(64, 'a') + "\n");
+    McpHttpOptions o;
+    o.dir = s.dir.path / "others";
+    o.server = s.server.url();
+    o.settle = std::chrono::milliseconds(50);
+    o.readAhead = true;
+    o.tokenFile = s.dir.path / "token";
+    McpHttpServer own(s.commands, o);
+    auto isRead = [&](const std::string& key) {
+        for (int i = 0; i < 150; ++i) {
+            std::this_thread::sleep_for(std::chrono::milliseconds(100));
+            std::error_code ec;
+            if (!fs::exists(o.dir / "user-ada" / "fulltext.sqlite", ec))
+                continue;
+            Library copy(o.dir / "user-ada");
+            for (auto& l : copy.libraries())
+                if (copy.fulltext().keys(l.id).count(key))
+                    return true;
+        }
+        return false;
+    };
+    CHECK(isRead(pdf));
+    std::string later;
+    paperWithPdf(s.computer, lib, s.dir.path, "Two", &later);
+    s.sync();
+    CHECK(isRead(later));
 }

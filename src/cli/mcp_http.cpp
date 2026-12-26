@@ -30,6 +30,7 @@
 #include "core/sync/engine.h"
 #include "formats/latex_source.h"
 #include "ournotes/version.h"
+#include "sync/change_watcher.h"
 #include "sync/http_transport.h"
 
 using namespace on;
@@ -299,10 +300,126 @@ struct McpHttpServer::State {
         std::mutex mutex;
         std::condition_variable wake;
         std::map<std::string, std::string> wanted;  // user: a token, for as long as that takes
-        std::set<std::string> failed;               // not to be tried again before the next start
+        std::map<std::string, Clock::time_point> failed;  // what could not be had or read: until then not again
+        std::map<std::string, int> missing;               // files that were not there: how often
         bool stop = false;
         std::thread thread;
+
+        bool isFailed(const std::string& key)
+        {
+            auto it = failed.find(key);
+            return it != failed.end() && Clock::now() < it->second;
+        }
     } reader;
+
+    // Something new on the ournotesd (a paper added on the phone): the copy is synced, and what is new
+    // is read. With the token shown last; when that is taken back, until the next one comes.
+    struct Watched {
+        std::atomic<uint64_t> syncs{0};
+        std::atomic<bool> over{false};  // the token is good no more
+        std::unique_ptr<sync::ChangeWatcher> watcher;
+    };
+    std::mutex watchedMutex;
+    std::map<std::string, std::shared_ptr<Watched>> watched;  // by user
+
+    void watchFor(const std::string& user, const std::string& token)
+    {
+        std::shared_ptr<Watched> before;
+        struct End {  // (after the lock is given back: it waits for what the watcher does just now)
+            std::shared_ptr<Watched>& w;
+            ~End()
+            {
+                if (w)
+                    w->watcher.reset();
+            }
+        } end{before};
+        std::lock_guard lock(watchedMutex);
+        auto& now = watched[user];
+        if (now && !now->over)
+            return;
+        before = std::move(now);
+        now = std::make_shared<Watched>();
+        std::weak_ptr<Watched> self = now;
+        sync::ChangeWatcher::Hooks hooks;
+        hooks.connect = [this, self, token]() -> std::unique_ptr<sync::Transport> {
+            auto t = std::make_unique<sync::HttpTransport>(options.server, token, options.verifyTls);
+            try {
+                t->me();
+            } catch (const sync::SyncError& e) {
+                if (e.status == 401 || e.status == 403)
+                    if (auto w = self.lock())
+                        w->over = true;
+                throw;
+            }
+            return t;
+        };
+        hooks.pulledVersions = [this, user] {
+            std::map<std::string, int64_t> pulled;
+            fs::create_directories(folder(user));
+            Library lib(folder(user));
+            for (auto& l : lib.libraries())
+                if (l.syncTarget == kTarget)
+                    pulled[l.uid] = l.syncVersion;
+            return pulled;
+        };
+        hooks.syncCount = [self] {
+            auto w = self.lock();
+            return w ? w->syncs.load() : 0;
+        };
+        hooks.changed = [this, self, user, token] {
+            auto w = self.lock();
+            if (!w)
+                return;
+            // (a paper comes in several steps, its file last)
+            if (!restFor(options.settle))
+                return;
+            ++w->syncs;
+            try {
+                std::lock_guard lock(work);
+                Library lib(folder(user));
+                lib.setFollowsLinks(false);
+                syncCopy(lib, token);
+                synced[user] = Clock::now();
+            } catch (const std::exception& e) {
+                std::fprintf(stderr, "%s %s: the copy is not synced: %s\n", nowIso().c_str(), user.c_str(), e.what());
+            }
+            ++w->syncs;
+            readLater(user, token);
+        };
+        now->watcher = std::make_unique<sync::ChangeWatcher>(std::move(hooks));
+    }
+
+    // Those whose tokens this service has of its own are watched from the start on
+    std::thread starting;
+
+    void begin()
+    {
+        if (!options.readAhead || options.tokenFile.empty())
+            return;
+        std::vector<std::string> tokens;
+        for (auto& line : split(readFile(options.tokenFile), '\n'))
+            if (auto t = trim(line); !t.empty() && t[0] != '#')
+                tokens.push_back(t);
+        starting = std::thread([this, tokens] {
+            auto left = tokens;
+            for (auto wait = std::chrono::seconds(1); !left.empty(); wait = std::min(wait * 2, std::chrono::seconds(300))) {
+                std::vector<std::string> later;
+                for (auto& t : left) {
+                    try {
+                        if (auto user = userOf(t); !user.empty())
+                            watchFor(user, t);
+                        else
+                            std::fprintf(stderr, "%s a token in %s is of nobody (any more)\n", nowIso().c_str(), pathString(options.tokenFile).c_str());
+                    } catch (const std::exception&) {  // (the ournotesd is not up yet)
+                        later.push_back(t);
+                    }
+                }
+                left.swap(later);
+                if (!left.empty() && !restFor(wait))
+                    return;
+            }
+        });
+    }
 
     ~State()
     {
@@ -311,6 +428,17 @@ struct McpHttpServer::State {
             reader.stop = true;
         }
         reader.wake.notify_all();
+        if (starting.joinable())
+            starting.join();
+        {
+            std::map<std::string, std::shared_ptr<Watched>> all;
+            {
+                std::lock_guard lock(watchedMutex);
+                all.swap(watched);
+            }
+            for (auto& [user, w] : all)
+                w->watcher.reset();
+        }
         if (reader.thread.joinable())
             reader.thread.join();
     }
@@ -345,24 +473,29 @@ struct McpHttpServer::State {
                 token = reader.wanted.begin()->second;
                 reader.wanted.erase(reader.wanted.begin());
             }
+            bool again = false;
             try {
                 if (options.readAhead)
-                    readPdfs(user, token);
+                    again = readPdfs(user, token);
                 if (options.latexAhead)
                     fetchLatex(user);
             } catch (const std::exception& e) {
                 std::fprintf(stderr, "%s reading ahead: %s\n", nowIso().c_str(), e.what());
             }
-            if (!restFor(std::chrono::seconds(20)))  // (looking through the library for what is new is work too)
+            if (!restFor(options.settle * 4))  // (looking through the library for what is new is work too)
                 return;
+            if (again)
+                readLater(user, token);
         }
     }
 
-    void readPdfs(const std::string& user, const std::string& token)
+    // True: a file was not on the ournotesd yet, and is to be looked for again
+    bool readPdfs(const std::string& user, const std::string& token)
     {
         Library lib(folder(user));
         lib.setFollowsLinks(false);
         int read = 0;
+        bool again = false;
         for (auto& l : lib.libraries()) {
             const auto known = lib.fulltext().keys(l.id);
             for (auto& r : lib.itemRows(l.id)) {
@@ -370,7 +503,11 @@ struct McpHttpServer::State {
                     continue;
                 const auto started = Clock::now();
                 auto pdf = lib.item(l.id, r.key);
-                if (!pdf || reader.failed.count(r.key) || (known.count(r.key) && paperIsRead(lib, l.id, *pdf)))
+                if (reader.isFailed(r.key)) {
+                    again = again || (reader.missing.count(r.key) && reader.missing[r.key] < 20);
+                    continue;
+                }
+                if (!pdf || (known.count(r.key) && paperIsRead(lib, l.id, *pdf)))
                     continue;
                 bool brought = false;
                 {
@@ -383,14 +520,16 @@ struct McpHttpServer::State {
                             brought = sync::SyncEngine(lib, server, kTarget, o).downloadAttachment(l.id, r.key);
                         } catch (const std::exception&) {
                         }
-                        if (!brought) {
-                            reader.failed.insert(r.key);
+                        if (!brought) {  // (of a paper just added the file comes last)
+                            const bool soon = ++reader.missing[r.key] < 20;
+                            reader.failed[r.key] = Clock::now() + (soon ? options.settle * 2 : std::chrono::hours(6));
+                            again = again || soon;
                             continue;
                         }
                     }
                 }
                 if (!readPaper(lib, l.id, *pdf))
-                    reader.failed.insert(r.key);
+                    reader.failed[r.key] = Clock::now() + std::chrono::hours(24);
                 else
                     ++read;
                 if (brought) {
@@ -406,11 +545,12 @@ struct McpHttpServer::State {
                 malloc_trim(0);
 #endif
                 if (!restFor(std::max(std::chrono::milliseconds(200), std::chrono::duration_cast<std::chrono::milliseconds>(Clock::now() - started))))
-                    return;
+                    return false;
             }
         }
         if (read && options.log)
             std::fprintf(stderr, "%s %s: the text of %d PDFs read ahead\n", nowIso().c_str(), user.c_str(), read);
+        return again;
     }
 
     void fetchLatex(const std::string& user)
@@ -421,7 +561,7 @@ struct McpHttpServer::State {
             Library lib(folder(user));
             cache = arxivCache(lib);
             for (auto& [l, id] : arxivPapers(lib))
-                if (!formats::arxivSourceKept(id, cache) && !reader.failed.count(id))
+                if (!formats::arxivSourceKept(id, cache) && !reader.isFailed(id))
                     ids.push_back(id);
         }
         int fetched = 0, unanswered = 0;
@@ -431,7 +571,7 @@ struct McpHttpServer::State {
                 ++fetched;
             } catch (const std::exception&) {  // (none, which is kept; or arXiv does not answer: at the next start)
                 if (!formats::arxivSourceKept(id, cache)) {
-                    reader.failed.insert(id);
+                    reader.failed[id] = Clock::now() + std::chrono::hours(1);
                     if (++unanswered == 3)
                         break;
                 }
@@ -488,6 +628,8 @@ struct McpHttpServer::State {
         };
         o.after = [&](bool changes) -> std::string {
             readLater(user, token);
+            if (options.readAhead)
+                watchFor(user, token);
             if (!changes)
                 return {};
             auto lib = open();
@@ -608,6 +750,7 @@ McpHttpServer::McpHttpServer(CommandMap& commands, McpHttpOptions options)
     setConfined(true);
     registerKeptChangesCommands(commands);
     registerChatCommands(commands);
+    state_->begin();
 }
 
 McpHttpServer::~McpHttpServer() { setConfined(false); }
@@ -665,6 +808,7 @@ int serveMcpHttp(Args& args)
     options.log = true;
     options.address = args.option("--address");
     options.oauthAlso = commaList(args.option("--oauth-also"));
+    options.tokenFile = u8path(args.option("--token-file"));
     options.readAhead = options.latexAhead = !args.flag("--no-reading-ahead");
     if (port < 1 || port > 65535 || options.server.empty() || args.option("--data-dir").empty()) {
         std::cerr << "usage: ournotes-cli mcp --http [HOST:]PORT --server URL [--insecure] [--address URL] [--links URL] --data-dir DIR\n"

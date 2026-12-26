@@ -100,6 +100,24 @@ seconds). Both are kept beside the copy of the library, without the PDFs; `--no-
 that off, and then each is read when it is asked for. A new library of some hundred papers takes a
 quarter of an hour or two.
 
+A paper that you add on any device is read so within seconds after it was synced. For that the service
+watches your `ournotesd` with the token that a chat showed it, which it keeps in memory only: after a
+restart, from the next time that a chat uses it. With a token of its own it does so from the start:
+
+```sh
+sudo sh -c 'umask 077; ournotesd token alice --device "MCP service" > /etc/ournotesd/mcp-token'
+sudo systemctl edit ournotes-mcp
+```
+
+```ini
+[Service]
+LoadCredential=token:/etc/ournotesd/mcp-token
+ExecStart=
+ExecStart=/usr/local/bin/ournotes-cli mcp --http 127.0.0.1:8643 --server https://127.0.0.1:8642 --insecure --token-file %d/token --data-dir /var/lib/ournotes-mcp
+```
+
+(`%d` is known to systemd 250 and later; before that, `/run/credentials/ournotes-mcp.service/token`.)
+
 1. On the server, put `ournotes-cli` in `/usr/local/bin` and start the service, which listens
    on 127.0.0.1:8643 only:
 

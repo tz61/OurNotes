@@ -186,7 +186,7 @@ For a chat with Claude (or another MCP client):
                                     output: tools to search and read the library (--write:
                                     and to change it); see docs/mcp.md
   mcp --http [HOST:]PORT --server URL [--insecure] [--address URL [--oauth-also HOST,...]]
-      [--links URL] [--no-reading-ahead] --data-dir DIR
+      [--links URL] [--token-file FILE | --no-reading-ahead] --data-dir DIR
                                     the same over HTTP, beside an ournotesd server, for Claude,
                                     ChatGPT and Gemini on the web and the phone (--address: this
                                     server's own, for signing in with OAuth)
