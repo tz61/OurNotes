@@ -1740,6 +1740,11 @@ TEST_CASE("cli: a paper's outline, a section of it, words in it and in all of th
     CHECK(before.find("2 of them have not been read yet") != std::string::npos);
     CHECK(cli.run({"index"}).second.find("2 documents indexed, 0 already") != std::string::npos);
     CHECK(cli.run({"index"}).second.find("0 documents indexed, 2 already") != std::string::npos);
+    // (an outline of another version is made anew)
+    for (auto& e : fs::directory_iterator(lib.dataDir() / "papers"))
+        if (startsWith(pathString(e.path().filename()), "outline-"))
+            writeFileAtomic(e.path(), Json{{"form", 0}}.dump());
+    CHECK(cli.run({"index"}).second.find("2 documents indexed, 0 already") != std::string::npos);
     auto found = cli.run({"find", "gpu hours"}).second;
     INFO(found);
     CHECK(found.find("1 of 2 PDFs") == 0);

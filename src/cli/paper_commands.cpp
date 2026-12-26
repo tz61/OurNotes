@@ -644,8 +644,7 @@ fs::path arxivCache(Library& lib) { return papersDir(lib) / "arxiv"; }
 bool paperIsRead(Library& lib, int64_t id, const Json& pdf)
 {
     auto md5 = contentOf(lib, id, pdf);
-    std::error_code ec;
-    return !md5.empty() && lib.fulltext().isIndexed(id, jstr(pdf, "key"), md5) && fs::is_regular_file(outlineFile(lib, md5), ec);
+    return !md5.empty() && lib.fulltext().isIndexed(id, jstr(pdf, "key"), md5) && keptOutline(lib, md5);  // (one of this form)
 }
 
 bool readPaper(Library& lib, int64_t id, const Json& pdf)
