@@ -79,7 +79,7 @@ if (/^[\w.~%-]+\/[A-Z0-9]{8}(\?[\w.~%=&,-]*)?$/.test(to)) {
   const link = document.getElementById("open");
   link.href = "ournotes://item/" + to;
   link.hidden = false;
-  document.getElementById("about").textContent = "If nothing opens: OurNotes has to be on this device, and some apps' own browsers do not open it. Their menu has \u201cOpen in browser\u201d.";
+  document.getElementById("about").textContent = "If nothing opens: OurNotes has to be on this device (on a computer, version 0.3.10 or later), and some apps' own browsers do not open it. Their menu has \u201cOpen in browser\u201d.";
   location.href = link.href;
 }
 </script>

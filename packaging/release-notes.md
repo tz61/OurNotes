@@ -28,6 +28,12 @@ This version is about chats that work with your library: Claude, and now ChatGPT
 - A new note is checked: formulas that OurNotes cannot draw, pictures that are missing, a link to it
 - Markdown: lists in lists, lists with blank lines between their entries, quotes of several lines
 
+**Links into OurNotes on computers**
+
+- A link that Claude, ChatGPT or Gemini gives to a paper, a page or a note opens in OurNotes on Linux, macOS and
+  Windows too, not only on phones: in the window that is open, or else OurNotes starts with it. On macOS and
+  Windows, start OurNotes once first
+
 **Whose it is**
 
 - Notes and annotations made by a chat say so ("Claude" beside the page in the list of annotations, on computers

@@ -1,4 +1,4 @@
-find_package(Qt6 6.5 REQUIRED COMPONENTS Widgets Svg)
+find_package(Qt6 6.5 REQUIRED COMPONENTS Widgets Svg Network)
 include(MicroTeX)
 include(Speaker)
 
@@ -17,6 +17,7 @@ set(OURNOTES_GUI_SOURCES
     item_pane.cpp
     items_model.cpp
     library_view.cpp
+    link_handler.cpp
     look.cpp
     main_window.cpp
     math_dialog.cpp
@@ -76,7 +77,7 @@ on_embed_file(ournotes_gui "${PROJECT_SOURCE_DIR}/resources/shortcuts.json" on_s
 set_target_properties(ournotes_gui PROPERTIES AUTOMOC ON AUTORCC ON)
 on_add_speaker(ournotes_gui)
 target_link_libraries(ournotes_gui PUBLIC ournotes_core ournotes_sync ournotes_pdf ournotes_formats Qt6::Widgets Qt6::Svg
-    PRIVATE on_microtex)
+    PRIVATE on_microtex Qt6::Network)
 target_compile_definitions(ournotes_gui PRIVATE OURNOTES_MICROTEX_BUILD_RES="${OURNOTES_MICROTEX_RES}")
 if(UNIX AND NOT APPLE)
     # X11 window size hints (x11_size_hints.cpp); libxcb is there wherever Qt's xcb plugin is
@@ -127,7 +128,7 @@ on_copy_runtime_dlls(ournotes)
 
 install(TARGETS ournotes RUNTIME DESTINATION ${CMAKE_INSTALL_BINDIR} BUNDLE DESTINATION .)
 if(UNIX AND NOT APPLE)
-    install(FILES "${PROJECT_SOURCE_DIR}/packaging/ournotes.desktop" DESTINATION ${CMAKE_INSTALL_DATADIR}/applications)
+    install(FILES "${PROJECT_SOURCE_DIR}/packaging/ournotes.desktop" "${PROJECT_SOURCE_DIR}/packaging/ournotes-links.desktop" DESTINATION ${CMAKE_INSTALL_DATADIR}/applications)
     install(FILES "${OURNOTES_ICON_DIR}/ournotes.svg" DESTINATION ${CMAKE_INSTALL_DATADIR}/icons/hicolor/scalable/apps)
     install(DIRECTORY "${OURNOTES_ICON_DIR}/hicolor/" DESTINATION ${CMAKE_INSTALL_DATADIR}/icons/hicolor)
 endif()

@@ -102,6 +102,7 @@
 #include "gui/items_model.h"
 #include "gui/metadata_progress.h"
 #include "core/note_markdown.h"
+#include "gui/link_handler.h"
 #include "gui/math_render.h"
 #include "gui/math_text.h"
 #include "gui/note_editor.h"
@@ -14878,4 +14879,39 @@ TEST_CASE("formulas: what the check without drawing knows is what is drawn")
         ++count;
     }
     CHECK(count > 900);
+}
+
+TEST_CASE("a link clicked in another program goes to the OurNotes that is open")
+{
+    TempDir dir;
+    const QString link = "ournotes://item/zotero-user-1/ABCD2345?page=3";
+    CHECK(LinkHandler::isLink(link));
+    for (auto other : {"https://example.org", "ournotes://login?server=x", "/home/me/a.pdf", "ournotes:", ""})
+        CHECK_FALSE(LinkHandler::isLink(other));
+    CHECK_FALSE(LinkHandler::handOver({link}, dir.path / "data"));  // none is open
+    LinkHandler open(dir.path / "data");
+    QStringList came;
+    QObject::connect(&open, &LinkHandler::opened, [&](const QUrl& url) { came << url.toString(QUrl::FullyEncoded); });
+    // from another program (here another thread: it waits for the answer)
+    auto handOver = [&](const QStringList& links, const fs::path& data) {
+        std::atomic<int> took{-1};
+        std::thread t([&] { took = LinkHandler::handOver(links, data); });
+        for (int i = 0; i < 500 && took < 0; ++i)
+            QTest::qWait(10);
+        t.join();
+        QTest::qWait(20);
+        return took == 1;
+    };
+    CHECK(handOver({link}, dir.path / "data"));
+    CHECK(came == QStringList{link});
+    CHECK_FALSE(handOver({link}, dir.path / "another"));  // (another library's)
+    CHECK(handOver({link, "https://example.org", link}, dir.path / "data"));
+    CHECK(came.size() == 3);  // (what is no link is passed over)
+    {
+        LinkHandler second(dir.path / "data");  // a second window of the same library leaves them to the first
+        CHECK(handOver({link}, dir.path / "data"));
+        CHECK(came.size() == 4);
+    }
+    CHECK(handOver({link}, dir.path / "data"));
+    CHECK(came.size() == 5);
 }
