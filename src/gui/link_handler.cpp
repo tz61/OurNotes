@@ -42,7 +42,19 @@ QString serverName(const fs::path& dataDir)
 {
     std::error_code ec;
     auto path = fs::weakly_canonical(dataDir, ec);
-    return "ournotes-" + QString::fromStdString(sha256Hex(pathString(ec ? dataDir : path) + "\n" + ss(QDir::homePath())).substr(0, 20));
+    const auto name = "ournotes-" + QString::fromStdString(sha256Hex(pathString(ec ? dataDir : path) + "\n" + ss(QDir::homePath())).substr(0, 20));
+#ifdef Q_OS_UNIX
+    // A file: in the user's own folder for such, the same whoever starts the program (TMPDIR may differ).
+    // Its whole path has some 100 bytes at most, and Qt makes it in a folder beside it first.
+    auto folder = qEnvironmentVariable("XDG_RUNTIME_DIR");
+    if (folder.isEmpty() || !QFileInfo(folder).isWritable())
+        folder = QDir::tempPath();
+    if (folder.toUtf8().size() + name.size() > 80)
+        folder = "/tmp";
+    return folder + "/" + name;
+#else
+    return name;
+#endif
 }
 
 } // namespace
