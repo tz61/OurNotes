@@ -239,7 +239,7 @@ Reading (always offered):
 | Tool | What it gives |
 |------|---------------|
 | `list_libraries` | your libraries and group libraries |
-| `list_collections` | every collection's path (`FA26/CS8803`), key and number of items |
+| `list_collections` | every collection's path (`FA26/CS8803`) and number of items, or with `query` those with these words in their path |
 | `search_items` | items by words (titles and authors; every field and the notes; or the PDFs' text too), collection, tags, unfiled or in the trash; with when each was added, and sorted by that if wanted; 50 at a time unless asked for more or fewer |
 | `search_text` | where words stand in the PDFs' text, with their pages and the sentences around them: in all PDFs, a collection's, or one |
 | `get_item` | one item's fields, notes (as Markdown) and attachments |
@@ -252,6 +252,10 @@ Reading (always offered):
 | `format_citations` | a bibliography or in-text citations in a style (APA, IEEE, ...) |
 | `export_items` | BibTeX, RIS or CSL JSON |
 | `get_link` | a Markdown link (or one for each of several pages) that opens an item, a note or a page in OurNotes: from other apps on the phone and the tablet (since 0.3.8; from Claude's app with `--links`, see above), on the computer from its notes |
+
+Answers say only what there is: empty fields are left out, what all entries have alike (the
+library, the PDF) is said once, and of an item's many authors a list gives the first five.
+`ournotes-cli ... --json` gives everything, for scripts.
 
 An answer holds some 60,000 bytes (about 25,000 tokens, the most that Claude Code takes). What is
 longer comes in parts, always of whole entries: a list has `total` and, where there is more,
@@ -274,7 +278,7 @@ Changing (with `--write`):
 | `add_related` | items marked as related to each other |
 | `create_collection` | a new collection |
 | `annotate_pdf` | a highlight, underline or note on a passage of a PDF, found by its words; or an area of a page marked; several at once with `marks` |
-| `edit_annotation` | an annotation's comment or colour |
+| `edit_annotation` | an annotation's comment or colour, or the size of a text box's text |
 | `replace_file` | a PDF's file replaced by a new version (a path on your computer), its annotations, links and page kept; or the previous file put back |
 | `add_items` | items by DOI, arXiv ID, ISBN or PMID (looked up online) |
 | `trash_items` | items, notes or attachments moved to the trash |

@@ -64,6 +64,7 @@ NoteTextEdit::NoteTextEdit(QWidget* parent) : QTextEdit(parent)
 {
     setHorizontalScrollBarPolicy(Qt::ScrollBarAlwaysOff);
     setLineWrapMode(QTextEdit::WidgetWidth);
+    document()->setIndentWidth(noteListIndent(font()));
     images_ = FittedImageHandler::install(document(), this);
     images_->setColorSource([this] { return formulaColor(palette().color(QPalette::Text)); });
     preview_ = new QLabel(viewport());
@@ -106,6 +107,8 @@ NoteTextEdit::NoteTextEdit(QWidget* parent) : QTextEdit(parent)
 void NoteTextEdit::changeEvent(QEvent* e)
 {
     QTextEdit::changeEvent(e);
+    if (e->type() == QEvent::FontChange)
+        document()->setIndentWidth(noteListIndent(font()));  // (with the text's size)
     if (e->type() == QEvent::PaletteChange) {
         adaptColors();
         viewport()->update();

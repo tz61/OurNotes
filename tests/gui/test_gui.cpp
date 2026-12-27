@@ -836,13 +836,16 @@ TEST_CASE("pdf view: a text box holds its text, stays on the page, and is taken 
     CHECK(view.viewport()->cursor().shape() == Qt::SizeHorCursor);
     QTest::mouseMove(view.viewport(), at(700, 200).toPoint());
     CHECK(view.viewport()->cursor().shape() == Qt::SizeBDiagCursor);
-    // its corner out there is dragged; no farther out than it is, and back onto the page
+    // its corner and its edge out there are dragged; no farther out than it is, and back onto the page
     drag(view.viewport(), at(700, 200), at(740, 200));
     CHECK(changed.empty());
-    drag(view.viewport(), at(700, 200), at(550, 190));
+    drag(view.viewport(), at(700, 215), at(740, 215));
+    CHECK(changed.empty());
+    drag(view.viewport(), at(700, 215), at(550, 215));
     REQUIRE(changed.size() == 1);
     CHECK(box(changed.back())[2] == doctest::Approx(550).epsilon(0.005));
-    CHECK(box(changed.back())[3] == doctest::Approx(602).epsilon(0.005));
+    CHECK(box(changed.back())[3] == doctest::Approx(592).epsilon(0.005));
+    CHECK(changed.back()["annotationPosition"]["fontSize"] == 14);
     // on the page now, it is neither moved nor made larger past the page's edges
     drag(view.viewport(), at(450, 210), at(800, 210));
     REQUIRE(changed.size() == 2);
@@ -879,6 +882,135 @@ TEST_CASE("pdf view: a text box holds its text, stays on the page, and is taken 
     CHECK(red(QRectF(100, 200, 52, r[3] - r[1])) > 50);
     CHECK(red(QRectF(154, 200, 300, 200)) == 0);
     CHECK(red(QRectF(90, 200 + r[3] - r[1] + 2, 400, 200)) == 0);
+}
+
+TEST_CASE("pdf view: a text box is made smaller and larger with its text, by a corner or from its menu")
+{
+    app();
+    TempDir tmp;
+    auto file = tmp.path / "sample.pdf";
+    writeSamplePdf(file);  // (612 by 792 points)
+    PdfView view;
+    view.resize(1400, 1000);
+    view.open(file);
+    view.show();
+    QApplication::processEvents();
+    view.fitPage();
+    std::vector<Json> changed, created;
+    QObject::connect(&view, &PdfView::annotationChanged, [&](const Json& d) {
+        changed.push_back(d);
+        view.setAnnotations({d});
+    });
+    QObject::connect(&view, &PdfView::annotationCreated, [&](const Json& d) { created.push_back(d); });
+    auto at = [&](double x, double y) { return view.pageToViewport(0, {x, y}); };
+    struct Shown {
+        double left, top, width, height, size;  // from the page's top
+    };
+    auto shown = [](const Json& d) {
+        auto& pos = d["annotationPosition"];
+        auto r = pos["rects"][0].get<std::vector<double>>();
+        return Shown{r[0], 792 - r[3], r[2] - r[0], r[3] - r[1], pos["fontSize"].get<double>()};
+    };
+    // x 100 to 300, from the page's top 200 to 260
+    const Json first{{"key", "TEXT2345"}, {"itemType", "annotation"}, {"annotationType", "text"}, {"annotationColor", "#ff6666"},
+                     {"annotationComment", "in this horizon all of the actions are given in one frame"},
+                     {"annotationPosition", Json{{"pageIndex", 0}, {"fontSize", 14}, {"rotation", 0},
+                                                 {"rects", Json::array({Json::array({100, 532, 300, 592})})}}}};
+    auto start = [&] {
+        changed.clear();
+        view.setAnnotations({first});
+        view.selectAnnotation("TEXT2345", false);
+    };
+
+    // the lower right corner, to half way: the text is half as large, and stands at the same upper left
+    start();
+    drag(view.viewport(), at(300, 260), at(200, 230));
+    REQUIRE(changed.size() == 1);
+    auto now = shown(changed.back());
+    CHECK(now.size == doctest::Approx(7).epsilon(0.08));
+    CHECK(now.width == doctest::Approx(200 * now.size / 14).epsilon(0.01));
+    CHECK(now.left == doctest::Approx(100).epsilon(0.005));
+    CHECK(now.top == doctest::Approx(200).epsilon(0.005));
+    CHECK(now.height < 36);
+    // the upper left one, outwards: larger, and the lower right stays
+    start();
+    drag(view.viewport(), at(100, 200), at(50, 185));
+    REQUIRE(changed.size() == 1);
+    now = shown(changed.back());
+    CHECK(now.size == doctest::Approx(17.5).epsilon(0.04));
+    CHECK(now.left + now.width == doctest::Approx(300).epsilon(0.005));
+    CHECK(now.top + now.height == doctest::Approx(260).epsilon(0.01));
+    // not larger than the page has room for, and never too small to be taken hold of again
+    start();
+    drag(view.viewport(), at(300, 260), at(900, 420));
+    REQUIRE(changed.size() == 1);
+    now = shown(changed.back());
+    CHECK(now.left + now.width <= 612.5);
+    CHECK(now.size > 30);
+    start();
+    drag(view.viewport(), at(300, 260), at(60, 150));
+    REQUIRE(changed.size() == 1);
+    CHECK(shown(changed.back()).size == 4);
+    // by an edge, its lines are shorter and the text is as large as it was
+    start();
+    drag(view.viewport(), at(300, 230), at(200, 230));
+    REQUIRE(changed.size() == 1);
+    CHECK(shown(changed.back()).size == 14);
+    CHECK(shown(changed.back()).width == doctest::Approx(100).epsilon(0.01));
+
+    // from its menu
+    auto choose = [&](const QString& size, QPointF where) {
+        QStringList offered;
+        QString current;
+        QTimer::singleShot(0, [&] {
+            auto* menu = qobject_cast<QMenu*>(QApplication::activePopupWidget());
+            REQUIRE(menu);
+            auto* sizes = menu->findChild<QMenu*>("textSizes");
+            REQUIRE(sizes);
+            for (auto* a : sizes->actions()) {
+                offered << a->text();
+                if (a->isChecked())
+                    current += a->text();
+            }
+            for (auto* a : sizes->actions())
+                if (a->text() == size)
+                    a->trigger();
+            menu->close();
+        });
+        QContextMenuEvent e(QContextMenuEvent::Mouse, where.toPoint(), view.viewport()->mapToGlobal(where.toPoint()));
+        QApplication::sendEvent(view.viewport(), &e);
+        CHECK(offered.size() >= 16);
+        return current;
+    };
+    start();
+    CHECK(choose("9", at(150, 215)) == "14");
+    REQUIRE(changed.size() == 1);
+    now = shown(changed.back());
+    CHECK(now.size == 9);
+    CHECK(now.width == doctest::Approx(200 * 9 / 14.0).epsilon(0.01));
+    CHECK(now.left == doctest::Approx(100).epsilon(0.005));
+    CHECK(now.top == doctest::Approx(200).epsilon(0.005));
+    CHECK(choose("14", at(110, 205)) == "9");  // and back: as it was
+    now = shown(changed.back());
+    CHECK(now.size == 14);
+    CHECK(now.width == doctest::Approx(200).epsilon(0.01));
+    CHECK(now.height == doctest::Approx(60).epsilon(0.1));
+
+    // a new one is as large as the page's text, or as the one put in or changed last
+    view.setTool(ReaderTool::Text);
+    view.setAnnotations({});
+    QTest::mouseClick(view.viewport(), Qt::LeftButton, {}, at(100, 400).toPoint());
+    REQUIRE(created.size() == 1);
+    CHECK(shown(created.back()).size == view.document()->newTextSize(0, {}));
+    auto older = first, newer = first;
+    older["dateModified"] = "2026-01-01T00:00:00Z";
+    newer["dateModified"] = "2026-02-01T00:00:00Z";
+    newer["key"] = "TEXT2346";
+    newer["annotationPosition"]["fontSize"] = 8.5;
+    view.setAnnotations({newer, older});
+    QTest::mouseClick(view.viewport(), Qt::LeftButton, {}, at(100, 500).toPoint());
+    REQUIRE(created.size() == 2);
+    CHECK(shown(created.back()).size == 8.5);
 }
 
 TEST_CASE("pdf view: double-click selects a word")
@@ -2449,7 +2581,7 @@ TEST_CASE("main window: the status is written at the window's right, not under w
     window.resize(1400, 800);
     window.show();
     QApplication::processEvents();
-    auto* status = window.statusBar()->findChild<QLabel*>();
+    auto* status = window.statusBar()->findChild<QLabel*>("statusMessage");
     REQUIRE(status);
     emit window.findChild<LibraryView*>()->statusMessage("Syncing");
     CHECK(status->text() == "Syncing");
@@ -3985,6 +4117,47 @@ TEST_CASE("notes: after `code`, what is typed next is in the note's font again")
     c.setPosition(block.position() + block.text().indexOf("then") + 1);
     CHECK(usesNoteFont(c.charFormat()));
     CHECK(usesNoteFont(edit->currentCharFormat()));
+}
+
+TEST_CASE("notes: a list stands in as far as its numbers need, at any text size")
+{
+    app();
+    Env env;
+    std::string items;
+    for (int i = 1; i <= 12; ++i)
+        items += "<li>line " + std::to_string(i) + "</li>";
+    auto note = env.library.createNote(env.lib, "<div data-schema-version=\"9\"><p>Before</p><ol>" + items +
+                                                    "</ol><p>Between</p><ul><li>one</li><li>two</li></ul></div>");
+    NoteEditor editor;
+    editor.resize(500, 700);
+    editor.show();
+    editor.setNote(env.lib, qs(jstr(note, "key")));
+    auto* edit = editor.findChild<NoteTextEdit*>();
+    REQUIRE(edit);
+    auto* doc = edit->document();
+    qreal before = 0;
+    for (int steps : {0, 1, 1, 1, -1, -1, -1, -1, -1}) {
+        if (steps)
+            edit->zoomBy(steps);
+        QApplication::processEvents();
+        QFontMetricsF metrics(doc->defaultFont());
+        INFO("text of " << metrics.height() << " px");
+        auto left = [&](int block) { return edit->cursorRect(QTextCursor(doc->findBlockByNumber(block))).left(); };
+        const qreal in = left(1) - left(0);
+        // "12. " fits before the text, and no more than that is left free
+        const qreal number = metrics.horizontalAdvance("12. ");
+        CHECK(in >= number - 1);
+        CHECK(in <= metrics.horizontalAdvance("00. ") + 2);
+        CHECK(left(14) - left(0) == doctest::Approx(in).epsilon(0.05));  // (points like numbers)
+        if (steps)
+            CHECK((steps > 0 ? in > before : in < before));
+        before = in;
+    }
+    if (auto shots = qEnvironmentVariable("OURNOTES_SHOTS"); !shots.isEmpty()) {
+        edit->zoomBy(0);
+        QApplication::processEvents();
+        edit->grab().save(shots + "/note-lists.png");
+    }
 }
 
 TEST_CASE("notes: a tab is as wide as four spaces, at any text size")
@@ -10725,6 +10898,296 @@ TEST_CASE("main window: maximized, its minimum size stays as it is; restored, it
     CHECK(window.minimumHeight() >= minimum + 60);
 }
 
+// Papers with their PDFs, in a window with two collections
+struct Shelf {
+    Env env;
+    TempDir tmp;
+    std::string first, second, paper, other, note, loose, pdf, otherPdf;
+    Shelf()
+    {
+        app();
+        writeSamplePdf(tmp.path / "paper.pdf");
+        second = jstr(env.library.createCollection(env.lib, "B later"), "key");
+        first = jstr(env.library.createCollection(env.lib, "A first"), "key");
+        paper = add("The Paper", {second, first}, Json{{"url", "https://arxiv.org/abs/2410.24221"}});
+        other = add("Another", {second}, Json{{"DOI", "10.1000/xyz"}});
+        note = jstr(env.library.createNote(env.lib, "<p>On its own</p>"), "key");
+        env.library.addToCollection(env.lib, second, {note});
+        loose = add("In no collection", {}, Json::object());
+        pdf = attach(paper);
+        otherPdf = attach(other);
+    }
+    std::string add(const char* title, const std::vector<std::string>& in, const Json& more)
+    {
+        Json d{{"itemType", "journalArticle"}, {"title", title}, {"date", "2024-10-31"}, {"collections", in},
+               {"creators", Json::array({Json{{"creatorType", "editor"}, {"firstName", "Ed"}, {"lastName", "Itor"}},
+                                         Json{{"creatorType", "author"}, {"firstName", "Simar"}, {"lastName", "Kareer"}},
+                                         Json{{"creatorType", "author"}, {"firstName", "Danfei"}, {"lastName", "Xu"}}})}};
+        for (auto& [k, v] : more.items())
+            d[k] = v;
+        return jstr(env.library.createItem(env.lib, d), "key");
+    }
+    std::string attach(const std::string& to) { return jstr(env.library.importAttachment(env.lib, tmp.path / "paper.pdf", to), "key"); }
+};
+
+TEST_CASE("main window: back in the library from a tab, its item is selected")
+{
+    Shelf shelf;
+    MainWindow window;
+    window.resize(1400, 800);
+    window.show();
+    QApplication::processEvents();
+    auto* tabs = window.findChild<QTabWidget*>("mainTabs");
+    auto* library = window.findChild<LibraryView*>();
+    auto* tree = library->findChild<CollectionTree*>();
+    const int64_t lib = shelf.env.lib;
+    auto at = [&](const std::string& collection) { return library->scope() == Scope{lib, ScopeKind::Collection, collection}; };
+    window.openAttachment(lib, qs(shelf.pdf));
+    window.openAttachment(lib, qs(shelf.otherPdf));
+    window.openNote(lib, qs(shelf.note));
+    window.openAttachment(lib, qs(shelf.attach(shelf.loose)));
+    QApplication::processEvents();
+    REQUIRE(tabs->count() == 5);
+
+    // shown there already: where one was
+    tree->selectScope({lib, ScopeKind::Collection, shelf.second});
+    for (auto [tab, key] : {std::pair{1, shelf.paper}, {2, shelf.other}, {3, shelf.note}}) {
+        tabs->setCurrentIndex(tab);
+        tabs->setCurrentIndex(0);
+        CHECK(library->selectedKeys() == QStringList{qs(key)});
+        CHECK(at(shelf.second));
+    }
+    // not shown there: the first of its collections, by name; a search that hides it is over
+    auto empty = jstr(shelf.env.library.createCollection(lib, "C empty"), "key");
+    QApplication::processEvents();
+    tree->selectScope({lib, ScopeKind::Collection, empty});
+    tabs->setCurrentIndex(1);
+    tabs->setCurrentIndex(0);
+    CHECK(at(shelf.first));
+    CHECK(library->selectedKeys() == QStringList{qs(shelf.paper)});
+    auto* search = library->findChild<QLineEdit*>("librarySearch");
+    search->setText("Paper");
+    REQUIRE(QTest::qWaitFor([&] { return library->itemsView()->model()->rowCount() == 1; }, 3000));
+    tabs->setCurrentIndex(2);
+    tabs->setCurrentIndex(0);
+    CHECK(at(shelf.second));
+    CHECK(search->text().isEmpty());
+    CHECK(library->selectedKeys() == QStringList{qs(shelf.other)});
+    // in none: the library
+    tabs->setCurrentIndex(4);
+    tabs->setCurrentIndex(0);
+    CHECK(library->scope().kind == ScopeKind::Library);
+    CHECK(library->selectedKeys() == QStringList{qs(shelf.loose)});
+    // the PDF itself selected: it stays so
+    library->selectItem(qs(shelf.pdf), lib);
+    tabs->setCurrentIndex(1);
+    tabs->setCurrentIndex(0);
+    CHECK(library->selectedKeys() == QStringList{qs(shelf.pdf)});
+    // something else asked for: that; and staying in the library changes nothing
+    tabs->setCurrentIndex(1);
+    window.selectItem(qs(shelf.other));
+    CHECK(tabs->currentIndex() == 0);
+    CHECK(library->selectedKeys() == QStringList{qs(shelf.other)});
+    // the tab closed, and the library in front
+    for (int i = 4; i > 0; --i)
+        if (i != 1)
+            emit tabs->tabCloseRequested(i);
+    tabs->setCurrentIndex(1);
+    emit tabs->tabCloseRequested(1);
+    CHECK(library->selectedKeys() == QStringList{qs(shelf.paper)});
+    // deleted meanwhile: nothing happens
+    window.openAttachment(lib, qs(shelf.otherPdf));
+    shelf.env.library.eraseItems(lib, {shelf.other});
+    tabs->setCurrentIndex(0);
+    QApplication::processEvents();
+}
+
+TEST_CASE("main window: the status bar names the article in front, and its address can be clicked")
+{
+    Shelf shelf;
+    MainWindow window;
+    window.resize(1400, 800);
+    window.show();
+    auto* tabs = window.findChild<QTabWidget*>("mainTabs");
+    auto* label = window.findChild<QLabel*>("articleInfo");
+    REQUIRE(label);
+    auto plain = [&] {
+        QTextDocument d;
+        d.setHtml(label->text());
+        return d.toPlainText();
+    };
+    CHECK(label->text().isEmpty());
+    window.openAttachment(shelf.env.lib, qs(shelf.pdf));
+    QApplication::processEvents();
+    CHECK(plain() == QString::fromUtf8("Simar Kareer \u00b7 2024 \u00b7 https://arxiv.org/abs/2410.24221"));
+    CHECK(label->text().contains("<a href=\"https://arxiv.org/abs/2410.24221\">"));
+    CHECK(label->isVisible());
+    CHECK(label->mapTo(&window, QPoint(0, 0)).x() < 20);  // (at the left)
+    if (auto shots = qEnvironmentVariable("OURNOTES_SHOTS"); !shots.isEmpty())
+        window.grab().save(shots + "/article.png");
+    window.openAttachment(shelf.env.lib, qs(shelf.otherPdf));
+    QApplication::processEvents();
+    CHECK(plain().endsWith("https://doi.org/10.1000/xyz"));  // (without an address, its DOI's)
+    // changed in the library, it follows; an address that is none is not linked
+    shelf.env.library.updateItem(shelf.env.lib, shelf.other, [](Json& d) {
+        d.erase("DOI");
+        d["url"] = "javascript:alert(1)";
+        d["date"] = "2019";
+    });
+    CHECK(QTest::qWaitFor([&] { return plain() == QString::fromUtf8("Simar Kareer \u00b7 2019"); }, 3000));
+    // a long one neither widens the window nor is it lost: shortened, whole in the link
+    const int narrowest = window.minimumWidth();
+    const std::string address = "https://example.org/" + std::string(400, 'x');
+    shelf.env.library.updateItem(shelf.env.lib, shelf.other, [&](Json& d) { d["url"] = address; });
+    CHECK(QTest::qWaitFor([&] { return label->text().contains(qs(address)); }, 3000));
+    CHECK(plain().contains(QString::fromUtf8("\u2026")));
+    CHECK(window.minimumWidth() == narrowest);
+    // a note of its own has none of these; nor has the library
+    window.openNote(shelf.env.lib, qs(shelf.note));
+    CHECK(label->text().isEmpty());
+    tabs->setCurrentIndex(1);
+    CHECK_FALSE(label->text().isEmpty());
+    tabs->setCurrentIndex(0);
+    CHECK(label->text().isEmpty());
+}
+
+TEST_CASE("main window: a tab's menu copies the reference")
+{
+    Shelf shelf;
+    MainWindow window;
+    window.resize(1400, 800);
+    window.show();
+    window.openAttachment(shelf.env.lib, qs(shelf.pdf));
+    window.openNote(shelf.env.lib, qs(shelf.note));
+    QApplication::processEvents();
+    auto choose = [&](int tab, const QString& text) {
+        QStringList offered;
+        QTimer::singleShot(0, [&] {
+            auto* menu = qobject_cast<QMenu*>(QApplication::activePopupWidget());
+            REQUIRE(menu);
+            for (auto* a : menu->actions()) {
+                offered << a->text();
+                if (a->text() == text)
+                    a->trigger();
+            }
+            menu->close();
+        });
+        QList<QWidget*> buttons = window.findChildren<QWidget*>("tabButton");
+        auto* tabs = window.findChild<QTabWidget*>("mainTabs");
+        for (auto* b : buttons)
+            if (b->toolTip() == tabs->tabToolTip(tab) && !b->toolTip().isEmpty()) {
+                QContextMenuEvent e(QContextMenuEvent::Mouse, QPoint(5, 5), b->mapToGlobal(QPoint(5, 5)));
+                QApplication::sendEvent(b, &e);
+                return offered;
+            }
+        FAIL("no such tab");
+        return offered;
+    };
+    CHECK(choose(1, "Copy Reference").contains("Close Tab"));
+    auto* copied = QApplication::clipboard()->mimeData();
+    CHECK(copied->text() == "(Kareer and Xu, 2024)");
+    CHECK(copied->html().contains("ournotes://item/"));
+    CHECK(copied->html().contains(qs(shelf.pdf)));
+    choose(1, "Copy Link");
+    CHECK(QApplication::clipboard()->text().startsWith("ournotes://item/"));
+    choose(1, "Copy Bibliography");
+    CHECK(QApplication::clipboard()->text().contains("The Paper"));
+    CHECK_FALSE(choose(2, "Copy Reference").contains("Copy Bibliography"));
+    CHECK(QApplication::clipboard()->text() == "On its own");
+}
+
+TEST_CASE("main window: with a PDF open it is no narrower than the toolbar, all of it in sight")
+{
+    Shelf shelf;
+    {  // on a screen narrower than that: the screen's width
+        ReaderTab::screenWidth = 700;
+        ReaderTab tab(shelf.env.lib, qs(shelf.pdf));
+        tab.show();
+        CHECK(tab.minimumSizeHint().width() == 700 - 16);
+    }
+    ReaderTab::screenWidth = 5000;
+    struct Back {
+        ~Back() { ReaderTab::screenWidth = 0; }
+    } back;
+    MainWindow window;
+    window.resize(1400, 800);
+    window.show();
+    window.openAttachment(shelf.env.lib, qs(shelf.pdf));
+    QApplication::processEvents();
+    auto* tabs = window.findChild<QTabWidget*>("mainTabs");
+    auto* reader = qobject_cast<ReaderTab*>(tabs->currentWidget());
+    REQUIRE(reader);
+    window.resize(200, 300);
+    QApplication::processEvents();
+    const int narrowest = window.width();
+    CHECK(narrowest == window.minimumWidth());
+    auto* bar = reader->findChild<QToolBar*>();
+    auto* find = reader->findChild<QLineEdit*>("findInDocument");
+    auto allThere = [&] {
+        for (auto* b : bar->findChildren<QToolButton*>())
+            if (b->objectName() == "qt_toolbar_ext_button")
+                CHECK_FALSE(b->isVisible());
+        for (auto* a : bar->actions())
+            if (auto* w = bar->widgetForAction(a); w && a->isVisible()) {
+                INFO(a->text().toStdString());
+                CHECK(w->isVisible());
+                CHECK(bar->rect().contains(w->geometry()));
+            }
+        CHECK(find->width() == 200);
+    };
+    allThere();
+    // with hits, and zoomed in
+    find->setText("e");
+    QTest::keyClick(find, Qt::Key_Return);
+    QTest::qWait(50);
+    for (int i = 0; i < 12; ++i)
+        reader->view()->zoomIn();
+    QApplication::processEvents();
+    allThere();
+    CHECK(window.width() == narrowest);
+    if (auto shots = qEnvironmentVariable("OURNOTES_SHOTS"); !shots.isEmpty())
+        window.grab().save(shots + "/narrow-reader.png");
+    // the library too, as narrow
+    tabs->setCurrentIndex(0);
+    QApplication::processEvents();
+    CHECK(window.width() == narrowest);
+    if (auto shots = qEnvironmentVariable("OURNOTES_SHOTS"); !shots.isEmpty())
+        window.grab().save(shots + "/narrow-library.png");
+}
+
+TEST_CASE("reader: Add Note makes a new one beside those there are")
+{
+    Shelf shelf;
+    shelf.env.library.createNote(shelf.env.lib, "<p>First thoughts</p>", shelf.paper);
+    ReaderTab tab(shelf.env.lib, qs(shelf.pdf));
+    tab.resize(1300, 800);
+    tab.show();
+    QApplication::processEvents();
+    auto* list = tab.findChild<QListWidget*>("notesList");
+    auto* editor = tab.findChild<NoteEditor*>();
+    auto* add = tab.findChild<QAction*>("addItemNote");
+    REQUIRE(add);
+    REQUIRE(list->count() == 1);
+    const auto was = editor->key();
+    REQUIRE(!was.isEmpty());
+    tab.findChild<NoteTextEdit*>()->moveCursor(QTextCursor::End);
+    tab.findChild<NoteTextEdit*>()->insertPlainText(", and more");  // (kept, though not saved yet)
+    add->trigger();
+    CHECK(list->count() == 2);
+    CHECK(editor->key() != was);
+    REQUIRE(list->currentItem());
+    CHECK(list->currentItem()->data(Qt::UserRole).toString() == editor->key());
+    CHECK(tab.findChild<NoteTextEdit*>()->toPlainText().isEmpty());
+    CHECK(shelf.env.library.children(shelf.env.lib, shelf.paper, "note").size() == 2);
+    CHECK(jstr(*shelf.env.library.item(shelf.env.lib, ss(was)), "note").find("First thoughts, and more") != std::string::npos);
+    // what is typed goes into it
+    tab.findChild<NoteTextEdit*>()->insertPlainText("Second thoughts");
+    editor->flush();
+    CHECK(jstr(*shelf.env.library.item(shelf.env.lib, ss(editor->key())), "note").find("Second thoughts") != std::string::npos);
+    add->trigger();
+    CHECK(list->count() == 3);
+}
+
 TEST_CASE("main window: a PDF's tab is named after its item as it is now")
 {
     app();
@@ -14741,6 +15204,37 @@ TEST_CASE("reader: a PDF is read aloud with the mouse and the keys, and the page
         CHECK(reader->isOn());
         CHECK(!view->hasTextSelection());
         CHECK(voice->texts[0].text.startsWith("while"));  // (the citation is not read)
+        // with a tool in hand Esc puts that down, and it is read on; R ends it with any tool
+        for (auto [key, tool] : {std::pair{Qt::Key_2, ReaderTool::Highlight}, {Qt::Key_3, ReaderTool::Underline}, {Qt::Key_7, ReaderTool::Ink}}) {
+            QTest::keyClick(view, key);
+            REQUIRE(view->tool() == tool);
+            CHECK(reader->isOn());
+            QTest::keyClick(view, Qt::Key_Escape);
+            CHECK(view->tool() == ReaderTool::Select);
+            CHECK(reader->isOn());
+            CHECK(reader->text() == "while");
+        }
+        QTest::keyClick(view, Qt::Key_2);
+        QTest::keyClick(view, Qt::Key_R);
+        CHECK(!reader->isOn());
+        CHECK(view->tool() == ReaderTool::Highlight);
+        QTest::keyClick(view, Qt::Key_R);
+        CHECK(reader->isOn());
+        QTest::keyClick(view, Qt::Key_Escape);
+        CHECK(reader->isOn());
+        // so is a translation closed first
+        {
+            FakeTranslator google;
+            drag(view->viewport(), view->pageToViewport(0, {106, 179}), view->pageToViewport(0, {200, 179}));
+            REQUIRE(view->hasTextSelection());
+            QTest::keyClick(view, Qt::Key_T);
+            auto* popup = view->translationPopup();
+            REQUIRE(QTest::qWaitFor([&] { return popup->isVisible() && !popup->busy(); }, 5000));
+            CHECK(reader->isOn());
+            QTest::keyClick(view, Qt::Key_Escape);
+            CHECK(!popup->isVisible());
+            CHECK(reader->isOn());
+        }
         // Esc ends it, and a click is a click again
         QTest::keyClick(view, Qt::Key_Escape);
         CHECK(!reader->isOn());

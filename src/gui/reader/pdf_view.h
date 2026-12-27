@@ -293,13 +293,19 @@ private:
     void eraseAt(int page, QPointF pt);
     void commitMoved(Drag drag);
     // `resized`, when valid, is the annotation's new box (page space).
-    Json movedData(const AnnView& a, QPointF delta, const QRectF& resized = QRectF()) const;
+    // `textSize`, when above 0, that of its text.
+    Json movedData(const AnnView& a, QPointF delta, const QRectF& resized = QRectF(), double textSize = 0) const;
     // Resizing boxes (area and text annotations) by any edge or corner.
     enum Edge { EdgeLeft = 1, EdgeTop = 2, EdgeRight = 4, EdgeBottom = 8 };
     bool resizable(const AnnView& a) const;
     int edgesAt(const AnnView& a, QPointF viewPos) const;
     const AnnView* edgeAt(int page, QPointF viewPos, int* edges) const;
     QRectF resizedBounds(const AnnView& a) const;  // the box resized by the current drag
+    // By a corner a text box is made larger or smaller with its text, as in Zotero; by an edge,
+    // the text stays as large and only its lines get longer or shorter.
+    double resizedTextSize(const AnnView& a) const;
+    void setTextSize(const QString& key, double size);
+    double newTextSize(int page) const;  // of a text box put there now
     QPointF moveBy(const AnnView& a) const;        // how far the current drag moves it
     QRectF roomFor(const AnnView& a) const;
     QRectF onPaper(int page, QRectF r) const;

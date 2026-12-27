@@ -12,6 +12,7 @@
 #include <QHelpEvent>
 #include <QKeySequence>
 #include <QLabel>
+#include <QLocale>
 #include <QMenu>
 #include <QMessageBox>
 #include <QMimeData>
@@ -1427,7 +1428,7 @@ void PdfView::paintAnnotations(QPainter& p, int page)
             QRectF r = selected && resizing ? resizedBounds(a) : a.bounds.translated(d);
             QRectF v = toView(page, r);
             QFont f = font();
-            f.setPixelSize(std::max(4, int(a.fontSize * scale_)));
+            f.setPixelSize(std::max(4, int((selected && resizing ? resizedTextSize(a) : a.fontSize) * scale_)));
             drawBoxText(&p, v, a.comment, f, c, devicePixelRatioF());
         } else if (a.picture) {
             QRectF r = selected && resizing ? resizedBounds(a) : a.bounds.translated(d);
@@ -1888,6 +1889,28 @@ int PdfView::pageUnder(QPointF pos) const
     return page;
 }
 
+// How many times as large a box becomes that keeps its proportions, by the edge or corner dragged (of a
+// corner's two edges, the farther), within its room.
+static double grownBy(const QRectF& box, const QRectF& room, int edges, QPointF d)
+{
+    const bool left = edges & 1, top = edges & 2, across = edges & (1 | 4), down = edges & (2 | 8);  // (see Edge)
+    double byWidth = 1 + (left ? -d.x() : d.x()) / box.width(), byHeight = 1 + (top ? -d.y() : d.y()) / box.height();
+    double by = across && down ? std::max(byWidth, byHeight) : across ? byWidth : byHeight;
+    return std::min({by, (left ? box.right() - room.left() : room.right() - box.left()) / box.width(),
+                     (top ? box.bottom() - room.top() : room.bottom() - box.top()) / box.height()});
+}
+
+double PdfView::resizedTextSize(const AnnView& a) const
+{
+    const bool corner = (resizeEdges_ & (EdgeLeft | EdgeRight)) && (resizeEdges_ & (EdgeTop | EdgeBottom));
+    if (a.type != "text" || !corner || a.fontSize <= 0 || a.bounds.isEmpty())
+        return a.fontSize;
+    double by = grownBy(a.bounds, roomFor(a), resizeEdges_, dragNow_ - dragStart_);
+    double size = std::floor(a.fontSize * by * 2 + (by < 1 ? 0.5 : 0)) / 2;  // (half points; no larger than there is room)
+    size = by < 1 ? std::min(size, a.fontSize) : std::max(size, a.fontSize);
+    return std::clamp(size, std::min(kLeastTextSize, a.fontSize), std::max(kMostTextSize, a.fontSize));
+}
+
 QRectF PdfView::resizedBounds(const AnnView& a) const
 {
     QRectF r = a.bounds, room = roomFor(a);
@@ -1902,20 +1925,20 @@ QRectF PdfView::resizedBounds(const AnnView& a) const
         r.setTop(std::min(std::max(r.top() + d.y(), room.top()), r.bottom() - minH));
     if (resizeEdges_ & EdgeBottom)
         r.setBottom(std::max(std::min(r.bottom() + d.y(), room.bottom()), r.top() + minH));
-    if (a.picture && a.bounds.width() > 0 && a.bounds.height() > 0) {
-        // a picture keeps its proportions: by the edge dragged, or the farther of a corner's
-        double byWidth = r.width() / a.bounds.width(), byHeight = r.height() / a.bounds.height();
-        bool across = resizeEdges_ & (EdgeLeft | EdgeRight), down = resizeEdges_ & (EdgeTop | EdgeBottom);
-        double by = across && down ? std::max(byWidth, byHeight) : across ? byWidth : byHeight;
-        by = std::min({by, (resizeEdges_ & EdgeLeft ? a.bounds.right() - room.left() : room.right() - a.bounds.left()) / a.bounds.width(),
-                       (resizeEdges_ & EdgeTop ? a.bounds.bottom() - room.top() : room.bottom() - a.bounds.top()) / a.bounds.height()});
-        by = std::max(by, 8 / std::min(a.bounds.width(), a.bounds.height()));
+    const bool corner = (resizeEdges_ & (EdgeLeft | EdgeRight)) && (resizeEdges_ & (EdgeTop | EdgeBottom));
+    const double textSize = resizedTextSize(a);
+    double by = 0;
+    if (a.picture && !a.bounds.isEmpty())  // a picture keeps its proportions
+        by = std::max(grownBy(a.bounds, room, resizeEdges_, d), 8 / std::min(a.bounds.width(), a.bounds.height()));
+    else if (a.type == "text" && corner && a.fontSize > 0 && !a.bounds.isEmpty())  // and so does text, by a corner
+        by = textSize / a.fontSize;
+    if (by > 0) {
         QSizeF size = a.bounds.size() * by;
         r = QRectF(resizeEdges_ & EdgeLeft ? a.bounds.right() - size.width() : a.bounds.left(),
                    resizeEdges_ & EdgeTop ? a.bounds.bottom() - size.height() : a.bounds.top(), size.width(), size.height());
     }
     if (a.type == "text") {  // narrower, it grows as its text needs
-        if (double h = boxTextHeight(a.comment, font(), a.fontSize, r.width()); h > r.height())
+        if (double h = boxTextHeight(a.comment, font(), textSize, r.width()); h > r.height())
             resizeEdges_ & EdgeTop ? r.setTop(r.bottom() - h) : r.setBottom(r.top() + h);
         if (r.bottom() > room.bottom())
             r.moveBottom(room.bottom());
@@ -1933,7 +1956,7 @@ static Qt::CursorShape resizeCursor(int edges)
     return h ? Qt::SizeHorCursor : Qt::SizeVerCursor;
 }
 
-Json PdfView::movedData(const AnnView& a, QPointF delta, const QRectF& resized) const
+Json PdfView::movedData(const AnnView& a, QPointF delta, const QRectF& resized, double textSize) const
 {
     Json data = a.data;
     auto& pos = data["annotationPosition"];
@@ -1954,6 +1977,8 @@ Json PdfView::movedData(const AnnView& a, QPointF delta, const QRectF& resized) 
         r = resized.isValid() ? resized : r.translated(delta);
         auto rects = positionFromRects(a.page, {r})["rects"];
         pos["rects"] = rects;
+        if (textSize > 0)
+            pos["fontSize"] = textSize;
     }
     double top = resized.isValid() ? resized.top() : a.bounds.top() + delta.y();
     data["annotationSortIndex"] = pdf::sortIndex(a.page, 0, (float)top);
@@ -1971,7 +1996,7 @@ void PdfView::commitMoved(Drag drag)
         QRectF b = a->bounds;
         if (std::max({std::abs(r.left() - b.left()), std::abs(r.top() - b.top()), std::abs(r.right() - b.right()),
                       std::abs(r.bottom() - b.bottom())}) >= 0.5)
-            emit annotationChanged(movedData(*a, {}, r), Json(a->data));
+            emit annotationChanged(movedData(*a, {}, r, a->type == "text" ? resizedTextSize(*a) : 0), Json(a->data));
         return;
     }
     QPointF delta = moveBy(*a);
@@ -2121,6 +2146,24 @@ void PdfView::setAnnotationColor(const QString& key, const QString& color)
     Json data = a->data;
     data["annotationColor"] = ss(color);
     emit annotationChanged(data, Json(a->data));
+}
+
+void PdfView::setTextSize(const QString& key, double size)
+{
+    auto* a = findAnn(key);
+    if (!a || a->type != "text" || a->external || !editable_ || size == a->fontSize)
+        return;
+    auto box = boxForTextSize(a->comment, font(), a->bounds, a->fontSize, size, roomFor(*a));
+    emit annotationChanged(movedData(*a, {}, box, size), Json(a->data));
+}
+
+double PdfView::newTextSize(int page) const
+{
+    std::vector<Json> boxes;
+    for (auto& a : anns_)
+        if (a.type == "text")
+            boxes.push_back(a.data);
+    return doc_->newTextSize(page, boxes);
 }
 
 QString PdfView::commentKeyAt(QPointF viewPos) const
@@ -2957,7 +3000,7 @@ void PdfView::mousePressEvent(QMouseEvent* e)
     case ReaderTool::Text: {
         if (!editable_)
             return;
-        double fontSize = 14;
+        const double fontSize = newTextSize(page);
         // (as wide as there is room to the right, or a little to the left)
         double room = pageRects_[page].width() / scale_ - pt.x();
         QRectF r = onPaper(page, {pt, QSizeF(std::clamp(room, 60.0, 220.0), fontSize * 1.6)});
@@ -3291,7 +3334,10 @@ void PdfView::keyPressEvent(QKeyEvent* e)
         deleteSelectedAnnotation();
         return;
     case Qt::Key_Escape:
-        if (readAloud_->isOn()) {
+        // (read aloud, with a tool in hand to mark what is heard or a translation in sight: these
+        // are put away first, and the next Esc ends the reading)
+        if (readAloud_->isOn() && tool_ == ReaderTool::Select &&
+            !(translation_->isVisible() && viewport()->rect().intersects(translation_->geometry()))) {
             readAloud_->stop();
             return;
         }
@@ -3373,8 +3419,20 @@ void PdfView::contextMenuEvent(QContextMenuEvent* e)
             for (auto& c : schema::kAnnotationColors)
                 colors->addAction(colorIcon(c.hex), tr(c.name), this,
                                   [this, key, hex = QString(c.hex)] { setAnnotationColor(key, hex); });
-            if (a->type == "text")
+            if (a->type == "text") {
+                auto* sizes = menu.addMenu(tr("Text Size"));
+                sizes->setObjectName("textSizes");
+                sizes->setEnabled(can);
+                auto offered = boxTextSizes();
+                if (std::find(offered.begin(), offered.end(), a->fontSize) == offered.end())  // (dragged to another)
+                    offered.insert(std::upper_bound(offered.begin(), offered.end(), a->fontSize), a->fontSize);
+                for (double size : offered) {
+                    auto* one = sizes->addAction(QLocale().toString(size, 'g', 4), this, [this, key, size] { setTextSize(key, size); });
+                    one->setCheckable(true);
+                    one->setChecked(size == a->fontSize);
+                }
                 menu.addAction(tr("Edit Text"), this, [this, key] { editTextAnnotation(key); })->setEnabled(can);
+            }
             menu.addAction(icon("copy"), tr("Copy"), this, &PdfView::copySelection);
             menu.addAction(icon("type-link"), tr("Copy Reference"), this, [this, key] { emit annotationReferenceCopied(key); });
             if (!jqs(a->data, "annotationText").trimmed().isEmpty() || !a->comment.trimmed().isEmpty())

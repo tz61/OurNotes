@@ -1599,6 +1599,7 @@ QVariantMap Reader::selected() const
             {"comment", a->comment},
             {"text", jqs(a->data, "annotationText")},
             {"picture", a->picture},
+            {"textSize", a->type == "text" ? a->fontSize : 0},
             {"editable", editable_ && !a->external},
             {"resizable", box && editable_ && !a->external}};
 }
@@ -1635,6 +1636,24 @@ void Reader::setComment(const QString& key, const QString& text)
         edit(before, after);
 }
 
+void Reader::resizeText(bool larger)
+{
+    auto* a = ann(selected_);
+    if (!a || a->type != "text" || a->external || !editable_ || a->page < 0)
+        return;
+    auto& sizes = gui::boxTextSizes();
+    auto next = larger ? std::upper_bound(sizes.begin(), sizes.end(), a->fontSize) : std::lower_bound(sizes.begin(), sizes.end(), a->fontSize);
+    if (next == (larger ? sizes.end() : sizes.begin()))
+        return;
+    const double size = larger ? *next : *std::prev(next);
+    const QRectF room = QRectF(QPointF(), places_[a->page].size()).united(a->bounds);
+    Json before = a->data;
+    Json after = moved(*a, gui::boxForTextSize(a->comment, QGuiApplication::font(), a->bounds, a->fontSize, size, room));
+    after["annotationPosition"]["fontSize"] = size;
+    ++group_;
+    edit(before, after);
+}
+
 void Reader::removeAnnotation(const QString& key)
 {
     auto* a = ann(key);
@@ -1652,7 +1671,13 @@ void Reader::addText(qreal x, qreal y, const QString& text, qreal fontSize)
     QPointF pt = onPage(page, {x, y});
     auto& paper = places_[page];
     // as wide as it needs, up to the page's edge; as high as its lines
-    fontSize = std::round(std::clamp(fontSize, 6.0, 72.0));
+    if (fontSize <= 0) {
+        std::vector<Json> boxes;
+        for (auto& a : anns_)
+            if (a.type == "text")
+                boxes.push_back(a.data);
+        fontSize = doc_->newTextSize(page, boxes);
+    }
     QFont f = QGuiApplication::font();
     f.setPixelSize(int(fontSize * 4));  // (laid out larger, for widths finer than a pixel)
     qreal room = std::max(60.0, paper.width() - pt.x() - 6);

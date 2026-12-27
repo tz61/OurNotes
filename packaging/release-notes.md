@@ -1,53 +1,48 @@
 ## What's new
 
-This version is about chats that work with your library: Claude, and now ChatGPT and Gemini
-([mcp.md](https://github.com/tz61/OurNotes/blob/main/docs/mcp.md)).
+**Text on a page, as large as wanted**
 
-**ChatGPT and Gemini**
+- On computers a text box was always 14 points, larger than a paper's own text. Drag a corner now: the box
+  gets larger or smaller with its text and formulas (an edge, as before, only makes its lines longer or
+  shorter); or choose *Text Size* in its menu, from 6 to 72 points
+- On phones and tablets, touch the text and then A− or A+
+- New text is as large as the page's own, or as the text box put into this PDF or changed last
 
-- They sign you in on a page of your own server (OAuth), with your password there or a sign-in link that
-  OurNotes makes. You say whether a chat may only read or also change things. It gets a token for these tools
-  alone, good for an hour and renewed; `ournotesd tokens` lists it and takes it back. Claude can sign in this
-  way too. It needs `--address` and two more paths passed on by the reverse proxy
+**Reading aloud, and marking what is heard**
 
-**Finding things in papers**
+- On computers, Esc puts the highlighter or another tool down first and closes a translation, and the PDF is
+  read on. The next Esc ends the reading. R is as it was
 
-- `search_text`: which PDFs say something, on which page, with the sentences around it, in the whole library,
-  a collection or one paper. "Which of my papers report GPU-hours?" takes seconds, and a question about one
-  number some hundred tokens in place of ten thousand and more
-- Lists of items say when each was added, and are sorted by it if wanted: "What did I add in the last two weeks?"
-- `get_outline`: a paper's sections with their pages, and its figures and tables with the place where each is,
-  so that one goes into a note without looking for it first
-- `read_text` gives a section by its number, leaves out the references if wanted, and reads an arXiv paper's own
-  LaTeX: formulas can be copied from it, which a PDF's text garbles
+**Where a link leads**
+
+- The preview of a link in a PDF was sometimes a narrow strip, as wide as an equation's number or a table's
+  heading, or showed the other column. It is as wide now as the column the link leads to. Of 18,463 links in
+  296 papers, 1,226 showed less than 30% of the page's width; now 10 do, to narrow tables and short lines
+
+**Tabs and the library, on computers**
+
+- Back in the library from the tab of a PDF or a note, its item is selected: where the list shows it already,
+  or else in the first of its collections
+- The status bar names the article in front: first author, year and address, which a click opens
+- A tab's menu (a right click) copies a reference to it, a link or its entry for a bibliography
+- With a PDF open the window gets no narrower than the toolbar, so that the find field and all buttons stay
+  in sight
 
 **Notes**
 
-- A part of a note is changed by its words, and the rest stays to the letter. Notes are read as Markdown,
-  less than half as long as before
-- A new note is checked: formulas that OurNotes cannot draw, pictures that are missing, a link to it
-- Markdown: lists in lists, lists with blank lines between their entries, quotes of several lines
+- On computers, *Add Note* beside a PDF made none where there was one already: it makes a new one now
+- On computers, lists stand in only as far as their numbers need, and by the size of the text
 
-**Links into OurNotes on computers**
+**Command line and chats**
 
-- A link that Claude, ChatGPT or Gemini gives to a paper, a page or a note opens in OurNotes on Linux, macOS and
-  Windows too, not only on phones: in the window that is open, or else OurNotes starts with it. On macOS and
-  Windows, start OurNotes once first
-
-**Whose it is**
-
-- Notes and annotations made by a chat say so ("Claude" beside the page in the list of annotations, on computers
-  and phones). A chat deletes only its own annotations, unless you ask for yours to go
-- What a chat added can be undone as well: it goes to the trash
-- Several passages are marked at once; items are marked as related
-
-**On your server**
-
-- The text of all PDFs is read ahead, so that they can be searched, and arXiv's LaTeX is fetched: shortly
-  after a paper was added on any device. 287 PDFs took six minutes and 60 MB on a small server
-
-The same is there on the command line: `ournotes-cli find`, `outline`, `text --section`, `text --source latex`,
-`edit-note --old`. For chats on the web, `ournotes-cli` is to be updated on the server; `ournotesd` is as it was.
+- Answers to chats are shorter, and cost fewer tokens: empty fields are left out, and what all entries have
+  alike is said once. A list of 22 papers took 27,300 characters and takes 8,200, 62
+  collections took 7,700 and take 3,600, 54 annotations took 8,900 and take 6,300
+- `list_collections` finds collections by their names (`query`; `ournotes-cli collections --search`), and
+  items say which collections they are in by path
+- `ournotes-cli annotation KEY --font-size N` takes the text box with it; for chats, `edit_annotation` has
+  `text_size` and `get_annotations` tells it. For chats on the web, `ournotes-cli` is to be updated on the
+  server; `ournotesd` is as it was
 
 ## Downloads
 

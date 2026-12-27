@@ -228,4 +228,20 @@ qreal boxTextHeight(const QString& text, QFont font, qreal fontSize, qreal width
     return drawBoxText(nullptr, QRectF(0, 0, width * finer, 1e6), text, font, Qt::black, 1) / finer;
 }
 
+const std::vector<double>& boxTextSizes()
+{
+    static const std::vector<double> sizes{6, 7, 8, 9, 10, 11, 12, 14, 16, 18, 20, 24, 30, 36, 48, 72};
+    return sizes;
+}
+
+QRectF boxForTextSize(const QString& text, const QFont& font, const QRectF& box, qreal from, qreal to, const QRectF& room)
+{
+    const qreal by = from > 0 ? to / from : 1;
+    const qreal width = std::min(box.width() * by, room.width());
+    QRectF r(box.topLeft(), QSizeF(width, std::max(box.height() * by, boxTextHeight(text, font, to, width))));
+    r.moveLeft(std::max(room.left(), std::min(r.left(), room.right() - r.width())));
+    r.moveTop(std::max(room.top(), std::min(r.top(), room.bottom() - r.height())));
+    return r;
+}
+
 } // namespace on::gui

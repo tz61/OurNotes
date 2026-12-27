@@ -619,7 +619,8 @@ TEST_CASE("cli: annotations made on a PDF and changed; a note of them; the PDF w
     CHECK(jstr(*lib.item(mine, note), "annotationComment") == "why?");
     auto text = trim(cli.run({"annotate", paper, "--type", "text", "--at", "72,300", "--comment", "Summary"}).second);
     auto textPos = (*lib.item(mine, text))["annotationPosition"];
-    CHECK(textPos["fontSize"] == 14);
+    const double textSize = textPos["fontSize"].get<double>();  // (as large as the page's text)
+    CHECK(textSize == pdf::Document::open(lib.attachmentFile(mine, *lib.item(mine, pdf)))->newTextSize(0, {}));
     CHECK(textPos["rotation"] == 0);
     CHECK(cli.run({"annotate", paper, "--type", "text", "--at", "72,300"}).first == 1);  // a text box needs its text
     auto area = trim(cli.run({"annotate", paper, "--type", "image", "--rect", "72,100,300,200"}).second);
@@ -651,6 +652,14 @@ TEST_CASE("cli: annotations made on a PDF and changed; a note of them; the PDF w
     CHECK((*lib.item(mine, area))["annotationPosition"]["rects"][0][0] == 100.0);
     CHECK(cli.run({"annotation", text, "--font-size", "20"}).first == 0);
     CHECK((*lib.item(mine, text))["annotationPosition"]["fontSize"] == 20.0);
+    auto boxBefore = textPos["rects"][0], boxAfter = (*lib.item(mine, text))["annotationPosition"]["rects"][0];  // the box with it
+    CHECK(boxAfter[0] == boxBefore[0]);
+    CHECK(boxAfter[3] == boxBefore[3]);
+    CHECK(boxAfter[2].get<double>() - 72 == doctest::Approx((boxBefore[2].get<double>() - 72) * 20 / textSize).epsilon(0.01));
+    CHECK(cli.json({"annotations", paper, "--json"}).dump().find("\"textSize\":20.0") != std::string::npos);
+    auto next = trim(cli.run({"annotate", paper, "--type", "text", "--at", "72,500", "--comment", "Next"}).second);
+    CHECK((*lib.item(mine, next))["annotationPosition"]["fontSize"] == 20.0);  // (as the last one)
+    CHECK(cli.run({"delete", next, "--yes"}).first == 0);
     CHECK(cli.run({"annotation", note, "--at", "30,30"}).first == 0);
     CHECK(cli.run({"annotation", hlKey, "--rect", "1,1,50,50"}).first == 1);  // a highlight stays on its words
     CHECK(cli.run({"annotation", area, "--font-size", "12"}).first == 1);
@@ -1367,6 +1376,102 @@ TEST_CASE("cli: mcp: what is too long for one answer comes in parts, of whole en
         offset = next == std::string::npos ? 300 : std::stoul(part.substr(next + 13));
     }
     CHECK(cited >= 300);
+}
+
+TEST_CASE("mcp: answers say what there is, and what is alike once")
+{
+    Cli cli;
+    auto& lib = cli.lib;
+    auto mine = lib.defaultLibrary();
+    auto one = [&](const std::string& tool, const Json& args) {
+        auto [text, error] = answer(mcp(cli, {call(1, tool, args)})[0]);
+        CHECK(!error);
+        return text;
+    };
+    auto collection = [&](int64_t in, const std::string& name, const std::string& parent = {}) { return jstr(lib.createCollection(in, name, parent), "key"); };
+    auto autumn = collection(mine, "FA26"), course = collection(mine, "CS8803 Robots", autumn), other = collection(mine, "Hardware");
+    Json many = Json::array();
+    for (int i = 1; i <= 9; ++i)
+        many.push_back(Json{{"creatorType", "author"}, {"firstName", "A" + std::to_string(i)}, {"lastName", "Writer"}});
+    auto paper = jstr(lib.createItem(mine, Json{{"itemType", "journalArticle"}, {"title", "Many Hands"}, {"creators", many},
+                                                {"tags", Json::array({Json{{"tag", "robots"}, {"type", 1}}})}, {"collections", Json::array({course})}}), "key");
+    auto book = jstr(lib.createItem(mine, Json{{"itemType", "book"}, {"title", "Few Hands"}, {"date", "2020"},
+                                               {"creators", Json::array({Json{{"creatorType", "author"}, {"firstName", "Ada"}, {"lastName", "Lovelace"}},
+                                                                         Json{{"creatorType", "editor"}, {"name", "The Press"}}})}}), "key");
+    auto file = cli.dir.path / "a.pdf";
+    writeSamplePdf(file);
+    auto pdf = jstr(lib.importAttachment(mine, file, paper), "key");
+
+    // collections: by path; the library once; found by words of the path, in any case
+    auto all = Json::parse(one("list_collections", Json::object()));
+    CHECK(all["total"] == 3);
+    CHECK(all.contains("library"));
+    REQUIRE(all["collections"].size() == 3);
+    for (auto& c : all["collections"])
+        CHECK(c.size() == 2);  // path, items
+    auto found = Json::parse(one("list_collections", Json{{"query", "robots cs8803"}}));
+    REQUIRE(found["collections"].size() == 1);
+    CHECK(found["collections"][0] == Json{{"path", "FA26/CS8803 Robots"}, {"items", 1}});
+    CHECK(Json::parse(one("list_collections", Json{{"query", "fa26"}}))["total"] == 2);  // (and what is in it)
+    CHECK(Json::parse(one("list_collections", Json{{"query", "nothing"}}))["collections"].empty());
+    CHECK(cli.run({"collections", "--search", "hard"}).second == "Hardware  [" + other + "] (0)\n");
+    // two with the same path have their keys
+    auto twin = collection(mine, "Hardware");
+    auto twins = Json::parse(one("list_collections", Json{{"query", "hardware"}}));
+    REQUIRE(twins["collections"].size() == 2);
+    CHECK(twins["collections"][0].contains("key"));
+    CHECK(twins["collections"][0]["key"] != twins["collections"][1]["key"]);
+    // of two libraries: each says its own
+    auto second = lib.createLibrary("Second");
+    collection(second, "FA26");
+    auto both = Json::parse(one("list_collections", Json{{"query", "fa26"}}));
+    CHECK_FALSE(both.contains("library"));
+    for (auto& c : both["collections"])
+        CHECK(!jstr(c, "library").empty());
+
+    // items: what tells them apart
+    auto items = Json::parse(one("search_items", Json{{"sort", "title"}}));
+    REQUIRE(items["items"].size() == 2);
+    CHECK(items.contains("library"));
+    auto &few = items["items"][0], &hands = items["items"][1];
+    CHECK(few["key"] == book);
+    CHECK(few["creators"] == "Ada Lovelace, The Press (editor)");
+    for (auto* field : {"tags", "notes", "attachments", "collections", "libraryId", "collectionPaths"})
+        CHECK_FALSE(few.contains(field));
+    CHECK(hands["creators"] == "A1 Writer, A2 Writer, A3 Writer, A4 Writer, A5 Writer and 4 more");
+    CHECK(hands["tags"] == Json::array({"robots"}));
+    CHECK(hands["collections"] == Json::array({"FA26/CS8803 Robots"}));
+    CHECK_FALSE(hands.contains("date"));
+    CHECK(hands["attachments"][0]["key"] == pdf);
+    for (auto* field : {"path", "exists", "annotations", "contentType"})
+        CHECK_FALSE(hands["attachments"][0].contains(field));
+    fs::remove(lib.attachmentFile(mine, *lib.item(mine, pdf)));
+    CHECK(Json::parse(one("search_items", Json{{"query", "many"}}))["items"][0]["attachments"][0]["exists"] == false);
+    // one item: all of it that is filled in
+    auto whole = Json::parse(one("get_item", Json{{"key", paper}}))["item"];
+    CHECK(whole["creators"].size() == 9);
+    CHECK(whole["creators"][8] == "Writer, A9");
+    CHECK(whole["collections"] == Json::array({"FA26/CS8803 Robots"}));
+    CHECK(Json::parse(one("get_item", Json{{"key", book}}))["item"]["creators"][1] == "editor:The Press");
+    // scripts have everything still
+    auto script = cli.json({"items", "--search", "Few", "--json"})[0];
+    CHECK(script["creators"][0]["lastName"] == "Lovelace");
+    CHECK(script["tags"] == Json::array());
+
+    // annotations: the PDF once, colours by name
+    for (auto* color : {"#a28ae5", "#123456"})
+        lib.createItem(mine, Json{{"itemType", "annotation"}, {"parentItem", pdf}, {"annotationType", "highlight"}, {"annotationText", "Hello"},
+                                  {"annotationComment", ""}, {"annotationColor", color}, {"annotationPageLabel", "1"}});
+    auto marks = Json::parse(one("get_annotations", Json{{"key", paper}}));
+    CHECK(marks["attachment"] == pdf);
+    REQUIRE(marks["annotations"].size() == 2);
+    std::set<std::string> colors;
+    for (auto& m : marks["annotations"]) {
+        colors.insert(jstr(m, "color"));
+        for (auto* field : {"attachment", "comment", "tags"})
+            CHECK_FALSE(m.contains(field));
+    }
+    CHECK(colors == std::set<std::string>{"purple", "#123456"});
 }
 
 TEST_CASE("cli: mcp: items searched and read, a PDF in parts, its annotations, citations")

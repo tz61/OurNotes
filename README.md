@@ -39,7 +39,10 @@ Windows, with an app for Android, iPhone and iPad to read, annotate, write notes
   deletes it); a comment shows over the page while the mouse rests on its annotation and is
   edited right there after a click on the annotation selected (or on its badge), with `$…$`
   formulas as in notes. A text box shows its `$…$` and `$$…$$` as formulas too (their source
-  while it is edited, and in exported PDFs). The picture tool (9) puts a picture on the page: with it, a
+  while it is edited, and in exported PDFs). New text is as large as the page's, or as the text
+  box put into the PDF or changed last; a corner dragged makes the box larger or smaller with
+  its text (an edge: only its lines longer or shorter), and so does *Text Size* in its menu.
+  The picture tool (9) puts a picture on the page: with it, a
   click offers the one on the clipboard (from Snipaste or any other screenshot tool, a
   browser, an image file copied, or its path) and one from a file, and Ctrl+V pastes at the
   mouse; it is then moved, and resized in its proportions, like an area. Pictures are synced
@@ -62,7 +65,10 @@ Windows, with an app for Android, iPhone and iPad to read, annotate, write notes
   colours (in a light theme too), T translates the selection, R reads aloud; Ctrl+Shift+T reopens a closed tab. `=`
   puts the tabs in one row (the library, the last ones and the one in front, the others in
   the list of the `⋯` button), and all of them back; anywhere but in
-  a field or the library's list of items, where it expands all like `+`. A slider in the
+  a field or the library's list of items, where it expands all like `+`. Back in the library
+  from a tab, the item it shows is selected, in the first of its collections if the list
+  there does not have it. The status bar names the article in front: its first author, year
+  and address, which a click opens. A slider in the
   toolbar sets the page colour for all PDFs: white to gray, or black to gray for dark
   pages; only the paper, not the text or the pictures on it. See [Key bindings](#key-bindings).
 - **Signing in on another device** — a device that is signed in to your server shows a QR code
@@ -79,7 +85,9 @@ Windows, with an app for Android, iPhone and iPad to read, annotate, write notes
   page's menu: the text is read from there on, sentence by sentence and page after page, and
   the word that is said is marked, its page kept in sight; where its column is wider or
   higher than the window, the word stays in the middle and the page glides under it. A click on another word goes on
-  from that one; Space pauses, Esc ends it. A bar over the page goes back and on by sentences
+  from that one; Space pauses, Esc ends it (with another tool than the first in hand, or a
+  translation open, Esc goes back to the first tool and closes the translation, and the next
+  Esc ends the reading). A bar over the page goes back and on by sentences
   and sets the speed, from half to three times as fast, for all PDFs or for this one. Page
   numbers, running heads, citations, tables and long formulas are left out. The voices are the
   system's own, or, with a [key for Google](docs/server.md#a-key-for-google) on your server,
@@ -109,7 +117,8 @@ Windows, with an app for Android, iPhone and iPad to read, annotate, write notes
   over the selection) or on an annotation, pasted into a note, is the text in quotes and
   (Smith, 2020, p. 3), a link back to that place; *Add to Note* and *Add Note from
   Annotations* make the same. *Copy Link* in the library's context menu links to items and
-  notes, and the Link button and pasting take such links too. A click on one in a note
+  notes, *Copy Reference* and *Copy Link* in a tab's menu to the PDF or note in it (*Copy
+  Bibliography* there: its entry in the style chosen), and the Link button and pasting take such links too. A click on one in a note
   opens it: a note in its tab, the PDF at the page with the passage marked for a moment,
   the annotation, or the item in the library. The links (`ournotes://item/…`) name the
   library by an ID that is the same on every computer it syncs to; `ournotes-cli link`
@@ -384,8 +393,8 @@ certificate*). A PDF is downloaded when it is first opened and stays on the devi
   camera), or show one for the next device.
 - Several servers can be signed in to, each with a library of its own on the device: touch one in
   *Settings* to go to its library. Nothing goes from one server to another.
-- Annotations: highlight, underline, drawing, eraser, text boxes with `$…$` formulas, notes
-  and pictures, in the same colours, with undo. Held, a word is selected, to copy or mark.
+- Annotations: highlight, underline, drawing, eraser, text boxes with `$…$` formulas (A− and A+
+  make one smaller and larger), notes and pictures, in the same colours, with undo. Held, a word is selected, to copy or mark.
   With *Draw with a pen only*, a finger scrolls whatever the tool.
 - With a keyboard: space and the arrows go through a PDF, Ctrl/⌘ with F, +, −, 0 and Z find,
   zoom and undo; B, I and U with it make words of a note bold, italic and underlined.

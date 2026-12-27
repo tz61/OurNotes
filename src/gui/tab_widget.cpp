@@ -170,6 +170,8 @@ protected:
         });
         menu.addAction(tr("Close Tabs to the Right"), this, [closeWhere, i] { closeWhere([i](int k) { return k > i; }); })
             ->setEnabled(i < tabs_->count() - 1);
+        if (auto* tabs = qobject_cast<TabWidget*>(tabs_); tabs && tabs->addToMenu)
+            tabs->addToMenu(i, menu);
         menu.exec(e->globalPos());
     }
 

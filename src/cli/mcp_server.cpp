@@ -5,6 +5,7 @@
 #include <cstdio>
 #include <functional>
 #include <iostream>
+#include <map>
 #include <set>
 #include <sstream>
 #include <streambuf>
@@ -12,6 +13,7 @@
 #include "core/links.h"
 #include "core/hash.h"
 #include "core/json.h"
+#include "core/schema.h"
 #include "core/util.h"
 #include "ournotes/version.h"
 
@@ -304,13 +306,122 @@ Part partOf(const Json& list, size_t from, size_t room, size_t most = SIZE_MAX, 
 
 // {"total": 362, "next_offset": 50, "items": [...]}, of a command's JSON list. (What follows is said
 // first, so that it is seen in whatever a client leaves of the answer.)
-std::string listAnswer(const char* name, const std::string& output, const Json& a, size_t most = SIZE_MAX)
+std::string listAnswer(const char* name, const Json& list, const Json& a, size_t most = SIZE_MAX, const Json& shared = Json::object())
+{
+    auto p = partOf(list, offsetOf(a), kPart, most);
+    std::string alike;
+    for (auto& [field, value] : shared.items())
+        alike += ",\"" + field + "\":" + compact(value);
+    return "{\"total\":" + std::to_string(list.size()) +
+           (p.end < list.size() ? ",\"next_offset\":" + std::to_string(p.end) : std::string()) + alike + ",\"" + name + "\":[" +
+           p.entries + "]}";
+}
+
+// --- answers without what says nothing: a chat pays for each word of them, again with each question ---
+
+// What is empty is left out.
+void dropEmpty(Json& j)
+{
+    if (j.is_array()) {
+        for (auto& v : j)
+            dropEmpty(v);
+    } else if (j.is_object()) {
+        for (auto it = j.begin(); it != j.end();) {
+            dropEmpty(*it);
+            const bool empty = it->is_null() || (it->is_string() && it->get_ref<const std::string&>().empty()) || (it->is_structured() && it->empty());
+            it = empty ? j.erase(it) : std::next(it);
+        }
+    }
+}
+
+std::string leanAnswer(const std::string& output)
+{
+    auto j = Json::parse(output);
+    dropEmpty(j);
+    return compact(j);
+}
+
+// A list, each entry as `shorter` makes it. What all of them have alike (their library, their PDF) is
+// said once, before them; a library by its name, unless two have the same.
+std::string leanList(const char* name, const std::string& output, const Json& a, const std::function<void(Json&)>& shorter = {}, size_t most = SIZE_MAX)
 {
     auto list = Json::parse(output);
-    auto p = partOf(list, offsetOf(a), kPart, most);
-    return "{\"total\":" + std::to_string(list.size()) +
-           (p.end < list.size() ? ",\"next_offset\":" + std::to_string(p.end) : std::string()) + ",\"" + name + "\":[" +
-           p.entries + "]}";
+    std::map<std::string, std::set<int64_t>> named;
+    for (auto& e : list)
+        named[jstr(e, "library")].insert(jint(e, "libraryId"));
+    const bool byName = std::all_of(named.begin(), named.end(), [](auto& n) { return n.second.size() == 1; });
+    for (auto& e : list) {
+        if (byName)
+            e.erase("libraryId");
+        if (shorter)
+            shorter(e);
+        dropEmpty(e);
+    }
+    Json shared = Json::object();
+    for (auto* field : {"library", "libraryId", "attachment"})
+        if (!list.empty() && list[0].contains(field) &&
+            std::all_of(list.begin(), list.end(), [&](const Json& e) { return e.contains(field) && e[field] == list[0][field]; })) {
+            shared[field] = list[0][field];
+            for (auto& e : list)
+                e.erase(field);
+        }
+    return listAnswer(name, list, a, most, shared);
+}
+
+// [{"tag": "x", "type": 1}, ...] as ["x", ...]
+void tagNames(Json& j)
+{
+    if (auto it = j.find("tags"); it != j.end() && it->is_array())
+        for (auto& t : *it)
+            if (t.is_object())
+                t = jstr(t, "tag");
+}
+
+// "Ada Lovelace, Charles Babbage (editor)": the first ones of many, and how many more
+std::string creatorsLine(const Json& creators)
+{
+    constexpr size_t kAll = 6, kFirst = 5;
+    const size_t shown = creators.size() > kAll ? kFirst : creators.size();
+    std::string line;
+    for (size_t i = 0; i < shown; ++i) {
+        auto& c = creators[i];
+        auto type = jstr(c, "creatorType");
+        auto who = jstr(c, "name").empty() ? trim(jstr(c, "firstName") + " " + jstr(c, "lastName")) : jstr(c, "name");
+        line += (i ? ", " : "") + who + (type.empty() || type == "author" ? "" : " (" + type + ")");
+    }
+    return line + (shown < creators.size() ? " and " + std::to_string(creators.size() - shown) + " more" : "");
+}
+
+// An item found: what tells it from the others, and the keys to go on with
+void shortItem(Json& e)
+{
+    if (auto it = e.find("creators"); it != e.end() && it->is_array())
+        *it = creatorsLine(*it);
+    if (e.contains("collectionPaths")) {
+        e["collections"] = e["collectionPaths"];
+        e.erase("collectionPaths");
+    }
+    tagNames(e);
+    for (auto& f : e["attachments"]) {
+        if (jstr(f, "contentType") == "application/pdf")
+            f.erase("contentType");
+        if (jstr(f, "linkMode") != "linked_url")
+            f.erase("url");
+        if (jbool(f, "exists", true))
+            f.erase("exists");
+        if (jint(f, "annotations") == 0)
+            f.erase("annotations");
+        f.erase("linkMode");
+        f.erase("path");
+    }
+}
+
+// Its colour by the name that annotate_pdf takes
+void shortAnnotation(Json& e)
+{
+    for (auto& c : schema::kAnnotationColors)
+        if (toLower(jstr(e, "color")) == c.hex)
+            e["color"] = toLower(c.name);
 }
 
 // The same of a text in which each entry begins with `start` at the beginning of a line (every line is
@@ -344,6 +455,21 @@ std::string textAnswer(const std::string& output, const std::string& start, cons
 std::string itemAnswer(const std::string& output)
 {
     auto j = Json::parse(output);
+    auto& item = j["item"];
+    if (auto it = item.find("creators"); it != item.end() && it->is_array())  // "Last, First", or "editor:Last, First"
+        for (auto& c : *it) {
+            auto type = jstr(c, "creatorType"), first = jstr(c, "firstName");
+            auto who = jstr(c, "name").empty() ? jstr(c, "lastName") + (first.empty() ? "" : ", " + first) : jstr(c, "name");
+            c = (type.empty() || type == "author" ? "" : type + ":") + who;
+        }
+    if (item.contains("collections"))
+        item["collections"] = j["collectionPaths"];
+    tagNames(item);
+    for (auto* field : {"md5", "mtime"})
+        item.erase(field);
+    j.erase("collectionPaths");
+    j.erase("libraryId");
+    dropEmpty(j);
     auto shown = compact(j);
     if (shown.size() <= kPart || !j.contains("notes") || j["notes"].empty())
         return shown;
@@ -405,25 +531,46 @@ const std::vector<Tool>& tools()
         t.push_back({"list_libraries", "List libraries", "The user's libraries (their own, and group libraries): ID, name and type.",
                      schema(nullptr), false, false, false, [](const Json&) {
                          return std::vector<std::string>{"libraries", "--json"};
-                     }, {}});
+                     },
+                     [](const std::string& output, const Json&) {
+                         auto j = Json::parse(output);
+                         for (auto& l : j)
+                             l.erase("uid");
+                         return compact(j);
+                     }});
         t.push_back({"list_collections", "List collections",
-                     "Every collection with its path (names joined by '/'), key, library and number of items.",
-                     schema({{"library", prop("string", kLibrary)}, {"offset", prop("integer", kOffset)}}), false, false, false,
+                     "The collections, each with its path (names joined by '/', as the other tools take it), library and "
+                     "number of items; its key where two have the same path. With query, only those with these words in "
+                     "their path: to find one, rather than all.",
+                     schema({{"query", prop("string", "Words of its name, or of those it is in")},
+                             {"library", prop("string", kLibrary)},
+                             {"offset", prop("integer", kOffset)}}), false, false, false,
                      [](const Json& a) {
                          Line l;
                          l.flag("--json");
+                         l.option("--search", text(a, "query"));
                          l.option("--library", text(a, "library"));
                          return l.words("collections");
                      },
-                     [](const std::string& output, const Json& a) { return listAnswer("collections", output, a); }});
+                     [](const std::string& output, const Json& a) {
+                         std::map<std::string, int> paths;
+                         for (auto& c : Json::parse(output))
+                             ++paths[toLower(jstr(c, "path"))];
+                         return leanList("collections", output, a, [&](Json& c) {
+                             if (paths[toLower(jstr(c, "path"))] == 1)
+                                 c.erase("key");
+                             c.erase("name");
+                             c.erase("parent");
+                         });
+                     }});
         t.push_back(
             {"search_items", "Search items",
              "Top-level items (papers, books, web pages...) that match words, are in a collection, have tags, "
              "are in no collection or in the trash; in every library unless one is given. Each with its key, "
-             "type, title, creators, date (when it appeared), dateAdded (when the user added it, UTC), tags, collections, "
-             "notes (key, title) and attachments (key, title, "
-             "whether the file is on this computer, number of annotations). Without criteria: all items. The answer "
-             "has the total, and next_offset where there are more.",
+             "type, title, creators (of many the first five: get_item has all), date (when it appeared), dateAdded (when the "
+             "user added it, UTC), tags, collections, notes (key, title) and attachments (key, title, contentType unless a PDF, "
+             "exists: false where the file is not on this computer, number of annotations). What an item does not have is left "
+             "out. Without criteria: all items. The answer has the total, and next_offset where there are more.",
              schema({{"query", prop("string", "Words to look for (see mode)")},
                      {"mode", choice({"quick", "all", "everything"},
                                      "quick: titles, creators and years; all (default): every field and the notes; "
@@ -456,10 +603,10 @@ const std::vector<Tool>& tools()
                  int limit = kDefaultItems;
                  if (a.contains("limit") && a["limit"].is_number())
                      limit = std::clamp((int)a["limit"].get<double>(), 1, kMostItems);
-                 return listAnswer("items", output, a, (size_t)limit);
+                 return leanList("items", output, a, shortItem, (size_t)limit);
              }});
         t.push_back({"get_item", "Get an item",
-                     "One item by its key: all its fields, its notes (as Markdown) and attachments (with "
+                     "One item by its key: all its fields that are filled in, its notes (as Markdown) and attachments (with "
                      "the files' paths). A note's, attachment's or annotation's key works too. createdBy: who made a note, "
                      "where it was not the user. not_in_markdown: what the note has that Markdown does not show. Where the "
                      "notes are too long together, some are left out, and it says so: ask for those by their keys.",
@@ -579,8 +726,9 @@ const std::vector<Tool>& tools()
                      }, false, true});
         t.push_back({"get_annotations", "Get annotations",
                      "What the user marked in an item's PDFs (or in one PDF): highlights, underlines, notes and "
-                     "drawings, each with its key, type, colour, page, the text marked, comment and tags; createdBy where "
-                     "another than the user made it. The answer has the total, and next_offset where there are more.",
+                     "drawings, each with its key, type, colour, page, and the text marked, comment and tags where it has "
+                     "them; createdBy where another than the user made it; attachment, the PDF's key (once, before them, where "
+                     "all are in one). The answer has the total, and next_offset where there are more.",
                      schema({{"key", prop("string", kKey)}, {"offset", prop("integer", kOffset)}}, {"key"}), false, false, false,
                      [](const Json& a) {
                          Line l;
@@ -588,7 +736,7 @@ const std::vector<Tool>& tools()
                          l.positionals = {text(a, "key", true)};
                          return l.words("annotations");
                      },
-                     [](const std::string& output, const Json& a) { return listAnswer("annotations", output, a); }});
+                     [](const std::string& output, const Json& a) { return leanList("annotations", output, a, shortAnnotation); }});
         t.push_back({"list_tags", "List tags", "The tags, how many items have each, and their colours.",
                      schema({{"library", prop("string", kLibrary)}, {"offset", prop("integer", kOffset)}}), false, false, false,
                      [](const Json& a) {
@@ -597,7 +745,7 @@ const std::vector<Tool>& tools()
                          l.option("--library", text(a, "library"));
                          return l.words("tags");
                      },
-                     [](const std::string& output, const Json& a) { return listAnswer("tags", output, a); }});
+                     [](const std::string& output, const Json& a) { return leanList("tags", output, a); }});
         t.push_back({"reading_time", "Reading time",
                      "How long the user read PDFs in OurNotes, on all their devices, as the app counts it: in all, by "
                      "paper (the most read first, with its title) and by day (the papers by their keys). Dates are the "
@@ -628,7 +776,8 @@ const std::vector<Tool>& tools()
                          l.flag("--json");
                          l.positionals = {text(a, "key", true)};
                          return l.words("related");
-                     }, {}});
+                     },
+                     [](const std::string& output, const Json&) { return leanAnswer(output); }});
         t.push_back({"format_citations", "Format citations",
                      "A bibliography of items (by key, or a whole collection) in a citation style, or with "
                      "in_text their in-text citations.",
@@ -667,7 +816,7 @@ const std::vector<Tool>& tools()
                      [](const std::string& output, const Json& a) {
                          auto format = text(a, "format");
                          if (format == "csljson")
-                             return offsetOf(a) == 0 && output.size() <= kPart ? output : listAnswer("items", output, a);
+                             return offsetOf(a) == 0 && output.size() <= kPart ? output : listAnswer("items", Json::parse(output), a);
                          return textAnswer(output, format == "ris" ? "TY  -" : "@", a);
                      }});
         t.push_back({"get_link", "Get a link into OurNotes",
@@ -896,11 +1045,12 @@ const std::vector<Tool>& tools()
                      }, {}});
         t.push_back({"edit_annotation", "Change an annotation",
                      "Changes the comment or the colour of an annotation in a PDF (a highlight, an underline, a "
-                     "note...; its key from get_annotations). What is not given stays; an empty comment takes the "
-                     "comment away.",
+                     "note...; its key from get_annotations), or how large the text of a text box is. What is not "
+                     "given stays; an empty comment takes the comment away.",
                      schema({{"key", prop("string", "The annotation's key")},
                              {"comment", prop("string", "The new comment, whole")},
-                             {"color", prop("string", "yellow, red, green, blue, purple, magenta, orange, gray, or #rrggbb")}},
+                             {"color", prop("string", "yellow, red, green, blue, purple, magenta, orange, gray, or #rrggbb")},
+                             {"text_size", prop("number", "Of a text box (type text): its text's size in points; the box with it")}},
                             {"key"}),
                      true, true, false,
                      [](const Json& a) {
@@ -910,8 +1060,10 @@ const std::vector<Tool>& tools()
                              l.options.push_back("--comment");
                              l.options.push_back(text(a, "comment"));
                          }
+                         if (a.contains("text_size") && !a["text_size"].is_null())
+                             l.option("--font-size", a["text_size"].is_string() ? text(a, "text_size") : a["text_size"].dump());
                          if (l.options.empty())
-                             throw ToolError("give a comment or a color");
+                             throw ToolError("give a comment, a color or a text size");
                          l.positionals = {text(a, "key", true)};
                          return l.words("annotation");
                      }, {}});
@@ -1118,7 +1270,7 @@ Tool elsewhere(Tool t)
 {
     if (t.name == "search_items") {  // (the server has no index of the PDFs' text)
         t.schema["properties"]["mode"] = choice({"quick", "all"}, "quick: titles, creators and years; all (default): every field and the notes");
-        t.description = replaceAll(t.description, "whether the file is on this computer, number of annotations", "number of annotations");
+        t.description = replaceAll(t.description, "exists: false where the file is not on this computer, number of annotations", "number of annotations");
     } else if (t.name == "get_item") {
         t.description = replaceAll(t.description, "attachments (with the files' paths)", "attachments");
     } else if (t.name == "tag_items") {

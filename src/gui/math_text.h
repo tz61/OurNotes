@@ -34,4 +34,11 @@ qreal drawBoxText(QPainter* p, const QRectF& box, const QString& text, const QFo
 // The height, in points, that a text box `width` points wide needs for its text.
 qreal boxTextHeight(const QString& text, QFont font, qreal fontSize, qreal width);
 
+// The sizes offered for a text box's text, in points, and the least and the most it can have.
+const std::vector<double>& boxTextSizes();
+constexpr double kLeastTextSize = 4, kMostTextSize = 200;
+// A text box as large as its text at size `to` (from `from`) needs: in proportion, so that its lines
+// break where they did, from its top left; no wider than `room` and moved back into it.
+QRectF boxForTextSize(const QString& text, const QFont& font, const QRectF& box, qreal from, qreal to, const QRectF& room);
+
 } // namespace on::gui

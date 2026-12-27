@@ -1501,17 +1501,44 @@ std::vector<Link> Document::citationLinks(int n, const std::vector<Link>& except
     return out;
 }
 
+double Document::newTextSize(int page, const std::vector<Json>& annotations)
+{
+    double size = 0;
+    std::string last;
+    for (auto& a : annotations) {
+        if (jstr(a, "annotationType") != "text" || jbool(a, "annotationIsExternal"))
+            continue;
+        auto pos = a.value("annotationPosition", Json::object());
+        if (pos.is_string())
+            pos = Json::parse(pos.get<std::string>(), nullptr, false);
+        auto it = pos.is_object() ? pos.find("fontSize") : pos.end();
+        if (auto when = jstr(a, "dateModified"); it != pos.end() && it->is_number() && (size <= 0 || when >= last))
+            size = it->get<double>(), last = when;
+    }
+    if (size > 0)
+        return std::clamp(size, 4.0, 200.0);
+    std::map<long, int> sizes;  // of its letters, in half points
+    for (auto& c : text(page).chars)
+        if (c.c > ' ' && c.size > 0)
+            ++sizes[std::lround(c.size * 2)];
+    auto most = std::max_element(sizes.begin(), sizes.end(), [](auto& a, auto& b) { return a.second < b.second; });
+    return most == sizes.end() ? 12 : std::clamp(most->first / 2.0, 6.0, 24.0);  // (a scan says none)
+}
+
 std::pair<float, float> Document::textAcross(int page, float x, float y)
 {
     const auto size = pageSize(page);
-    x = std::isfinite(x) ? x : 0;
+    const bool xSaid = std::isfinite(x);
+    x = xSaid ? x : 0;
     y = std::isfinite(y) ? std::max(0.f, y) : 0;
-    // the line at the place (nearest it across), and the lines under it beside that one
-    float left = 0, right = size.width, best = 1e9f;
     auto& lines = text(page).lines;
+    // (letters on their side, such as arXiv's stamp at a first page's left, are in no column)
+    auto aside = [](const TextLine& l) { return l.vertical || (l.count > 3 && l.box.height() > 2 * l.box.width()); };
+    // the line at the place (nearest it across), and the lines under it beside that one
+    float best = 1e9f;
     const TextLine* first = nullptr;
     for (auto& line : lines) {
-        if (line.vertical || line.box.y1 < y - 2 || line.box.y0 > y + 40)
+        if (aside(line) || line.box.y1 < y - 2 || line.box.y0 > y + 40)
             continue;
         float across = x < line.box.x0 ? line.box.x0 - x : x > line.box.x1 ? x - line.box.x1 : 0;
         float score = 2 * across + std::max(0.f, line.box.y0 - y);
@@ -1520,16 +1547,55 @@ std::pair<float, float> Document::textAcross(int page, float x, float y)
             first = &line;
         }
     }
-    if (!first)
-        return {left, right};
-    left = first->box.x0;
-    right = first->box.x1;
-    for (int pass = 0; pass < 2; ++pass)
-        for (auto& line : lines)
-            if (!line.vertical && line.box.y1 >= y && line.box.y0 <= y + 200 && line.box.x0 < right && line.box.x1 > left) {
-                left = std::min(left, line.box.x0);
-                right = std::max(right, line.box.x1);
+    if (first && xSaid && (x > first->box.x1 + 4 || x < first->box.x0 - 60))
+        first = nullptr;  // (another column's: at a figure's top, say, there is no text in its own)
+    float left = first ? first->box.x0 : x, right = first ? first->box.x1 : x;
+    auto widen = [&] {
+        for (int pass = 0; pass < 2; ++pass)
+            for (auto& line : lines)
+                if (!aside(line) && line.box.y1 >= y && line.box.y0 <= y + 200 && line.box.x0 < right && line.box.x1 > left) {
+                    left = std::min(left, line.box.x0);
+                    right = std::max(right, line.box.x1);
+                }
+    };
+    if (first)
+        widen();
+    // Narrower than a column is: a reference's number, a heading's or an equation's, set apart from
+    // its text, words in a figure, a last line on the page. Then as wide as the nearest line of a
+    // column's width: one that goes over it, or that begins right after it (a number's text).
+    if (right - left < 0.3f * size.width) {
+        const TextLine* column = nullptr;
+        best = 1e9f;
+        for (auto& line : lines) {
+            if (aside(line) || line.box.width() < std::max(0.25f * size.width, right - left))
+                continue;
+            float gap = std::max(line.box.x0 - right, left - line.box.x1);
+            if (!first && !xSaid)
+                gap = 0;  // (nothing says which)
+            if (gap > 40 || (gap > 4 && line.box.x1 < left))
+                continue;
+            // (one under the place before one over it; the column beside it only if there is none in its own)
+            float score = line.box.y0 > y ? line.box.y0 - y : line.box.y1 >= y ? 0 : 100 + y - line.box.y1;
+            score += gap > 4 ? 150 + 8 * gap : 0;
+            if (score < best) {
+                best = score;
+                column = &line;
             }
+        }
+        if (!column && right - left < 0.15f * size.width)
+            return {0, size.width};
+        if (!column)  // (all of the page's lines are short)
+            return {std::max(0.f, left - 8), std::min(size.width, right + 8)};
+        left = first || xSaid ? std::min(left, column->box.x0) : column->box.x0;
+        right = std::max(right, column->box.x1);
+        widen();
+        // a figure can be wider than what is written under it (one as high as the page is its background)
+        for (auto& box : imageRects(page))
+            if (box.y1 > y + 10 && box.y0 < y + 200 && box.height() < 0.9f * size.height && box.x0 < right && box.x1 > left) {
+                left = std::min(left, box.x0);
+                right = std::max(right, box.x1);
+            }
+    }
     return {std::max(0.f, left - 8), std::min(size.width, right + 8)};
 }
 

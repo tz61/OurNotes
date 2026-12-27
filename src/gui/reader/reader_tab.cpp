@@ -382,7 +382,7 @@ void ReaderTab::buildContextPane()
     add->setPopupMode(QToolButton::InstantPopup);
     add->setAutoRaise(true);
     auto* addMenu = new QMenu(add);
-    addMenu->addAction(tr("Add Item Note"), this, [this] { addToNote({}); });
+    addMenu->addAction(tr("Add Item Note"), this, &ReaderTab::addNote)->setObjectName("addItemNote");
     addMenu->addAction(tr("Add Item Note from Annotations"), this, &ReaderTab::addNoteFromAnnotations);
     add->setMenu(addMenu);
     add->setEnabled(editable_);
@@ -634,6 +634,7 @@ void ReaderTab::followParent()
     paneToggle_->setVisible(filed);
     contextPane_->setVisible(filed && paneToggle_->isChecked());
     contextTabs_->setTabEnabled(0, filed);
+    fitToolbar();
     if (!filed) {
         noteEditor_->clear();
         return;
@@ -702,11 +703,24 @@ void ReaderTab::changeEvent(QEvent* e)
     QWidget::changeEvent(e);
     if (e->type() == QEvent::PaletteChange)
         updateDarkPagesAction();
+    if (e->type() == QEvent::FontChange || e->type() == QEvent::StyleChange)
+        fitToolbar();
+}
+
+// All of the toolbar stays in sight, to the find field and what is at its right, with the number
+// of hits too: the window gets no narrower than that (but as narrow as its screen).
+void ReaderTab::fitToolbar()
+{
+    const int hits = findStatus_->fontMetrics().horizontalAdvance(tr("%1 of %2").arg(8888).arg(8888));
+    const int now = findStatus_->text().isEmpty() ? 0 : findStatus_->sizeHint().width();
+    const int most = (screenWidth > 0 ? screenWidth : screen()->availableGeometry().width()) - 16;  // (what is around it)
+    toolbar_->setMinimumWidth(std::min(toolbar_->sizeHint().width() + std::max(0, hits - now), most));
 }
 
 void ReaderTab::showEvent(QShowEvent* e)
 {
     QWidget::showEvent(e);
+    fitToolbar();
     if (stale_)
         reload();  // (before a caller selects an annotation added meanwhile)
 }
@@ -1154,19 +1168,29 @@ void ReaderTab::addToNote(const QString& html)
         chooseInfoNotesTab(contextTabs_, 1);
     }
     if (!noteEditor_->key().isEmpty()) {
-        if (!html.isEmpty())
-            noteEditor_->appendHtml(html);
+        noteEditor_->appendHtml(html);
         noteEditor_->focusEditor();
         return;
     }
-    auto& lib = AppContext::get().library();
-    QString body = html.isEmpty() ? QString() : "<div data-schema-version=\"9\">" + html + "</div>";
-    auto note = lib.createNote(libraryId_, ss(body), ss(parentKey_));
+    makeNote("<div data-schema-version=\"9\">" + html + "</div>");
+}
+
+// A new one, also beside those there are
+void ReaderTab::addNote()
+{
+    if (AppContext::get().editable(libraryId_))
+        makeNote({});
+}
+
+void ReaderTab::makeNote(const QString& html)
+{
+    noteEditor_->flush();  // (what was typed in the one shown until now)
+    auto key = jqs(AppContext::get().library().createNote(libraryId_, ss(html), ss(parentKey_)), "key");
     reloadNotes();
     for (int i = 0; i < notesList_->count(); ++i)
-        if (notesList_->item(i)->data(Qt::UserRole).toString() == jqs(note, "key"))
+        if (notesList_->item(i)->data(Qt::UserRole).toString() == key)
             notesList_->setCurrentRow(i);
-    noteEditor_->setNote(libraryId_, jqs(note, "key"));
+    noteEditor_->setNote(libraryId_, key);
     noteEditor_->focusEditor();
 }
 
@@ -1190,9 +1214,7 @@ void ReaderTab::addNoteFromAnnotations()
             html += "<p>" + comment.toHtmlEscaped() + " " + qs(referenceHtml(ref)) + "</p>";
         }
     }
-    auto note = lib.createNote(libraryId_, "<div data-schema-version=\"9\">" + ss(html) + "</div>", ss(parentKey_));
-    reloadNotes();
-    noteEditor_->setNote(libraryId_, jqs(note, "key"));
+    makeNote("<div data-schema-version=\"9\">" + html + "</div>");
 }
 
 void ReaderTab::exportPdf()

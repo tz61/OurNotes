@@ -48,7 +48,7 @@ text, even what begins with "-".
 Reading:
   guide | where | info              how to work with a library; where things are; statistics
   libraries [--json]                list libraries
-  collections [--library L] [--json]
+  collections [--library L] [--search TEXT] [--json]
   items [--collection C | --library L] [--search TEXT] [--mode quick|all|everything]
         [--tag T,T] [--unfiled | --trash] [--sort added|modified|date|title] [--json]
                                     list top-level items (all libraries)
@@ -128,7 +128,8 @@ Annotations (KEY: a PDF, or the item it is under; X,Y: points from the page's to
   annotate KEY --marks JSON|-       several: [{"quote": "...", "page": 3, "comment": "..."}, ...]
   annotation KEY [--comment T] [--color C] [--quote T] [--tags T,T]
                  [--rect X0,Y0,X1,Y1 | --at X,Y] [--font-size N]
-                                    show, change, move or resize one (delete: delete KEY --yes)
+                                    show, change, move or resize one (delete: delete KEY --yes);
+                                    --font-size: of a text box, the box with it
   note-from-annotations KEY [--to NOTE]
                                     a note quoting an item's, a PDF's, or one annotation
   export-pdf KEY [-o FILE]          a copy of the PDF with its annotations in it

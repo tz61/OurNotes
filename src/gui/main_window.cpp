@@ -5,6 +5,7 @@
 
 #include <QAction>
 #include <QApplication>
+#include <QClipboard>
 #include <QCloseEvent>
 #include <QDesktopServices>
 #include <QDialog>
@@ -69,6 +70,78 @@
 
 namespace on::gui {
 
+// At the left of the status bar, the article in front: its first author, its year and its address on
+// the web, which a click opens. Short of room, the address is shortened; the window can be as narrow.
+class ArticleLabel : public QLabel {
+public:
+    explicit ArticleLabel(QWidget* parent) : QLabel(parent)
+    {
+        setObjectName("articleInfo");
+        setTextFormat(Qt::RichText);
+        setTextInteractionFlags(Qt::LinksAccessibleByMouse);  // (its menu copies the address)
+        setSizePolicy(QSizePolicy::Preferred, QSizePolicy::Preferred);
+        connect(this, &QLabel::linkActivated, this, [](const QString& address) { QDesktopServices::openUrl(QUrl(address)); });
+    }
+
+    void setArticle(const Json& item)
+    {
+        QStringList words;
+        const auto creators = item.value("creators", Json::array());
+        const auto primary = schema::primaryCreatorType(jstr(item, "itemType"));
+        const Json* first = nullptr;
+        for (auto& c : creators)
+            if (c.is_object() && (!first || (jstr(c, "creatorType") == primary && jstr(*first, "creatorType") != primary)))
+                first = &c;
+        if (first) {
+            auto name = jqs(*first, "name");
+            words << (name.isEmpty() ? jqs(*first, "firstName") + " " + jqs(*first, "lastName") : name).simplified();
+        }
+        words << qs(yearOf(jstr(item, "date")));
+        words.removeAll(QString());
+        words_ = words.join(kBetween);
+        address_ = jqs(item, "url").trimmed();
+        if (!address_.startsWith("https://", Qt::CaseInsensitive) && !address_.startsWith("http://", Qt::CaseInsensitive)) {
+            auto doi = jqs(item, "DOI").trimmed();
+            address_ = doi.startsWith("10.") ? "https://doi.org/" + doi : QString();
+        }
+        setToolTip(address_.isEmpty() ? QString() : asPlainText(tr("Click to open %1").arg(address_)));
+        show_();
+        updateGeometry();
+    }
+
+    QSize sizeHint() const override
+    {
+        auto fm = fontMetrics();
+        int w = fm.horizontalAdvance(words_) + fm.horizontalAdvance(address_) + (words_.isEmpty() || address_.isEmpty() ? 0 : fm.horizontalAdvance(kBetween));
+        return {w ? w + 8 : 0, fm.height()};
+    }
+    QSize minimumSizeHint() const override { return {0, fontMetrics().height()}; }
+
+protected:
+    void resizeEvent(QResizeEvent* e) override
+    {
+        QLabel::resizeEvent(e);
+        show_();
+    }
+
+private:
+    void show_()
+    {
+        auto fm = fontMetrics();
+        auto html = fm.elidedText(words_, Qt::ElideRight, width()).toHtmlEscaped();
+        const QString between = words_.isEmpty() ? QString() : kBetween;
+        const int room = width() - 4 - fm.horizontalAdvance(words_ + between);
+        if (!address_.isEmpty() && room >= std::min(fm.horizontalAdvance(address_), fm.averageCharWidth() * 12))
+            html += between.toHtmlEscaped() + "<a href=\"" + address_.toHtmlEscaped() + "\">" +
+                    fm.elidedText(address_, Qt::ElideMiddle, room).toHtmlEscaped() + "</a>";
+        if (html != text())
+            setText(html);
+    }
+
+    inline static const QString kBetween = QStringLiteral(" \u00b7 ");
+    QString words_, address_;
+};
+
 namespace {
 
 // A restored reader tab that has not been shown yet; becomes a ReaderTab when it is.
@@ -116,6 +189,7 @@ MainWindow::MainWindow()
     tabs_->addTab(library_, icon("library"), tr("Library"));
     tabs_->tabBar()->setTabButton(0, QTabBar::RightSide, nullptr);
     tabs_->tabBar()->setTabButton(0, QTabBar::LeftSide, nullptr);
+    tabs->addToMenu = [this](int i, QMenu& menu) { addReferences(i, menu); };
     tabs->setOneRow(AppContext::get().config().get("/ui/tabsOneRow", false).get<bool>());
     auto* central = new QWidget(this);
     auto* centralLayout = new QVBoxLayout(central);
@@ -127,8 +201,11 @@ MainWindow::MainWindow()
     layout()->setSizeConstraint(QLayout::SetNoConstraint);  // see followMinimumSize()
     connect(&titleBarTimer_, &QTimer::timeout, this, &MainWindow::followTitleBar);
     status_ = new QLabel(this);
+    status_->setObjectName("statusMessage");
     status_->setTextFormat(Qt::PlainText);  // titles and library names, never rich text (see asPlainText)
     status_->setAlignment(Qt::AlignRight | Qt::AlignVCenter);  // (at the side, not under what is being read)
+    article_ = new ArticleLabel(this);
+    statusBar()->addWidget(article_);
     statusBar()->addWidget(status_, 1);
     // reading time: while a PDF is shown with the window in front, and input comes
     reading_ = new ReadingTimer(this);
@@ -179,14 +256,17 @@ MainWindow::MainWindow()
     passedTabs_.setInterval(180);
     connect(&passedTabs_, &QTimer::timeout, this, [this] {
         loadPendingTab(tabs_->currentIndex());
+        followShownTab();
         updateTabActions();
         reading_->activity();
     });
     connect(tabs_, &QTabWidget::currentChanged, this, [this](int i) {
-        if (passingTabs_)
+        if (passingTabs_) {
             passedTabs_.start();
-        else
+        } else {
             loadPendingTab(i);
+            followShownTab();
+        }
         updateTabActions();
         reading_->activity();  // another PDF, or none
     });
@@ -370,7 +450,7 @@ void MainWindow::buildActions()
     auto* file = menuBar()->addMenu(tr("&File"));
     file->addAction(icon("new-item"), tr("New Item"), this, [this] { library_->newItem("journalArticle"); });
     file->addAction(icon("new-note"), tr("New Note"), QKeySequence("Ctrl+Shift+O"), this, [this] {
-        tabs_->setCurrentIndex(0);  // made in the library, where it is shown (not behind a tab)
+        showLibrary();  // made in the library, where it is shown (not behind a tab)
         library_->newNote(false);
     });
     file->addAction(icon("new-collection"), tr("New Collection…"), QKeySequence("Ctrl+Shift+N"), this,
@@ -524,6 +604,58 @@ void MainWindow::toggleTabRows()
     setStatus(one ? tr("Tabs in one row; = for all of them") : tr("All tabs shown; = for one row"), 4000);
 }
 
+void MainWindow::followShownTab()
+{
+    if (auto item = tabItem(tabs_->currentWidget()))
+        shownItem_ = item;
+    else if (auto left = std::exchange(shownItem_, std::nullopt); left && tabs_->currentIndex() == 0)
+        library_->returnTo(left->first, left->second);
+    nameArticle();
+}
+
+void MainWindow::showLibrary()
+{
+    shownItem_.reset();
+    tabs_->setCurrentIndex(0);
+}
+
+void MainWindow::nameArticle()
+{
+    auto& lib = AppContext::get().library();
+    auto shown = tabItem(tabs_->currentWidget());
+    auto item = shown ? lib.item(shown->first, ss(shown->second)) : std::nullopt;
+    if (item && !jstr(*item, "parentItem").empty())
+        if (auto parent = lib.item(shown->first, lib.topLevelKey(shown->first, ss(shown->second))))
+            item = parent;
+    article_->setArticle(item ? *item : Json::object());
+}
+
+void MainWindow::addReferences(int index, QMenu& menu)
+{
+    auto item = tabItem(tabs_->widget(index));
+    if (!item)
+        return;
+    auto& lib = AppContext::get().library();
+    try {
+        auto ref = referenceTo(lib, item->first, ss(item->second));
+        auto copy = [ref](const std::string& text) {  // (pasted into a note: "(Smith, 2020)", linked, or a note's title)
+            auto* mime = new QMimeData;
+            mime->setHtml(qs(referenceHtml(ref)));
+            mime->setText(qs(text));
+            QApplication::clipboard()->setMimeData(mime);
+        };
+        menu.addSeparator();
+        menu.addAction(icon("type-link"), tr("Copy Reference"), this, [copy, ref] { copy(ref.text); });
+        menu.addAction(tr("Copy Link"), this, [copy, ref] { copy(ref.url); });
+    } catch (const std::exception&) {
+        return;  // (gone meanwhile)
+    }
+    auto top = lib.topLevelKey(item->first, ss(item->second));
+    if (auto paper = lib.item(item->first, top); paper && schema::isRegularType(jstr(*paper, "itemType")))
+        menu.addAction(tr("Copy Bibliography"), this,
+                       [this, id = item->first, top] { copyCitationToClipboard(this, id, {qs(top)}, true); });
+}
+
 void MainWindow::updateTabActions()
 {
     bool reader = qobject_cast<ReaderTab*>(tabs_->currentWidget()) != nullptr;
@@ -581,6 +713,7 @@ void MainWindow::refreshTabTitles()
     }
     if (auto* tabs = qobject_cast<TabWidget*>(tabs_); tabs && changed)
         tabs->tabTextsChanged();
+    nameArticle();
 }
 
 int MainWindow::findTab(int64_t libraryId, const QString& key) const
@@ -765,7 +898,7 @@ void MainWindow::openLink(const QUrl& url)
             place = QRectF(QPointF((*r)[0], (*r)[1]), QPointF((*r)[2], (*r)[3])).normalized();
         openAttachment(libraryId, key, link->page - 1, qs(link->annotation), place);
     } else {
-        tabs_->setCurrentIndex(0);
+        showLibrary();
         library_->selectItem(key, libraryId);
     }
 }
@@ -785,7 +918,7 @@ void MainWindow::openNote(int64_t libraryId, const QString& key)
 
 void MainWindow::selectItem(const QString& key)
 {
-    tabs_->setCurrentIndex(0);
+    showLibrary();
     for (auto& l : AppContext::get().library().libraries())
         if (AppContext::get().library().item(l.id, ss(key))) {
             library_->selectItem(key, l.id);
@@ -795,7 +928,7 @@ void MainWindow::selectItem(const QString& key)
 
 void MainWindow::openFiles(const QStringList& files)
 {
-    tabs_->setCurrentIndex(0);
+    showLibrary();
     library_->importFiles(files, {});
 }
 

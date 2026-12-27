@@ -5,14 +5,18 @@
 #include <QElapsedTimer>
 #include <QTimer>
 
+#include <optional>
+#include <utility>
 #include <vector>
 
 class QLabel;
+class QMenu;
 class QTabWidget;
 class QToolButton;
 
 namespace on::gui {
 
+class ArticleLabel;
 class LibraryView;
 class ReaderTab;
 class ReadingTimer;
@@ -90,6 +94,12 @@ private:
     void refreshTabTitles();
     void shutDown();
     void updateTabActions();
+    // The tab that is in front now: what it shows is named in the status bar; the library, come
+    // back to from a tab, selects the item of that.
+    void followShownTab();
+    void nameArticle();
+    void showLibrary();  // for something to be selected or made there: not the item of the tab left
+    void addReferences(int index, QMenu& menu);  // to a tab's menu
     void showPreferences(int page = 0);
     void restartApplication();
     void showAbout();
@@ -120,6 +130,8 @@ private:
     UpdateCheck* updates_ = nullptr;
     void startConnector(bool on);
     QLabel* status_;
+    ArticleLabel* article_;
+    std::optional<std::pair<int64_t, QString>> shownItem_;  // of the tab shown last, when not the library
     SyncController* sync_ = nullptr;
     FulltextIndexer* indexer_ = nullptr;
     bool shutDown_ = false;

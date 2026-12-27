@@ -163,6 +163,9 @@ public:
     // From where to where the text goes, across, at a place a link leads to (NaN: not said) and in the
     // lines under it: of two columns, the one there. With a little room; without text, the page.
     std::pair<float, float> textAcross(int page, float x, float y);
+    // The size of new text put on a page (a text box), in points: that of the text box put into this
+    // PDF or changed last, of its annotations (Zotero-style data), or else of most of the page's text.
+    double newTextSize(int page, const std::vector<Json>& annotations);
 
     Point pdfToPage(int page, Point p);
     Point pageToPdf(int page, Point p);

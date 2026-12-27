@@ -32,6 +32,9 @@ public:
     QStringList selectedKeys() const;
     QStringList selectedTopLevelKeys() const;
     void selectItem(const QString& key, int64_t libraryId = 0);
+    // Back from the tab of an item (a PDF, a note): it is selected, where the list shows it
+    // already or else in the first of its collections.
+    void returnTo(int64_t libraryId, const QString& key);
     void focusSearch();
     // Adds a button to the row of the search field, left of it.
     void addTool(QWidget* tool);

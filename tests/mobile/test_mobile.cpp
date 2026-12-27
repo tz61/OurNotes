@@ -1506,6 +1506,55 @@ TEST_CASE("reader: a text box is as high as its text, and is brought back onto t
     CHECK(rig.reader->selectedFrame().right() - paper.left() == doctest::Approx(560).epsilon(0.005));
 }
 
+TEST_CASE("reader: a text box is made smaller and larger with its text")
+{
+    Rig rig;
+    std::string pdf;
+    rig.addPaper("Paper", 0, &pdf);
+    rig.openPdf(pdf);
+    auto size = [&] { return rig.annotations(pdf)[0]["annotationPosition"]["fontSize"].get<double>(); };
+    rig.reader->addText(100, 300, "one frame for the whole horizon");
+    REQUIRE(rig.annotations(pdf).size() == 1);
+    CHECK(size() == rig.reader->document()->newTextSize(0, {}));  // (as large as the page's text)
+    rig.reader->removeAnnotation(rig.reader->selectedKey());
+
+    rig.reader->addText(100, 300, "one frame for the whole horizon", 14);
+    REQUIRE(size() == 14);
+    const auto was = rig.reader->selectedFrame();
+    rig.shot("text-size");
+    rig.touch("smallerText");
+    CHECK(size() == 12);
+    rig.touch("smallerText");
+    CHECK(size() == 11);
+    auto now = rig.reader->selectedFrame();
+    CHECK(now.width() == doctest::Approx(was.width() * 11 / 14).epsilon(0.01));
+    CHECK(now.height() == doctest::Approx(was.height() * 11 / 14).epsilon(0.1));
+    CHECK(now.topLeft() == was.topLeft());
+    rig.shot("text-smaller");
+    rig.touch("largerText");
+    rig.touch("largerText");
+    CHECK(size() == 14);
+    CHECK(rig.reader->selectedFrame().width() == doctest::Approx(was.width()).epsilon(0.01));
+    rig.reader->undo();
+    CHECK(size() == 12);
+    // the next one is as large
+    rig.reader->addText(100, 500, "another");
+    auto all = rig.annotations(pdf);
+    REQUIRE(all.size() == 2);
+    CHECK(all[0]["annotationPosition"]["fontSize"] == 12);
+    CHECK(all[1]["annotationPosition"]["fontSize"] == 12);
+    // the least and the most there is
+    for (int i = 0; i < 30; ++i)
+        rig.reader->resizeText(false);
+    CHECK(rig.reader->selected()["textSize"].toDouble() == 6);
+    CHECK(!rig.find("smallerText")->isEnabled());
+    for (int i = 0; i < 30; ++i)
+        rig.reader->resizeText(true);
+    CHECK(rig.reader->selected()["textSize"].toDouble() == 72);
+    CHECK(!rig.find("largerText")->isEnabled());
+    CHECK(rig.reader->selectedFrame().right() <= rig.reader->pagePlace(0).right() + 0.5);
+}
+
 TEST_CASE("reader: text, a note and a picture on the page; moved and resized")
 {
     Rig rig;
