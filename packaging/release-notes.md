@@ -25,6 +25,11 @@
 
 **Command line and chats**
 
+- Answers to chats are shorter, and cost fewer tokens: empty fields are left out, and what all entries have
+  alike is said once. A list of 22 papers took 27,300 characters and takes 8,200, 62
+  collections took 7,700 and take 3,600, 54 annotations took 8,900 and take 6,300
+- `list_collections` finds collections by their names (`query`; `ournotes-cli collections --search`), and
+  items say which collections they are in by path
 - `ournotes-cli annotation KEY --font-size N` takes the text box with it; for chats, `edit_annotation` has
   `text_size` and `get_annotations` tells it. For chats on the web, `ournotes-cli` is to be updated on the
   server; `ournotesd` is as it was

@@ -63,7 +63,17 @@ struct CollectionInfo {
     std::string path;
 };
 
-std::vector<CollectionInfo> allCollections(Library& lib, std::optional<int64_t> only = std::nullopt)
+std::vector<CollectionInfo> allCollections(Library& lib, std::optional<int64_t> only = std::nullopt);
+
+std::map<std::string, std::string> collectionPaths(Library& lib, int64_t id)
+{
+    std::map<std::string, std::string> paths;
+    for (auto& c : allCollections(lib, id))
+        paths[jstr(c.data, "key")] = c.path;
+    return paths;
+}
+
+std::vector<CollectionInfo> allCollections(Library& lib, std::optional<int64_t> only)
 {
     std::vector<CollectionInfo> out;
     for (auto& l : lib.libraries()) {
@@ -125,7 +135,9 @@ void addMarkdown(Json& j, const std::string& html)
 }
 
 // An item with what is under it, for --json. Its notes as HTML and plain text, or as Markdown
-Json itemJson(Library& lib, int64_t id, const std::string& libraryName, const Json& d, bool full, bool markdown = false)
+// (`paths`: of the library's collections, by their keys)
+Json itemJson(Library& lib, int64_t id, const std::string& libraryName, const Json& d, const std::map<std::string, std::string>& paths,
+              bool full, bool markdown = false)
 {
     Json notes = Json::array(), atts = Json::array();
     for (auto& c : lib.children(id, jstr(d, "key"))) {
@@ -162,6 +174,11 @@ Json itemJson(Library& lib, int64_t id, const std::string& libraryName, const Js
         j["tags"] = d.value("tags", Json::array());
         j["collections"] = d.value("collections", Json::array());
     }
+    j["collectionPaths"] = Json::array();
+    if (auto in = d.value("collections", Json::array()); in.is_array())
+        for (auto& key : in)
+            if (auto at = key.is_string() ? paths.find(key.get<std::string>()) : paths.end(); at != paths.end())
+                j["collectionPaths"].push_back(at->second);
     return j;
 }
 
@@ -183,7 +200,17 @@ int cmdCollections(Library& lib, Args& args)
 {
     auto only = libraryOption(lib, args);
     auto colls = allCollections(lib, only);
-    if (args.flag("--json")) {
+    if (auto words = split(normalize(args.option("--search")), ' '); !words.empty())  // all of them in its path, in any case
+        colls.erase(std::remove_if(colls.begin(), colls.end(), [&](const CollectionInfo& c) {
+            auto path = normalize(c.path);
+            return !std::all_of(words.begin(), words.end(), [&](const std::string& w) { return path.find(trim(w)) != std::string::npos; });
+        }), colls.end());
+    if (args.flag("--json") || !args.option("--search").empty()) {
+        if (!args.flag("--json")) {  // (found: not as the tree)
+            for (auto& c : colls)
+                std::cout << c.path << "  [" << jstr(c.data, "key") << "] (" << lib.collectionItemKeys(c.library, jstr(c.data, "key")).size() << ")\n";
+            return 0;
+        }
         Json out = Json::array();
         for (auto& c : colls) {
             auto parent = c.data.value("parentCollection", Json());
@@ -283,10 +310,14 @@ int cmdItems(Library& lib, Args& args)
                 return normalize(a.row.title) < normalize(b.row.title);
             return sort == "added" ? a.row.dateAdded > b.row.dateAdded : sort == "modified" ? a.row.dateModified > b.row.dateModified : a.row.date > b.row.date;
         });
+    std::map<int64_t, std::map<std::string, std::string>> paths;
+    if (json)
+        for (auto id : ids)
+            paths[id] = collectionPaths(lib, id);
     for (auto& [id, name, r] : listedItems) {
         if (json) {
             if (auto d = lib.item(id, r.key)) {
-                out.push_back(itemJson(lib, id, name, *d, false));
+                out.push_back(itemJson(lib, id, name, *d, paths[id], false));
                 if (sort == "modified")
                     out.back()["dateModified"] = jstr(*d, "dateModified");
             }
@@ -304,7 +335,7 @@ int cmdShow(Library& lib, Args& args)
 {
     auto [id, item] = findItem(lib, args.positional(0), libraryOption(lib, args));
     if (args.flag("--json")) {
-        std::cout << itemJson(lib, id, libraryName(lib, id), item, true, args.flag("--markdown")).dump(2, ' ', false, Json::error_handler_t::replace) << "\n";
+        std::cout << itemJson(lib, id, libraryName(lib, id), item, collectionPaths(lib, id), true, args.flag("--markdown")).dump(2, ' ', false, Json::error_handler_t::replace) << "\n";
         return 0;
     }
     std::cout << item.dump(2) << "\n";

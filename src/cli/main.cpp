@@ -48,7 +48,7 @@ text, even what begins with "-".
 Reading:
   guide | where | info              how to work with a library; where things are; statistics
   libraries [--json]                list libraries
-  collections [--library L] [--json]
+  collections [--library L] [--search TEXT] [--json]
   items [--collection C | --library L] [--search TEXT] [--mode quick|all|everything]
         [--tag T,T] [--unfiled | --trash] [--sort added|modified|date|title] [--json]
                                     list top-level items (all libraries)

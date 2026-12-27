@@ -63,6 +63,7 @@ what `where` says.
 ```sh
 ournotes-cli libraries --json
 ournotes-cli collections --json            # every collection, with its path and item count
+ournotes-cli collections --search cs8803   # those with these words in their path
 ournotes-cli items --collection "FA26/CS8803" --json
 ournotes-cli items --search "diffusion" --json        # all libraries; --library to narrow
 ournotes-cli show ABCD2345 --json          # the item, its notes (HTML and text), its attachments
@@ -87,7 +88,7 @@ ournotes-cli related ABCD2345              # also: duplicates (items that look t
 ```
 
 `items --json` gives, for each top-level item: `key`, `library`, `libraryId`,
-`itemType`, `title`, `date`, `creators`, `tags`, `collections`, `notes` (key and title)
+`itemType`, `title`, `date`, `creators`, `tags`, `collections` (their keys; `collectionPaths`: as "FA26/CS8803"), `notes` (key and title)
 and `attachments` (key, title, contentType, `path`, `exists`, number of `annotations`).
 `exists: false` means the file is not on this computer (not downloaded): `text` cannot
 read it.
