@@ -62,6 +62,8 @@ public:
     void focusFind();
     void exportPdf();
 
+    inline static int screenWidth = 0;  // for tests, whose screen is small: instead of its own (see fitToolbar)
+
 signals:
     void titleChanged(const QString& title);
     void showInLibrary(qint64 libraryId, const QString& key);
@@ -94,7 +96,10 @@ private:
     std::set<std::string> picturesAsked_;
     void saveAnnotation(const Json& data, const Json& from = {});
     void deleteAnnotation(const QString& key);
-    void addToNote(const QString& html);
+    void addToNote(const QString& html);  // to the note shown, or a new one if there is none
+    void addNote();
+    void makeNote(const QString& html);  // and shows it
+    void fitToolbar();
     void addNoteFromAnnotations();
     // A link to a page of this PDF (from 0), at a place on it; to an annotation (the page of
     // one not in the library). See core/links.h.

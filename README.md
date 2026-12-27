@@ -65,7 +65,10 @@ Windows, with an app for Android, iPhone and iPad to read, annotate, write notes
   colours (in a light theme too), T translates the selection, R reads aloud; Ctrl+Shift+T reopens a closed tab. `=`
   puts the tabs in one row (the library, the last ones and the one in front, the others in
   the list of the `⋯` button), and all of them back; anywhere but in
-  a field or the library's list of items, where it expands all like `+`. A slider in the
+  a field or the library's list of items, where it expands all like `+`. Back in the library
+  from a tab, the item it shows is selected, in the first of its collections if the list
+  there does not have it. The status bar names the article in front: its first author, year
+  and address, which a click opens. A slider in the
   toolbar sets the page colour for all PDFs: white to gray, or black to gray for dark
   pages; only the paper, not the text or the pictures on it. See [Key bindings](#key-bindings).
 - **Signing in on another device** — a device that is signed in to your server shows a QR code
@@ -114,7 +117,8 @@ Windows, with an app for Android, iPhone and iPad to read, annotate, write notes
   over the selection) or on an annotation, pasted into a note, is the text in quotes and
   (Smith, 2020, p. 3), a link back to that place; *Add to Note* and *Add Note from
   Annotations* make the same. *Copy Link* in the library's context menu links to items and
-  notes, and the Link button and pasting take such links too. A click on one in a note
+  notes, *Copy Reference* and *Copy Link* in a tab's menu to the PDF or note in it (*Copy
+  Bibliography* there: its entry in the style chosen), and the Link button and pasting take such links too. A click on one in a note
   opens it: a note in its tab, the PDF at the page with the passage marked for a moment,
   the annotation, or the item in the library. The links (`ournotes://item/…`) name the
   library by an ID that is the same on every computer it syncs to; `ournotes-cli link`

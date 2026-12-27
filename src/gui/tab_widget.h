@@ -2,6 +2,10 @@
 
 #include <QTabWidget>
 
+#include <functional>
+
+class QMenu;
+
 namespace on::gui {
 
 class TabStrip;
@@ -24,6 +28,8 @@ public:
     // them, and as many of the last ones as there is room for.
     void setOneRow(bool on);
     bool isOneRow() const;
+    // Adds to the menu of a tab (a right click), below what closes tabs.
+    std::function<void(int index, QMenu& menu)> addToMenu;
 
 protected:
     void tabInserted(int index) override;

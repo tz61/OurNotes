@@ -2581,7 +2581,7 @@ TEST_CASE("main window: the status is written at the window's right, not under w
     window.resize(1400, 800);
     window.show();
     QApplication::processEvents();
-    auto* status = window.statusBar()->findChild<QLabel*>();
+    auto* status = window.statusBar()->findChild<QLabel*>("statusMessage");
     REQUIRE(status);
     emit window.findChild<LibraryView*>()->statusMessage("Syncing");
     CHECK(status->text() == "Syncing");
@@ -10896,6 +10896,296 @@ TEST_CASE("main window: maximized, its minimum size stays as it is; restored, it
     REQUIRE(QTest::qWaitFor([&] { return !window.isMaximized(); }, 3000));
     QApplication::processEvents();
     CHECK(window.minimumHeight() >= minimum + 60);
+}
+
+// Papers with their PDFs, in a window with two collections
+struct Shelf {
+    Env env;
+    TempDir tmp;
+    std::string first, second, paper, other, note, loose, pdf, otherPdf;
+    Shelf()
+    {
+        app();
+        writeSamplePdf(tmp.path / "paper.pdf");
+        second = jstr(env.library.createCollection(env.lib, "B later"), "key");
+        first = jstr(env.library.createCollection(env.lib, "A first"), "key");
+        paper = add("The Paper", {second, first}, Json{{"url", "https://arxiv.org/abs/2410.24221"}});
+        other = add("Another", {second}, Json{{"DOI", "10.1000/xyz"}});
+        note = jstr(env.library.createNote(env.lib, "<p>On its own</p>"), "key");
+        env.library.addToCollection(env.lib, second, {note});
+        loose = add("In no collection", {}, Json::object());
+        pdf = attach(paper);
+        otherPdf = attach(other);
+    }
+    std::string add(const char* title, const std::vector<std::string>& in, const Json& more)
+    {
+        Json d{{"itemType", "journalArticle"}, {"title", title}, {"date", "2024-10-31"}, {"collections", in},
+               {"creators", Json::array({Json{{"creatorType", "editor"}, {"firstName", "Ed"}, {"lastName", "Itor"}},
+                                         Json{{"creatorType", "author"}, {"firstName", "Simar"}, {"lastName", "Kareer"}},
+                                         Json{{"creatorType", "author"}, {"firstName", "Danfei"}, {"lastName", "Xu"}}})}};
+        for (auto& [k, v] : more.items())
+            d[k] = v;
+        return jstr(env.library.createItem(env.lib, d), "key");
+    }
+    std::string attach(const std::string& to) { return jstr(env.library.importAttachment(env.lib, tmp.path / "paper.pdf", to), "key"); }
+};
+
+TEST_CASE("main window: back in the library from a tab, its item is selected")
+{
+    Shelf shelf;
+    MainWindow window;
+    window.resize(1400, 800);
+    window.show();
+    QApplication::processEvents();
+    auto* tabs = window.findChild<QTabWidget*>("mainTabs");
+    auto* library = window.findChild<LibraryView*>();
+    auto* tree = library->findChild<CollectionTree*>();
+    const int64_t lib = shelf.env.lib;
+    auto at = [&](const std::string& collection) { return library->scope() == Scope{lib, ScopeKind::Collection, collection}; };
+    window.openAttachment(lib, qs(shelf.pdf));
+    window.openAttachment(lib, qs(shelf.otherPdf));
+    window.openNote(lib, qs(shelf.note));
+    window.openAttachment(lib, qs(shelf.attach(shelf.loose)));
+    QApplication::processEvents();
+    REQUIRE(tabs->count() == 5);
+
+    // shown there already: where one was
+    tree->selectScope({lib, ScopeKind::Collection, shelf.second});
+    for (auto [tab, key] : {std::pair{1, shelf.paper}, {2, shelf.other}, {3, shelf.note}}) {
+        tabs->setCurrentIndex(tab);
+        tabs->setCurrentIndex(0);
+        CHECK(library->selectedKeys() == QStringList{qs(key)});
+        CHECK(at(shelf.second));
+    }
+    // not shown there: the first of its collections, by name; a search that hides it is over
+    auto empty = jstr(shelf.env.library.createCollection(lib, "C empty"), "key");
+    QApplication::processEvents();
+    tree->selectScope({lib, ScopeKind::Collection, empty});
+    tabs->setCurrentIndex(1);
+    tabs->setCurrentIndex(0);
+    CHECK(at(shelf.first));
+    CHECK(library->selectedKeys() == QStringList{qs(shelf.paper)});
+    auto* search = library->findChild<QLineEdit*>("librarySearch");
+    search->setText("Paper");
+    REQUIRE(QTest::qWaitFor([&] { return library->itemsView()->model()->rowCount() == 1; }, 3000));
+    tabs->setCurrentIndex(2);
+    tabs->setCurrentIndex(0);
+    CHECK(at(shelf.second));
+    CHECK(search->text().isEmpty());
+    CHECK(library->selectedKeys() == QStringList{qs(shelf.other)});
+    // in none: the library
+    tabs->setCurrentIndex(4);
+    tabs->setCurrentIndex(0);
+    CHECK(library->scope().kind == ScopeKind::Library);
+    CHECK(library->selectedKeys() == QStringList{qs(shelf.loose)});
+    // the PDF itself selected: it stays so
+    library->selectItem(qs(shelf.pdf), lib);
+    tabs->setCurrentIndex(1);
+    tabs->setCurrentIndex(0);
+    CHECK(library->selectedKeys() == QStringList{qs(shelf.pdf)});
+    // something else asked for: that; and staying in the library changes nothing
+    tabs->setCurrentIndex(1);
+    window.selectItem(qs(shelf.other));
+    CHECK(tabs->currentIndex() == 0);
+    CHECK(library->selectedKeys() == QStringList{qs(shelf.other)});
+    // the tab closed, and the library in front
+    for (int i = 4; i > 0; --i)
+        if (i != 1)
+            emit tabs->tabCloseRequested(i);
+    tabs->setCurrentIndex(1);
+    emit tabs->tabCloseRequested(1);
+    CHECK(library->selectedKeys() == QStringList{qs(shelf.paper)});
+    // deleted meanwhile: nothing happens
+    window.openAttachment(lib, qs(shelf.otherPdf));
+    shelf.env.library.eraseItems(lib, {shelf.other});
+    tabs->setCurrentIndex(0);
+    QApplication::processEvents();
+}
+
+TEST_CASE("main window: the status bar names the article in front, and its address can be clicked")
+{
+    Shelf shelf;
+    MainWindow window;
+    window.resize(1400, 800);
+    window.show();
+    auto* tabs = window.findChild<QTabWidget*>("mainTabs");
+    auto* label = window.findChild<QLabel*>("articleInfo");
+    REQUIRE(label);
+    auto plain = [&] {
+        QTextDocument d;
+        d.setHtml(label->text());
+        return d.toPlainText();
+    };
+    CHECK(label->text().isEmpty());
+    window.openAttachment(shelf.env.lib, qs(shelf.pdf));
+    QApplication::processEvents();
+    CHECK(plain() == QString::fromUtf8("Simar Kareer \u00b7 2024 \u00b7 https://arxiv.org/abs/2410.24221"));
+    CHECK(label->text().contains("<a href=\"https://arxiv.org/abs/2410.24221\">"));
+    CHECK(label->isVisible());
+    CHECK(label->mapTo(&window, QPoint(0, 0)).x() < 20);  // (at the left)
+    if (auto shots = qEnvironmentVariable("OURNOTES_SHOTS"); !shots.isEmpty())
+        window.grab().save(shots + "/article.png");
+    window.openAttachment(shelf.env.lib, qs(shelf.otherPdf));
+    QApplication::processEvents();
+    CHECK(plain().endsWith("https://doi.org/10.1000/xyz"));  // (without an address, its DOI's)
+    // changed in the library, it follows; an address that is none is not linked
+    shelf.env.library.updateItem(shelf.env.lib, shelf.other, [](Json& d) {
+        d.erase("DOI");
+        d["url"] = "javascript:alert(1)";
+        d["date"] = "2019";
+    });
+    CHECK(QTest::qWaitFor([&] { return plain() == QString::fromUtf8("Simar Kareer \u00b7 2019"); }, 3000));
+    // a long one neither widens the window nor is it lost: shortened, whole in the link
+    const int narrowest = window.minimumWidth();
+    const std::string address = "https://example.org/" + std::string(400, 'x');
+    shelf.env.library.updateItem(shelf.env.lib, shelf.other, [&](Json& d) { d["url"] = address; });
+    CHECK(QTest::qWaitFor([&] { return label->text().contains(qs(address)); }, 3000));
+    CHECK(plain().contains(QString::fromUtf8("\u2026")));
+    CHECK(window.minimumWidth() == narrowest);
+    // a note of its own has none of these; nor has the library
+    window.openNote(shelf.env.lib, qs(shelf.note));
+    CHECK(label->text().isEmpty());
+    tabs->setCurrentIndex(1);
+    CHECK_FALSE(label->text().isEmpty());
+    tabs->setCurrentIndex(0);
+    CHECK(label->text().isEmpty());
+}
+
+TEST_CASE("main window: a tab's menu copies the reference")
+{
+    Shelf shelf;
+    MainWindow window;
+    window.resize(1400, 800);
+    window.show();
+    window.openAttachment(shelf.env.lib, qs(shelf.pdf));
+    window.openNote(shelf.env.lib, qs(shelf.note));
+    QApplication::processEvents();
+    auto choose = [&](int tab, const QString& text) {
+        QStringList offered;
+        QTimer::singleShot(0, [&] {
+            auto* menu = qobject_cast<QMenu*>(QApplication::activePopupWidget());
+            REQUIRE(menu);
+            for (auto* a : menu->actions()) {
+                offered << a->text();
+                if (a->text() == text)
+                    a->trigger();
+            }
+            menu->close();
+        });
+        QList<QWidget*> buttons = window.findChildren<QWidget*>("tabButton");
+        auto* tabs = window.findChild<QTabWidget*>("mainTabs");
+        for (auto* b : buttons)
+            if (b->toolTip() == tabs->tabToolTip(tab) && !b->toolTip().isEmpty()) {
+                QContextMenuEvent e(QContextMenuEvent::Mouse, QPoint(5, 5), b->mapToGlobal(QPoint(5, 5)));
+                QApplication::sendEvent(b, &e);
+                return offered;
+            }
+        FAIL("no such tab");
+        return offered;
+    };
+    CHECK(choose(1, "Copy Reference").contains("Close Tab"));
+    auto* copied = QApplication::clipboard()->mimeData();
+    CHECK(copied->text() == "(Kareer and Xu, 2024)");
+    CHECK(copied->html().contains("ournotes://item/"));
+    CHECK(copied->html().contains(qs(shelf.pdf)));
+    choose(1, "Copy Link");
+    CHECK(QApplication::clipboard()->text().startsWith("ournotes://item/"));
+    choose(1, "Copy Bibliography");
+    CHECK(QApplication::clipboard()->text().contains("The Paper"));
+    CHECK_FALSE(choose(2, "Copy Reference").contains("Copy Bibliography"));
+    CHECK(QApplication::clipboard()->text() == "On its own");
+}
+
+TEST_CASE("main window: with a PDF open it is no narrower than the toolbar, all of it in sight")
+{
+    Shelf shelf;
+    {  // on a screen narrower than that: the screen's width
+        ReaderTab::screenWidth = 700;
+        ReaderTab tab(shelf.env.lib, qs(shelf.pdf));
+        tab.show();
+        CHECK(tab.minimumSizeHint().width() == 700 - 16);
+    }
+    ReaderTab::screenWidth = 5000;
+    struct Back {
+        ~Back() { ReaderTab::screenWidth = 0; }
+    } back;
+    MainWindow window;
+    window.resize(1400, 800);
+    window.show();
+    window.openAttachment(shelf.env.lib, qs(shelf.pdf));
+    QApplication::processEvents();
+    auto* tabs = window.findChild<QTabWidget*>("mainTabs");
+    auto* reader = qobject_cast<ReaderTab*>(tabs->currentWidget());
+    REQUIRE(reader);
+    window.resize(200, 300);
+    QApplication::processEvents();
+    const int narrowest = window.width();
+    CHECK(narrowest == window.minimumWidth());
+    auto* bar = reader->findChild<QToolBar*>();
+    auto* find = reader->findChild<QLineEdit*>("findInDocument");
+    auto allThere = [&] {
+        for (auto* b : bar->findChildren<QToolButton*>())
+            if (b->objectName() == "qt_toolbar_ext_button")
+                CHECK_FALSE(b->isVisible());
+        for (auto* a : bar->actions())
+            if (auto* w = bar->widgetForAction(a); w && a->isVisible()) {
+                INFO(a->text().toStdString());
+                CHECK(w->isVisible());
+                CHECK(bar->rect().contains(w->geometry()));
+            }
+        CHECK(find->width() == 200);
+    };
+    allThere();
+    // with hits, and zoomed in
+    find->setText("e");
+    QTest::keyClick(find, Qt::Key_Return);
+    QTest::qWait(50);
+    for (int i = 0; i < 12; ++i)
+        reader->view()->zoomIn();
+    QApplication::processEvents();
+    allThere();
+    CHECK(window.width() == narrowest);
+    if (auto shots = qEnvironmentVariable("OURNOTES_SHOTS"); !shots.isEmpty())
+        window.grab().save(shots + "/narrow-reader.png");
+    // the library too, as narrow
+    tabs->setCurrentIndex(0);
+    QApplication::processEvents();
+    CHECK(window.width() == narrowest);
+    if (auto shots = qEnvironmentVariable("OURNOTES_SHOTS"); !shots.isEmpty())
+        window.grab().save(shots + "/narrow-library.png");
+}
+
+TEST_CASE("reader: Add Note makes a new one beside those there are")
+{
+    Shelf shelf;
+    shelf.env.library.createNote(shelf.env.lib, "<p>First thoughts</p>", shelf.paper);
+    ReaderTab tab(shelf.env.lib, qs(shelf.pdf));
+    tab.resize(1300, 800);
+    tab.show();
+    QApplication::processEvents();
+    auto* list = tab.findChild<QListWidget*>("notesList");
+    auto* editor = tab.findChild<NoteEditor*>();
+    auto* add = tab.findChild<QAction*>("addItemNote");
+    REQUIRE(add);
+    REQUIRE(list->count() == 1);
+    const auto was = editor->key();
+    REQUIRE(!was.isEmpty());
+    tab.findChild<NoteTextEdit*>()->moveCursor(QTextCursor::End);
+    tab.findChild<NoteTextEdit*>()->insertPlainText(", and more");  // (kept, though not saved yet)
+    add->trigger();
+    CHECK(list->count() == 2);
+    CHECK(editor->key() != was);
+    REQUIRE(list->currentItem());
+    CHECK(list->currentItem()->data(Qt::UserRole).toString() == editor->key());
+    CHECK(tab.findChild<NoteTextEdit*>()->toPlainText().isEmpty());
+    CHECK(shelf.env.library.children(shelf.env.lib, shelf.paper, "note").size() == 2);
+    CHECK(jstr(*shelf.env.library.item(shelf.env.lib, ss(was)), "note").find("First thoughts, and more") != std::string::npos);
+    // what is typed goes into it
+    tab.findChild<NoteTextEdit*>()->insertPlainText("Second thoughts");
+    editor->flush();
+    CHECK(jstr(*shelf.env.library.item(shelf.env.lib, ss(editor->key())), "note").find("Second thoughts") != std::string::npos);
+    add->trigger();
+    CHECK(list->count() == 3);
 }
 
 TEST_CASE("main window: a PDF's tab is named after its item as it is now")

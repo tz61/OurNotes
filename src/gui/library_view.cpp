@@ -557,6 +557,52 @@ void LibraryView::selectItem(const QString& key, int64_t libraryId)
     items_->scrollTo(idx);
 }
 
+void LibraryView::returnTo(int64_t libraryId, const QString& key)
+{
+    auto& lib = AppContext::get().library();
+    auto self = lib.item(libraryId, ss(key));
+    if (!self)
+        return;
+    // a PDF by the item it is under, a note by itself
+    const auto topKey = lib.topLevelKey(libraryId, ss(key));
+    const QString wanted = jstr(*self, "itemType") == "note" ? key : qs(topKey);
+    if (scope().libraryId == libraryId && model_->indexOfKey(wanted).isValid()) {
+        if (auto now = model_->indexOfKey(key); now.isValid() && items_->selectionModel()->isSelected(now))
+            return;  // (the PDF itself was opened: it is selected)
+        selectItem(wanted, libraryId);
+        return;
+    }
+    auto top = lib.item(libraryId, topKey);
+    if (!top)
+        return;
+    if (!jbool(*self, "deleted") && !jbool(*top, "deleted")) {
+        // the first of its collections, in the order in which Info lists them
+        std::map<std::string, Json> all;
+        for (auto& c : lib.collections(libraryId))
+            all[jstr(c, "key")] = c;
+        QString first;
+        std::string collection;
+        for (auto& c : top->value("collections", Json::array())) {
+            QStringList names;
+            auto at = c.is_string() ? all.find(c.get<std::string>()) : all.end();
+            for (int depth = 0; at != all.end() && depth < 32; ++depth) {
+                names.prepend(jqs(at->second, "name"));
+                auto parent = at->second.value("parentCollection", Json());
+                at = parent.is_string() ? all.find(parent.get<std::string>()) : all.end();
+            }
+            auto path = names.join(" \u203a ");
+            if (!names.isEmpty() && (collection.empty() || path.localeAwareCompare(first) < 0))
+                first = path, collection = c.get<std::string>();
+        }
+        if (!collection.empty()) {
+            search_->clear();
+            model_->setSearch({}, SearchMode::AllFields);
+            tree_->selectScope({libraryId, ScopeKind::Collection, collection});
+        }
+    }
+    selectItem(wanted, libraryId);  // (in no collection, or in the trash: there)
+}
+
 void LibraryView::selectKeys(const QStringList& keys, const QString& current)
 {
     QItemSelection sel;

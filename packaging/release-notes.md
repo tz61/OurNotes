@@ -19,8 +19,18 @@
   heading, or showed the other column. It is as wide now as the column the link leads to. Of 18,463 links in
   296 papers, 1,226 showed less than 30% of the page's width; now 10 do, to narrow tables and short lines
 
+**Tabs and the library, on computers**
+
+- Back in the library from the tab of a PDF or a note, its item is selected: where the list shows it already,
+  or else in the first of its collections
+- The status bar names the article in front: first author, year and address, which a click opens
+- A tab's menu (a right click) copies a reference to it, a link or its entry for a bibliography
+- With a PDF open the window gets no narrower than the toolbar, so that the find field and all buttons stay
+  in sight
+
 **Notes**
 
+- On computers, *Add Note* beside a PDF made none where there was one already: it makes a new one now
 - On computers, lists stand in only as far as their numbers need, and by the size of the text
 
 **Command line and chats**
