@@ -65,6 +65,7 @@
 #include <QMenu>
 #include <QContextMenuEvent>
 #include <QCheckBox>
+#include <QRadioButton>
 #include <QClipboard>
 #include <QDropEvent>
 #include <QInputMethodEvent>
@@ -8621,6 +8622,54 @@ TEST_CASE("appearance: words are readable on every ground of every theme")
         CHECK(contrast(c.overAccent, c.accent) >= 4.5);
         CHECK((light(c.paper) < 0.2) == c.dark);
     }
+}
+
+TEST_CASE("appearance: check boxes and radio buttons are whole at every interface scale")
+{
+    app();
+    Env env;
+    auto shown = [](QAbstractButton& button, double scale) {
+        button.setFixedSize(60, 21);  // (an odd height: the square is not on whole points)
+        QImage image(QSize(int(60 * scale + 0.5), int(21 * scale + 0.5)), QImage::Format_RGB32);
+        image.setDevicePixelRatio(scale);
+        image.fill(button.palette().color(QPalette::Window));
+        button.render(&image);
+        return image;
+    };
+    for (auto look : {Appearance::Light, Appearance::Dark, Appearance::Hud}) {
+        applyAppearance(look);
+        for (double scale : {1.0, 1.1, 1.25, 1.5, 1.75, 2.0, 2.5, 3.0})
+            for (bool radio : {false, true})
+                for (bool on : {false, true}) {
+                    INFO("theme " << int(look) << ", scale " << scale << ", radio button " << radio << ", on " << on);
+                    QCheckBox check;
+                    QRadioButton choice;
+                    QAbstractButton& button = radio ? static_cast<QAbstractButton&>(choice) : check;
+                    button.setCheckable(true);
+                    button.setChecked(on);
+                    auto image = shown(button, scale);
+                    const QRgb ground = QColor(button.palette().color(QPalette::Window)).rgb();
+                    QRect drawn;
+                    for (int y = 0; y < image.height(); ++y)
+                        for (int x = 0; x < image.width(); ++x)
+                            if (image.pixel(x, y) != ground)
+                                drawn |= QRect(x, y, 1, 1);
+                    // As wide as high, and as wide as it should be: nothing is cut off
+                    CHECK(std::abs(drawn.width() - 16 * scale) <= 1);
+                    CHECK(std::abs(drawn.height() - drawn.width()) <= 1);
+                    // The left edge looks as the right one does, the upper as the lower
+                    int unlike = 0;
+                    auto differ = [](QRgb a, QRgb b) {
+                        return std::max({std::abs(qRed(a) - qRed(b)), std::abs(qGreen(a) - qGreen(b)), std::abs(qBlue(a) - qBlue(b))}) > 24;
+                    };
+                    for (int i = 0; i < drawn.height(); ++i)
+                        unlike += differ(image.pixel(drawn.left(), drawn.top() + i), image.pixel(drawn.right(), drawn.top() + i));
+                    for (int i = 0; i < drawn.width(); ++i)
+                        unlike += differ(image.pixel(drawn.left() + i, drawn.top()), image.pixel(drawn.left() + i, drawn.bottom()));
+                    CHECK(unlike == 0);
+                }
+    }
+    applyAppearance(Appearance::System);
 }
 
 TEST_CASE("appearance: Follow system follows the system turning light or dark")

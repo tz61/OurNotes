@@ -52,6 +52,16 @@ QRectF onPixels(const QPainter* p, const QRectF& r)
                                               QPointF(std::round(s.right()), std::round(s.bottom()))));
 }
 
+// Where the square or circle of a check box or radio button is: in the middle of its place and
+// not over its edge, where it would be cut off. (QRect::center() is half a point too far left.)
+QRectF squareIn(const QPainter* p, const QRect& place)
+{
+    const double side = std::min(place.width(), place.height());
+    QRectF r(0, 0, side, side);
+    r.moveCenter(QRectF(place).center());
+    return onPixels(p, r);
+}
+
 void box(QPainter* p, const QRectF& rect, const QBrush& fill, const QColor& border, double corner, double width = 0)
 {
     p->save();
@@ -217,8 +227,8 @@ void Look::drawPrimitive(PrimitiveElement element, const QStyleOption* o, QPaint
         return;
     case PE_IndicatorCheckBox:
     case PE_IndicatorItemViewItemCheck: {
-        double side = std::min(o->rect.width(), o->rect.height());
-        QRectF r(o->rect.center().x() + 0.5 - side / 2, o->rect.center().y() + 0.5 - side / 2, side, side);
+        const auto r = squareIn(p, o->rect);
+        const double side = r.width();
         bool some = o->state & State_NoChange;
         if (on || some) {
             box(p, r, enabled ? c.accent : c.border, Qt::transparent, radius(4));
@@ -232,8 +242,8 @@ void Look::drawPrimitive(PrimitiveElement element, const QStyleOption* o, QPaint
         return;
     }
     case PE_IndicatorRadioButton: {
-        double side = std::min(o->rect.width(), o->rect.height());
-        QRectF r(o->rect.center().x() + 0.5 - side / 2, o->rect.center().y() + 0.5 - side / 2, side, side);
+        const auto r = squareIn(p, o->rect);
+        const double side = r.width();
         box(p, r, on ? enabled ? c.accent : c.border : c.raised, on ? QColor(Qt::transparent) : mixed(c.border, c.ink, 0.25), side / 2);
         if (on)
             box(p, r.adjusted(side * 0.32, side * 0.32, -side * 0.32, -side * 0.32), c.overAccent, Qt::transparent, side);
