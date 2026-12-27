@@ -42,6 +42,7 @@
 #include "core/links.h"
 #include "core/schema.h"
 #include "core/zotero_importer.h"
+#include "formats/common.h"
 #include "ournotes/version.h"
 #include "gui/app_context.h"
 #include "gui/collection_tree.h"
@@ -70,8 +71,8 @@
 
 namespace on::gui {
 
-// At the left of the status bar, the article in front: its first author, its year and its address on
-// the web, which a click opens. Short of room, the address is shortened; the window can be as narrow.
+// At the left of the status bar, the article in front: its first author, its date (as much of it as is
+// known: 2024-10-31, 2024-10 or 2024) and its address on the web, which a click opens. Short of room, the address is shortened; the window can be as narrow.
 class ArticleLabel : public QLabel {
 public:
     explicit ArticleLabel(QWidget* parent) : QLabel(parent)
@@ -96,7 +97,9 @@ public:
             auto name = jqs(*first, "name");
             words << (name.isEmpty() ? jqs(*first, "firstName") + " " + jqs(*first, "lastName") : name).simplified();
         }
-        words << qs(yearOf(jstr(item, "date")));
+        const auto date = jstr(item, "date");
+        const auto whole = formats::isoDate(formats::parseDate(date));
+        words << qs(whole.empty() ? yearOf(date) : whole);
         words.removeAll(QString());
         words_ = words.join(kBetween);
         address_ = jqs(item, "url").trimmed();

@@ -11068,7 +11068,7 @@ TEST_CASE("main window: the status bar names the article in front, and its addre
     CHECK(label->text().isEmpty());
     window.openAttachment(shelf.env.lib, qs(shelf.pdf));
     QApplication::processEvents();
-    CHECK(plain() == QString::fromUtf8("Simar Kareer \u00b7 2024 \u00b7 https://arxiv.org/abs/2410.24221"));
+    CHECK(plain() == QString::fromUtf8("Simar Kareer \u00b7 2024-10-31 \u00b7 https://arxiv.org/abs/2410.24221"));
     CHECK(label->text().contains("<a href=\"https://arxiv.org/abs/2410.24221\">"));
     CHECK(label->isVisible());
     CHECK(label->mapTo(&window, QPoint(0, 0)).x() < 20);  // (at the left)
@@ -11084,6 +11084,15 @@ TEST_CASE("main window: the status bar names the article in front, and its addre
         d["date"] = "2019";
     });
     CHECK(QTest::qWaitFor([&] { return plain() == QString::fromUtf8("Simar Kareer \u00b7 2019"); }, 3000));
+    // its date, as much as there is of it, however it is written
+    for (auto& written : std::vector<std::pair<const char*, const char*>>{
+             {"2024-10-31", "2024-10-31"}, {"2024-10-31 2024-10-31T17:59:59Z", "2024-10-31"}, {"2024-10", "2024-10"},
+             {"October 2024", "2024-10"}, {"31 Oct 2024", "2024-10-31"}, {"2024", "2024"}, {"printed in 2024a", "2024"}}) {
+        INFO(written.first);
+        shelf.env.library.updateItem(shelf.env.lib, shelf.other, [&](Json& d) { d["date"] = written.first; });
+        const auto expected = QString::fromUtf8("Simar Kareer \u00b7 ") + written.second;
+        CHECK(QTest::qWaitFor([&] { return plain() == expected; }, 3000));
+    }
     // a long one neither widens the window nor is it lost: shortened, whole in the link
     const int narrowest = window.minimumWidth();
     const std::string address = "https://example.org/" + std::string(400, 'x');

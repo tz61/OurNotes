@@ -67,7 +67,7 @@ Windows, with an app for Android, iPhone and iPad to read, annotate, write notes
   the list of the `⋯` button), and all of them back; anywhere but in
   a field or the library's list of items, where it expands all like `+`. Back in the library
   from a tab, the item it shows is selected, in the first of its collections if the list
-  there does not have it. The status bar names the article in front: its first author, year
+  there does not have it. The status bar names the article in front: its first author, date
   and address, which a click opens. A slider in the
   toolbar sets the page colour for all PDFs: white to gray, or black to gray for dark
   pages; only the paper, not the text or the pictures on it. See [Key bindings](#key-bindings).
