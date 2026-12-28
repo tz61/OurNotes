@@ -8,7 +8,9 @@
 #include <QTextLayout>
 
 #include <algorithm>
+#include <array>
 #include <cmath>
+#include <optional>
 #include <utility>
 #include <vector>
 
@@ -149,38 +151,50 @@ QByteArray emptyFont(const QString& family, const Measures& m)
     return file;
 }
 
-Measures measuresOf(QFont font)
+constexpr int kPixels = 1000;  // measured at this size
+
+// (ascent, descent, leading) of a line with this text
+std::array<qreal, 3> lineOf(const QFont& font, const QString& text)
 {
-    constexpr int kPixels = 1000;
-    font.setPixelSize(kPixels);
-    font.setWeight(QFont::Normal);
-    font.setItalic(false);
-    font.setHintingPreference(QFont::PreferNoHinting);
-    QTextLayout layout(QStringLiteral("Ag\u4e2d"), font);
+    QTextLayout layout(text, font);
     layout.beginLayout();
     auto line = layout.createLine();
     line.setLeadingIncluded(true);
     line.setLineWidth(kPixels * 10);
     layout.endLayout();
+    return {line.ascent(), line.descent(), std::max<qreal>(line.leading(), 0)};
+}
+
+// Nothing where a line with Chinese in it is as high as one without (Apple's own font)
+std::optional<Measures> measuresOf(QFont font)
+{
+    font.setPixelSize(kPixels);
+    font.setWeight(QFont::Normal);
+    font.setItalic(false);
+    font.setHintingPreference(QFont::PreferNoHinting);
+    const auto letters = lineOf(font, QStringLiteral("Ag")), both = lineOf(font, QStringLiteral("Ag\u4e2d"));
+    if (std::equal(letters.begin(), letters.end(), both.begin(), [](qreal a, qreal b) { return std::abs(a - b) < 1; }))
+        return std::nullopt;
+    const auto [ascent, descent, leading] = both;
     const QFontMetricsF own(font);
     auto units = [](qreal pixels) { return int(std::lround(pixels * kEm / kPixels)); };
     // (a little more than it: rounded to pixels, a line in it is never lower than a Chinese one)
     constexpr int kMore = 6;
-    return {units(line.ascent()) + kMore, units(line.descent()) + kMore, units(std::max<qreal>(line.leading(), 0)),
-            units(own.xHeight()), units(own.capHeight()), units(own.averageCharWidth()),
-            -units(own.underlinePos()), std::max(units(own.lineWidth()), 1), units(own.strikeOutPos())};
+    return Measures{units(ascent) + kMore, units(descent) + kMore, units(leading),
+                    units(own.xHeight()), units(own.capHeight()), units(own.averageCharWidth()),
+                    -units(own.underlinePos()), std::max(units(own.lineWidth()), 1), units(own.strikeOutPos())};
 }
 
 qreal widthOf(QFont font)
 {
-    font.setPixelSize(1000);
+    font.setPixelSize(kPixels);
     font.setHintingPreference(QFont::PreferNoHinting);
     return QFontMetricsF(font).horizontalAdvance(QStringLiteral("Ag\u4e2d"));
 }
 
 QStringList withFamily(const QString& family, const QFont& font) { return QStringList{family} + font.families(); }
 
-// The empty font for text in these fonts; none where the system takes none
+// The empty font for text in these fonts; none where it is not needed, or the system takes none
 QString familyFor(const QFont& font)
 {
     static QHash<QString, QString> made;
@@ -189,7 +203,8 @@ QString familyFor(const QFont& font)
         return *it;
     const auto family = QStringLiteral("OurNotes Lines %1").arg(made.size() + 1);
     auto& known = made[fonts];
-    const int id = QFontDatabase::addApplicationFontFromData(emptyFont(family, measuresOf(font)));
+    const auto measures = measuresOf(font);
+    const int id = measures ? QFontDatabase::addApplicationFontFromData(emptyFont(family, *measures)) : -1;
     if (id < 0)
         return known;
     // only where the letters are still those of the font itself
