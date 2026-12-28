@@ -5977,6 +5977,35 @@ TEST_CASE("tools: the time read, by day and by paper")
     QTest::qWait(500);
 }
 
+TEST_CASE("notes: Markdown pasted on the phone is what it stands for; other text is as it is")
+{
+    Rig rig;
+    auto pasted = [&](const QString& text) {
+        auto key = jstr(rig.lib.createItem(rig.library, Json{{"itemType", "note"}, {"note", "<div data-schema-version=\"9\"><p>x</p></div>"}}), "key");
+        QMetaObject::invokeMethod(rig.window, "openNote", Q_ARG(QVariant, qs(key)));
+        REQUIRE(QTest::qWaitFor([&] { return rig.find("noteText") != nullptr; }));
+        QTest::qWait(500);
+        auto* note = rig.find("notePage")->findChild<NoteEditing*>("noteEditing");
+        rig.touch("noteEdit");
+        REQUIRE(QTest::qWaitFor([&] { return rig.find("noteText")->hasActiveFocus(); }));
+        rig.find("noteText")->setProperty("cursorPosition", 1);
+        enter(rig);
+        QGuiApplication::clipboard()->setText(text);
+        note->paste();
+        note->save();
+        rig.touch("noteDone");
+        QMetaObject::invokeMethod(rig.window, "back");
+        REQUIRE(QTest::qWaitFor([&] { return rig.find("notePage") == nullptr; }));
+        QTest::qWait(400);
+        return noteOf(rig, key);
+    };
+    auto html = pasted("## Head\n\n- one **two**\n- $a_1 * b_1$\n\n| a | b |\n|---|---|\n| 1 | 2 |\n");
+    CHECK(html == "<div data-schema-version=\"9\"><p>x</p><h2>Head</h2><ul><li>one <strong>two</strong></li><li><span class=\"math\">$a_1 * b_1$</span></li></ul>"
+                  "<table><tr><th align=\"left\">a</th><th align=\"left\">b</th></tr><tr><td>1</td><td>2</td></tr></table></div>");
+    html = pasted("a_b and 2 * 3 * 4, $x_1$");
+    CHECK(html == "<div data-schema-version=\"9\"><p>x</p><p>a_b and 2 * 3 * 4, <span class=\"math\">$x_1$</span></p></div>");
+}
+
 TEST_CASE("notes: anything done to a note, in any order: what is saved opens as it was, and undone it is as at first")
 {
     // (OURNOTES_NOTE_SEEDS: how many, from which on: "400 1"; the steps told with OURNOTES_NOTE_STEPS)

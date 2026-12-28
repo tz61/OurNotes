@@ -810,15 +810,6 @@ Qt::Alignment cellAlignment(char markdown)
     return markdown == 'c' ? Qt::AlignHCenter : markdown == 'r' ? Qt::AlignRight : Qt::AlignLeft;
 }
 
-void alignCell(QTextTableCell cell, Qt::Alignment align)
-{
-    auto c = cell.firstCursorPosition();
-    c.setPosition(cell.lastCursorPosition().position(), QTextCursor::KeepAnchor);
-    QTextBlockFormat bf;
-    bf.setAlignment(align);
-    c.mergeBlockFormat(bf);
-}
-
 void boldCell(QTextTableCell cell)
 {
     auto c = cell.firstCursorPosition();
@@ -1229,66 +1220,6 @@ void NoteTextEdit::insertTextWithFormulas(const QString& text)
         setCaption(block, true);
     cursor.endEditBlock();
     setTextCursor(cursor);
-}
-
-void NoteTextEdit::textDocument(const QString& source, bool markdown, QTextDocument* out) const
-{
-    // Markdown's code, whose $ are its own: `…` and ``` blocks
-    std::vector<std::pair<qsizetype, qsizetype>> code;
-    if (markdown) {
-        static const QRegularExpression codeRe(R"re(^ {0,3}```[\s\S]*?(?:^ {0,3}```|\z)|`[^`\n]+`)re",
-                                               QRegularExpression::MultilineOption);
-        for (auto it = codeRe.globalMatch(source); it.hasNext();) {
-            auto m = it.next();
-            code.push_back({m.capturedStart(), m.capturedEnd()});
-        }
-    }
-    auto inCode = [&](qsizetype at) {
-        return std::any_of(code.begin(), code.end(), [at](auto& span) { return at >= span.first && at < span.second; });
-    };
-    // set aside first: Markdown would read the _ and * in them as emphasis
-    std::vector<std::pair<QString, bool>> formulas;
-    QString text;
-    qsizetype last = 0;
-    for (auto it = latexInText().globalMatch(source); it.hasNext();) {
-        auto m = it.next();
-        if (inCode(m.capturedStart()))
-            continue;
-        bool display = m.capturedLength(1) > 0;
-        text += source.mid(last, m.capturedStart() - last);
-        text += QChar(0xE000) + QString::number(formulas.size()) + QChar(0xE001);
-        formulas.push_back({(display ? m.captured(1) : m.captured(2)).trimmed(), display});
-        last = m.capturedEnd();
-    }
-    text += source.mid(last);
-    if (markdown)
-        out->setMarkdown(text, QTextDocument::MarkdownDialectGitHub);
-    else
-        out->setPlainText(text);
-    for (auto* frame : out->rootFrame()->childFrames())
-        if (auto* table = qobject_cast<QTextTable*>(frame)) {  // a Markdown table's first row
-            auto f = table->format();
-            f.setHeaderRowCount(1);
-            table->setFormat(f);
-            for (int c = 0; c < table->columns() && table->rows() > 1; ++c)  // aligned as its column
-                alignCell(table->cellAt(0, c),
-                          table->cellAt(1, c).firstCursorPosition().blockFormat().alignment() & Qt::AlignHorizontal_Mask);
-        }
-    styleNoteTables(out);
-    static const QRegularExpression token(QString(QChar(0xE000)) + "(\\d+)" + QChar(0xE001));
-    for (auto c = out->find(token); !c.isNull(); c = out->find(token, c)) {
-        size_t i = c.selectedText().mid(1).chopped(1).toULong();
-        if (i >= formulas.size())
-            continue;
-        auto [latex, display] = formulas[i];
-        bool alone = c.block().text().trimmed() == c.selectedText();
-        c.insertImage(mathFormat(latex, display));
-        if (display && alone) {
-            auto bf = c.blockFormat();
-            bf.setAlignment(Qt::AlignHCenter);
-            c.setBlockFormat(bf);
-        }
-    }
 }
 
 void NoteTextEdit::commitAs(QTextCursor selection, const QString& latex, bool display, bool ownLine)
@@ -1860,9 +1791,6 @@ void NoteTextEdit::insertFromMimeData(const QMimeData* source)
     bool made = caretForText();
     UndoStep step(this, made);
     CaptionKept caption(this);
-    static const QRegularExpression markdownRe(
-        R"(^(#{1,6} |\s*[-*+] |\s*\d+[.)] |> |```)|^ {0,3}\|? *:?-+:? *\|[ :|-]*$|\*\*[^*\n]+\*\*|__[^_\n]+__|`[^`\n]+`|\[[^\]\n]+\]\([^)\s]+\))",
-        QRegularExpression::MultilineOption);
     // a link to something in a library alone (as ournotes-cli link prints it): its words, linked
     if (auto text = source->text().trimmed();
         !fromNote && !source->hasHtml() && describeLink && text.startsWith(kItemLinkPrefix.data(), Qt::CaseInsensitive) &&
@@ -1873,7 +1801,7 @@ void NoteTextEdit::insertFromMimeData(const QMimeData* source)
         }
     }
     // Markdown, or text with LaTeX in it: formulas, formatting and lines as such
-    bool markdown = markdown_ && markdownRe.match(source->text()).hasMatch();
+    bool markdown = markdown_ && looksLikeMarkdown(source->text());
     if (!fromNote && !source->hasHtml() && source->hasText() && !markdown &&
         latexInText().match(source->text()).hasMatch()) {
         insertTextWithFormulas(source->text());
@@ -1881,7 +1809,7 @@ void NoteTextEdit::insertFromMimeData(const QMimeData* source)
     }
     if (!fromNote && !source->hasHtml() && source->hasText() && markdown) {
         QTextDocument pasted;
-        textDocument(source->text(), markdown, &pasted);
+        readText(source->text(), markdown, &pasted);
         noParagraphSpacing(&pasted);
         auto cursor = textCursor();
         bool emptyLine = cursor.block().length() <= 1;

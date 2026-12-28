@@ -296,6 +296,83 @@ void asNote(QTextDocument* doc, bool foreign, const QColor& base, const QColor& 
     }
 }
 
+bool looksLikeMarkdown(const QString& text)
+{
+    static const QRegularExpression markdownRe(
+        R"(^(#{1,6} |\s*[-*+] |\s*\d+[.)] |> |```)|^ {0,3}\|? *:?-+:? *\|[ :|-]*$|\*\*[^*\n]+\*\*|__[^_\n]+__|`[^`\n]+`|\[[^\]\n]+\]\([^)\s]+\))",
+        QRegularExpression::MultilineOption);
+    return markdownRe.match(text).hasMatch();
+}
+
+void alignCell(QTextTableCell cell, Qt::Alignment align)
+{
+    auto c = cell.firstCursorPosition();
+    c.setPosition(cell.lastCursorPosition().position(), QTextCursor::KeepAnchor);
+    QTextBlockFormat bf;
+    bf.setAlignment(align);
+    c.mergeBlockFormat(bf);
+}
+
+void readText(const QString& source, bool markdown, QTextDocument* out)
+{
+    // Markdown's code, whose $ are its own: `…` and ``` blocks
+    std::vector<std::pair<qsizetype, qsizetype>> code;
+    if (markdown) {
+        static const QRegularExpression codeRe(R"re(^ {0,3}```[\s\S]*?(?:^ {0,3}```|\z)|`[^`\n]+`)re",
+                                               QRegularExpression::MultilineOption);
+        for (auto it = codeRe.globalMatch(source); it.hasNext();) {
+            auto m = it.next();
+            code.push_back({m.capturedStart(), m.capturedEnd()});
+        }
+    }
+    auto inCode = [&](qsizetype at) {
+        return std::any_of(code.begin(), code.end(), [at](auto& span) { return at >= span.first && at < span.second; });
+    };
+    // set aside first: Markdown would read the _ and * in them as emphasis
+    std::vector<std::pair<QString, bool>> formulas;
+    QString text;
+    qsizetype last = 0;
+    for (auto it = latexInText().globalMatch(source); it.hasNext();) {
+        auto m = it.next();
+        if (inCode(m.capturedStart()))
+            continue;
+        bool display = m.capturedLength(1) > 0;
+        text += source.mid(last, m.capturedStart() - last);
+        text += QChar(0xE000) + QString::number(formulas.size()) + QChar(0xE001);
+        formulas.push_back({(display ? m.captured(1) : m.captured(2)).trimmed(), display});
+        last = m.capturedEnd();
+    }
+    text += source.mid(last);
+    if (markdown)
+        out->setMarkdown(text, QTextDocument::MarkdownDialectGitHub);
+    else
+        out->setPlainText(text);
+    for (auto* frame : out->rootFrame()->childFrames())
+        if (auto* table = qobject_cast<QTextTable*>(frame)) {  // a Markdown table's first row
+            auto f = table->format();
+            f.setHeaderRowCount(1);
+            table->setFormat(f);
+            for (int c = 0; c < table->columns() && table->rows() > 1; ++c)  // aligned as its column
+                alignCell(table->cellAt(0, c),
+                          table->cellAt(1, c).firstCursorPosition().blockFormat().alignment() & Qt::AlignHorizontal_Mask);
+        }
+    styleNoteTables(out);
+    static const QRegularExpression token(QString(QChar(0xE000)) + "(\\d+)" + QChar(0xE001));
+    for (auto c = out->find(token); !c.isNull(); c = out->find(token, c)) {
+        size_t i = c.selectedText().mid(1).chopped(1).toULong();
+        if (i >= formulas.size())
+            continue;
+        auto [latex, display] = formulas[i];
+        bool alone = c.block().text().trimmed() == c.selectedText();
+        c.insertImage(mathFormat(latex, display));
+        if (display && alone) {
+            auto bf = c.blockFormat();
+            bf.setAlignment(Qt::AlignHCenter);
+            c.setBlockFormat(bf);
+        }
+    }
+}
+
 bool sameCell(const QTextDocument* doc, int position, int other)
 {
     auto* frame = doc->frameAt(position);

@@ -1068,11 +1068,12 @@ void NoteEditing::paste()
         text.setDefaultStyleSheet(gui::noteStyleSheet());
         text.setHtml(gui::tableHeadersForEditor(gui::mathMarkupToImages(mime->html())));
     } else {
-        text.setPlainText(mime->text());
+        gui::readText(mime->text(), gui::looksLikeMarkdown(mime->text()), &text);
     }
     if (text.isEmpty())
         return;
-    gui::formulasFromText(&text);
+    if (mime->hasHtml())
+        gui::formulasFromText(&text);
     gui::asNote(&text, true, ground_, link_);
     edit([&](QTextCursor& c) {
         bool emptyLine = c.block().length() <= 1;

@@ -132,8 +132,6 @@ private:
     bool convertTypedMarkdown(const QString& typed);
     bool convertTypedTable();       // Enter after a table's header and delimiter rows
     bool tableKey(QKeyEvent* e);    // Tab, Shift+Tab, Enter in a table
-    // Text as rich text in `out`, Markdown or plain; its formulas ($…$, $$…$$) as formulas.
-    void textDocument(const QString& text, bool markdown, QTextDocument* out) const;
     // Plain text with formulas in it, at the cursor as plain text goes in: in the format
     // there, its lines of this one's kind (a heading's), its formulas in that colour.
     void insertTextWithFormulas(const QString& text);

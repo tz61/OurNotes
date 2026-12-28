@@ -8,6 +8,7 @@
 
 class QRegularExpression;
 class QTextDocument;
+class QTextTableCell;
 
 class QKeyEvent;
 class QTextBlock;
@@ -76,6 +77,11 @@ void showReadable(QTextCharFormat& f, const QColor& base);
 // Text to be pasted, with a note's fonts and spacing; foreign: from another program (see
 // asNoteText), else copied in a note. base, link: the note's background and its links' colour.
 void asNote(QTextDocument* doc, bool foreign, const QColor& base, const QColor& link);
+// Text from the clipboard: is it Markdown (headings, lists, tables, bold, code, links in it)
+bool looksLikeMarkdown(const QString& text);
+// Such text, or any other, as a note's: its LaTeX as formulas, Markdown as what it stands for
+void readText(const QString& source, bool markdown, QTextDocument* out);
+void alignCell(QTextTableCell cell, Qt::Alignment align);
 // In the same table's cell, or both in none
 bool sameCell(const QTextDocument* doc, int position, int other);
 // An empty paragraph taken out: the next one, in the same cell, takes its place
