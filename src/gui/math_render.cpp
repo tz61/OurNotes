@@ -467,7 +467,11 @@ Measured measure(tex::TeXRender& r, qreal pixelSize, qreal dpr)
         // \scalebox{1e6}{x} and the like: an image of hundreds of megabytes, or none
         if (!(std::abs(ink.left()) < 1e6 && std::abs(ink.right()) < 1e6 && std::abs(ink.top()) < 1e6 && std::abs(ink.bottom()) < 1e6))
             throw std::runtime_error(QObject::tr("The formula is too large to show").toStdString());
+#ifdef Q_OS_DARWIN
+        m.keep |= ink.toAlignedRect().adjusted(-2, -3, 1, 2);  // (Apple's letters are drawn a little wider than their outline)
+#else
         m.keep |= ink.toAlignedRect().adjusted(-1, -2, 1, 2);
+#endif
     }
     if (m.keep.width() > 16384 || m.keep.height() > 16384 || qreal(m.keep.width()) * m.keep.height() > 32.0 * 1024 * 1024)
         throw std::runtime_error(QObject::tr("The formula is too large to show").toStdString());

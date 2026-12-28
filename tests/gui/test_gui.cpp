@@ -9308,26 +9308,28 @@ TEST_CASE("notes: formulas are neither clipped nor blurred")
 {
     app();
     // no ink touches the image's edges (the TeX box leaves out ink outside it)
-    for (const char* tex : {"x_y", "g_j", "\\int_0^1 f(x)\\,dx", "\\sqrt{y}", "f^2", "\\frac{a}{b}"}) {
-        auto m = renderMath(tex, false, 19, Qt::black, 1);
-        REQUIRE(m.ok);
-        const QImage& img = m.image;
-        QString edges;
-        for (int x = 0; x < img.width(); ++x) {
-            if (qAlpha(img.pixel(x, 0)))
-                edges += "top ";
-            if (qAlpha(img.pixel(x, img.height() - 1)))
-                edges += "bottom ";
-        }
-        for (int y = 0; y < img.height(); ++y) {
-            if (qAlpha(img.pixel(0, y)))
-                edges += "left ";
-            if (qAlpha(img.pixel(img.width() - 1, y)))
-                edges += "right ";
-        }
-        INFO(std::string(tex));
-        CHECK(edges.toStdString() == "");
-    }
+    for (const char* tex : {"x_y", "g_j", "\\int_0^1 f(x)\\,dx", "\\sqrt{y}", "f^2", "\\frac{a}{b}", "a", "b", "\\mathcal{A}"})
+        for (qreal size : {9.0, 17.5, 19.0, 24.0})
+            for (qreal dpr : {1.0, 2.0, 3.0}) {
+                auto m = renderMath(tex, false, size, Qt::black, dpr);
+                REQUIRE(m.ok);
+                const QImage& img = m.image;
+                QString edges;
+                for (int x = 0; x < img.width(); ++x) {
+                    if (qAlpha(img.pixel(x, 0)))
+                        edges += "top ";
+                    if (qAlpha(img.pixel(x, img.height() - 1)))
+                        edges += "bottom ";
+                }
+                for (int y = 0; y < img.height(); ++y) {
+                    if (qAlpha(img.pixel(0, y)))
+                        edges += "left ";
+                    if (qAlpha(img.pixel(img.width() - 1, y)))
+                        edges += "right ";
+                }
+                INFO(std::string(tex), " ", size, " ", dpr);
+                CHECK(edges.toStdString() == "");
+            }
 
     // drawn pixel for pixel, at 150 % and with the text between pixels
     const qreal dpr = 1.5;
@@ -9391,7 +9393,9 @@ TEST_CASE("notes: text size from the preferences and per view, without touching 
     REQUIRE(button);
     CHECK(editor.zoom() == 125);
     CHECK(button->text() == "125%");
-    auto height = [&] { return edit->document()->documentLayout()->documentSize().height(); };
+    auto height = [&] {  // (without the page's margins, which stay as they are)
+        return edit->document()->documentLayout()->documentSize().height() - 2 * edit->document()->documentMargin();
+    };
     double size125 = edit->font().pointSizeF(), height125 = height();
 
     edit->setFocus();
