@@ -237,6 +237,8 @@ private:
     QLabel* preview_ = nullptr;
     QPoint pressPos_;
     int internal_ = 0;
+    int steps_ = 0;          // to undo, after the last change
+    bool undoing_ = false;   // that change was one undone
     bool committing_ = false;
     bool editingMath_ = false;  // the cursor was inside a formula's source
     bool pairTyped_ = false;    // the formula being typed was opened with "$$" in a line

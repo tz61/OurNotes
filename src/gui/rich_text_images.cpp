@@ -172,7 +172,7 @@ FittedImageHandler::Geometry FittedImageHandler::geometry(QTextDocument* doc, in
     MathImage ink;
     if (parseMathResourceName(img.name(), &latex, &display)) {
         QFont font = formatFont(doc, format);
-        const auto m = ink = renderMath(latex, display, QFontInfo(font).pixelSize() * 1.2, color(format), dpr);
+        const auto m = ink = measureMath(latex, display, QFontInfo(font).pixelSize() * 1.2, dpr);
         // Qt centres AlignMiddle objects a quarter of the x-height above the line; pad the box so that
         // the formula's own baseline lands on the text baseline.
         QFontMetricsF metrics(font);
@@ -261,7 +261,7 @@ std::optional<FittedImageHandler::OnLine> FittedImageHandler::formulaOnLine(QTex
     if (!parseMathResourceName(format.toImageFormat().name(), &latex, &display))
         return std::nullopt;
     const QFont font = formatFont(doc, format);
-    const auto ink = renderMath(latex, display, QFontInfo(font).pixelSize() * 1.2, color(format), qApp->devicePixelRatio());
+    const auto ink = measureMath(latex, display, QFontInfo(font).pixelSize() * 1.2, qApp->devicePixelRatio());
     const auto g = geometry(doc, pos, format, qApp->devicePixelRatio());
     const QFontMetricsF words(font);
     const auto block = doc->findBlock(pos);
@@ -300,6 +300,11 @@ void FittedImageHandler::drawObject(QPainter* painter, const QRectF& rect, QText
     bool display = false;
     if (parseMathResourceName(img.name(), &latex, &display)) {
         QFont font = formatFont(doc, format);
+        dpr_ = dpr;
+        if (later_ && !mathDrawn(latex, display, QFontInfo(font).pixelSize() * 1.2, color(format), dpr) && later_(pos)) {
+            painter->restore();
+            return;
+        }
         auto m = renderMath(latex, display, QFontInfo(font).pixelSize() * 1.2, color(format), dpr);
         qreal top = rect.top() + g.top;
         // Qt puts it at the middle of its line: from there to what the words stand on (whole pixels)
@@ -321,6 +326,14 @@ void FittedImageHandler::drawObject(QPainter* painter, const QRectF& rect, QText
         }
     }
     painter->restore();
+}
+
+void FittedImageHandler::drawAhead(QTextDocument* doc, int pos, const QTextFormat& format)
+{
+    QString latex;
+    bool display = false;
+    if (dpr_ > 0 && parseMathResourceName(format.toImageFormat().name(), &latex, &display))
+        renderMath(latex, display, QFontInfo(formatFont(doc, format)).pixelSize() * 1.2, color(format), dpr_);
 }
 
 QRectF FittedImageHandler::pictureRect(QTextDocument* doc, int pos)

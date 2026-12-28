@@ -92,6 +92,13 @@ NoteTextEdit::NoteTextEdit(QWidget* parent) : QTextEdit(parent)
             revealed_ = QTextCursor(textCursor().block());  // (back in it after an undo, say)
         else if (!revealed_.isNull())
             finishHeading();
+        // An undo that put the cursor outside the source it brought back: not rendered, which was
+        // a step more to undo each time, and no going back past it.
+        if (std::exchange(undoing_, false)) {
+            editingMath_ = runAtCursor().has_value();
+            updateMathPreview();
+            return;
+        }
         // only leaving a formula renders it, so undo can bring back the source text
         if (editingMath_)
             commitMathEdits(false);
@@ -114,6 +121,8 @@ NoteTextEdit::NoteTextEdit(QWidget* parent) : QTextEdit(parent)
     // the paragraph of a formula being typed made a list's, a table put after it: a formula done is
     // then not the note as it was and the formula (finishMathSession), or that would be gone
     connect(doc, &QTextDocument::contentsChange, this, [this](int from, int, int added) {
+        const int steps = document()->availableUndoSteps();
+        undoing_ = steps < std::exchange(steps_, steps) && !committing_;
         if (committing_ || session_.undoSteps < 0)
             return;
         const auto runs = mathRuns();

@@ -803,3 +803,77 @@ ournotes_microtex_fix(src/platform/qt/graphic_qt.cpp [=[
 #endif
   _painter->drawText(QPointF(x, y), text);
 }]=])
+
+# Chinese (what TeX's fonts lack) in a formula: a third larger than its letters, as points were
+# taken for pixels, and in whatever serif font there is, a bold one. Now as large as they are, in
+# the program's own font, that of the words around it. (Measured ten times as large: exactly.)
+ournotes_microtex_fix(src/platform/qt/graphic_qt.cpp [=[
+  _font(f->getQFont()),
+  _text(wstring_to_QString(src))
+{
+}
+
+void TextLayout_qt::getBounds(Rect& r) {
+  QFontMetricsF fm(_font);
+  QRectF br(fm.boundingRect(_text));
+
+  r.x = br.left();
+  r.y = br.top();
+  r.w = br.width();
+  r.h = br.height();
+}
+
+void TextLayout_qt::draw(Graphics2D& g2, float x, float y) {
+  Graphics2D_qt& g = static_cast<Graphics2D_qt&>(g2);
+  g.getQPainter()->setFont(_font);
+  g.getQPainter()->drawText(QPointF(x, y), _text);
+}]=] [=[
+  _font(f->getQFont()),
+  _text(wstring_to_QString(src))
+{
+  const qreal size = _font.pointSizeF();  // OurNotes: it is in pixels
+  if (_font.family() == QLatin1String("Serif") || _font.family() == QLatin1String("SansSerif")) {
+    QFont own = QGuiApplication::font();
+    own.setBold(_font.bold());
+    own.setItalic(_font.italic());
+    _font = own;
+  }
+  _font.setPixelSize(qMax(1, qRound(size * kTextTimes)));
+}
+
+void TextLayout_qt::getBounds(Rect& r) {
+  QFontMetricsF fm(_font);
+  QRectF br(fm.boundingRect(_text));
+
+  r.x = br.left() / kTextTimes;
+  r.y = br.top() / kTextTimes;
+  r.w = br.width() / kTextTimes;
+  r.h = br.height() / kTextTimes;
+}
+
+void TextLayout_qt::draw(Graphics2D& g2, float x, float y) {
+  QPainter* p = static_cast<Graphics2D_qt&>(g2).getQPainter();
+  p->save();
+  p->setFont(_font);
+  p->translate(x, y);
+  p->scale(1.0 / kTextTimes, 1.0 / kTextTimes);
+  p->drawText(QPointF(0, 0), _text);
+  p->restore();
+}]=])
+ournotes_microtex_fix(src/platform/qt/graphic_qt.cpp [=[
+TextLayout_qt::TextLayout_qt(const std::wstring& src, const sptr<Font_qt>& f) :]=] [=[
+#include <QGuiApplication>
+static const int kTextTimes = 10;  // OurNotes
+
+TextLayout_qt::TextLayout_qt(const std::wstring& src, const sptr<Font_qt>& f) :]=])
+
+# \underbrace{a}_{text wider than the brace}: the brace stood lower, by as much as it is thick and
+# more. Put in the middle of a wider box, it lost where it begins (its height, less than nothing).
+ournotes_microtex_fix(src/atom/atom_basic.cpp [=[
+  del = sptrOf<HBox>(del, mx, Alignment::center);
+  if (sb != nullptr && mx - sb->_width > PREC) {]=] [=[
+  const float over = del->_height, under = del->_depth;  // OurNotes
+  del = sptrOf<HBox>(del, mx, Alignment::center);
+  del->_height = over;
+  del->_depth = under;
+  if (sb != nullptr && mx - sb->_width > PREC) {]=])

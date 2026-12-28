@@ -6,8 +6,6 @@
 #include <QTextDocument>
 #include <QTextTable>
 
-#include <algorithm>
-
 #ifdef OURNOTES_QT_PRIVATE
 #include <private/qtextdocument_p.h>
 #include <private/qtextdocumentlayout_p.h>
@@ -83,13 +81,17 @@ protected:
             }
     }
 
-    // Undoing several changes in one, Qt can tell of fewer than there were (-6 letters taken, say):
-    // a paragraph past those is left without lines, is not seen, and drawing it can crash
+    // Undoing several changes in one, Qt can tell of fewer than there were (-6 letters taken, say),
+    // and it loses its place when a change comes before all of a long note is laid out: paragraphs
+    // are left without lines, are not seen, and drawing them can crash
     void documentChanged(int from, int removed, int added) override
     {
         QTextDocumentLayout::documentChanged(from, removed, added);
-        if (layoutStatus() < 100)
-            return;  // (a long note just opened: the rest of it follows)
+        if (layoutStatus() < 100) {
+            if (from == 0 && added == document()->characterCount())
+                return;  // (a long note just opened: the rest of it follows)
+            documentSize();  // (all of it now)
+        }
         for (auto block = document()->begin(); block.isValid(); block = block.next()) {
             const auto* text = block.layout();
             const auto last = text->lineCount() ? text->lineAt(text->lineCount() - 1) : QTextLine();
@@ -113,13 +115,10 @@ bool setFormatsQuietly(QTextDocument* doc, const std::vector<std::pair<QTextTabl
     if (tables.empty())
         return false;
     auto* formats = QTextDocumentPrivate::get(doc)->formatCollection();
-    int from = doc->characterCount(), to = 0;
     for (auto& [table, format] : tables) {
         formats->setObjectFormatIndex(table->objectIndex(), formats->indexForFormat(format));
-        from = std::min(from, table->firstPosition());
-        to = std::max(to, table->lastPosition());
+        doc->markContentsDirty(table->firstPosition(), table->lastPosition() - table->firstPosition());  // (not what is between them)
     }
-    doc->markContentsDirty(from, to - from);  // (laid out once for all of them)
     return true;
 #else
     Q_UNUSED(doc);

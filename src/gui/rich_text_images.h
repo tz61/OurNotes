@@ -62,6 +62,11 @@ public:
     // middle of it: Qt Quick draws what is alone on a line at its left, however it is aligned.
     void setQuick(bool quick) { quick_ = quick; }
 
+    // Formulas not drawn yet that need not be now: asked with each one's place, true leaves its room
+    // empty; drawAhead draws it for later. (Qt Quick has all of a note drawn, a long one took long.)
+    void setLater(std::function<bool(int)> later) { later_ = std::move(later); }
+    void drawAhead(QTextDocument* doc, int posInDocument, const QTextFormat& format);
+
     QSizeF intrinsicSize(QTextDocument* doc, int posInDocument, const QTextFormat& format) override;
     void drawObject(QPainter* painter, const QRectF& rect, QTextDocument* doc, int posInDocument,
                     const QTextFormat& format) override;
@@ -97,7 +102,9 @@ private:
         return colorSource_ ? colorSource_() : QColor(Qt::black);
     }
     std::function<QColor()> colorSource_;
+    std::function<bool(int)> later_;
     bool quick_ = false;
+    qreal dpr_ = 0;  // of what it was drawn on last
     struct {
         int block = -1, pos = -1;
         qreal height = 0;

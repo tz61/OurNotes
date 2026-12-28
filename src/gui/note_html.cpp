@@ -535,18 +535,27 @@ bool fitTableColumns(QTextDocument* doc, qreal width)
 
 bool fitNoteTables(QTextDocument* doc, qreal width, qreal least)
 {
-    bool changed = false;
-    for (auto* frame : doc->rootFrame()->childFrames()) {
-        auto* table = qobject_cast<QTextTable*>(frame);
-        if (!table)
-            continue;
-        auto f = table->format();
+    std::vector<std::pair<QTextTable*, QTextTableFormat>> tables, changes;
+    for (auto* frame : doc->rootFrame()->childFrames())
+        if (auto* table = qobject_cast<QTextTable*>(frame))
+            tables.push_back({table, table->format()});
+    auto change = [&] {
+        if (!setFormatsQuietly(doc, changes))
+            for (auto& [table, format] : changes)
+                table->setFormat(format);
+        const bool any = !changes.empty();
+        changes.clear();
+        return any;
+    };
+    for (auto& [table, f] : tables)
         if (!f.columnWidthConstraints().isEmpty()) {  // (for another width: as Qt has them first)
             f.clearColumnWidthConstraints();
-            table->setFormat(f);
-            changed = true;
+            changes.push_back({table, f});
         }
+    bool changed = change();
+    if (!tables.empty())
         doc->documentLayout()->documentSize();
+    for (auto& [table, f] : tables) {
         const auto needs = columnNeeds(table);
         const qreal around = 2 * f.cellPadding() + f.border();
         qreal whole = 0, sum = 0;
@@ -568,10 +577,9 @@ bool fitNoteTables(QTextDocument* doc, qreal width, qreal least)
         for (qreal w : widths)
             columns << QTextLength(QTextLength::FixedLength, w);
         f.setColumnWidthConstraints(columns);
-        table->setFormat(f);
-        changed = true;
+        changes.push_back({table, f});
     }
-    return changed;
+    return change() || changed;
 }
 
 QString noteHtmlForEditor(const QString& rawHtml, int64_t libraryId, QTextDocument* doc)

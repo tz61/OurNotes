@@ -4619,6 +4619,7 @@ TEST_CASE("notes: anything done to a note, in any order: what is saved opens as 
                 break;
             }
             CHECK(edit->textCursor().position() < edit->document()->characterCount());
+            edit->document()->documentLayout()->documentSize();  // (the rest of a long note is laid out a little later)
             QStringList unseen;
             for (auto block = edit->document()->begin(); block.isValid(); block = block.next())
                 if (!block.layout()->lineCount())
@@ -9249,6 +9250,58 @@ TEST_CASE("notes: a note can be moved to the trash from the list, after asking")
     REQUIRE(QTest::qWaitFor([&] { return !question.isEmpty(); }));
     CHECK(trashed());
     CHECK(QTest::qWaitFor([&] { return list->count() == 0; }));
+}
+
+TEST_CASE("notes: a formula with nothing in it takes a line, not all the rest of the note")
+{
+    app();
+    for (const char* tex : {"", "$", " ", "{}", "\\,", "\\quad", "\\phantom{x}", "\\mathrm{}", "%"}) {
+        const auto m = measureMath(qs(tex), false, 20, 1.25);
+        INFO("'", tex, "' ", m.width, " ", m.ascent, " ", m.descent);
+        CHECK(m.width < 160);  // (as its source, where there is nothing to draw)
+        CHECK(m.width > 0);
+        CHECK(std::abs(m.ascent) < 60);
+        CHECK(std::abs(m.descent) < 60);
+    }
+    Env env;
+    NoteEditor editor;
+    editor.resize(600, 500);
+    editor.show();
+    editor.setNote(env.lib, qs(jstr(env.library.createNote(env.lib, "<p><span class=\"math\">$$$</span>x</p><table><tr><td>1</td></tr></table><p><span class=\"math\">$$</span></p><p>end</p>"), "key")));
+    QApplication::processEvents();
+    auto* doc = editor.findChild<NoteTextEdit*>()->document();
+    CHECK(doc->size().height() < 400);
+    CHECK(doc->lastBlock().layout()->lineCount() == 1);
+}
+
+TEST_CASE("notes: a formula is as large measured as it is drawn; Chinese in it as large as its letters")
+{
+    app();
+    for (const char* tex : {"x_y", "\\sqrt{\\frac{a}{b}}", "\\int_0^1 f(x)\\,dx", "\\boxed{a}", "\\text{中文 ab}", "\\begin{pmatrix}a&b\\\\c&d\\end{pmatrix}", "\\nosuch{", "{"})
+        for (qreal dpr : {1.0, 1.25, 2.75}) {
+            const auto size = measureMath(qs(tex), true, 21, dpr);
+            const auto drawn = renderMath(qs(tex), true, 21, Qt::red, dpr);
+            INFO(std::string(tex), " ", dpr);
+            CHECK(size.image.isNull());
+            CHECK(size.ok == drawn.ok);
+            CHECK(size.width == doctest::Approx(drawn.width));
+            CHECK(size.ascent == doctest::Approx(drawn.ascent));
+            CHECK(size.descent == doctest::Approx(drawn.descent));
+            CHECK(drawn.image.width() == doctest::Approx(drawn.width * dpr).epsilon(0.02));
+            CHECK(mathDrawn(qs(tex), true, 21, Qt::red, dpr));
+            CHECK_FALSE(mathDrawn(qs(tex), true, 21, Qt::blue, dpr));
+        }
+    // an em wide (it was a third more), in a script as small as the letters there
+    const auto one = measureMath(QString::fromUtf8("\\text{中文中文中文中文中文}"), false, 40, 1);
+    CHECK(one.width > 360);
+    CHECK(one.width < 440);
+    const auto script = measureMath(QString::fromUtf8("x_{\\text{中文中文中文中文中文}}"), false, 40, 1);
+    CHECK(script.width > 240);
+    CHECK(script.width < 340);
+    // the brace is under what it is of, however wide the words under it are
+    const auto high = [](const char* tex) { const auto m = measureMath(qs(tex), true, 40, 1); return m.ascent + m.descent; };
+    CHECK(high("\\underbrace{qqqq}_{aaaaaaaaaaaaaaaaaaaa}") == doctest::Approx(high("\\underbrace{qqqq}_{aa}")).epsilon(0.03));
+    CHECK(high("\\overbrace{qqqq}^{aaaaaaaaaaaaaaaaaaaa}") == doctest::Approx(high("\\overbrace{qqqq}^{aa}")).epsilon(0.03));
 }
 
 TEST_CASE("notes: formulas are neither clipped nor blurred")

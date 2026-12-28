@@ -18,6 +18,9 @@ struct MathImage {
 // Renders LaTeX math with MicroTeX. GUI thread only; results are cached.
 // Inline formulas use text style, display formulas display style.
 MathImage renderMath(const QString& latex, bool display, qreal pixelSize, const QColor& color, qreal dpr);
+bool mathDrawn(const QString& latex, bool display, qreal pixelSize, const QColor& color, qreal dpr);  // is it cached
+// How large it is, without its image: a fifth of the work, for what is laid out and not seen yet.
+MathImage measureMath(const QString& latex, bool display, qreal pixelSize, qreal dpr);
 
 // Notes keep formulas as document images named "math:i:<base64url>" (inline) or
 // "math:d:<base64url>" (display), so the LaTeX travels with the image; its line breaks

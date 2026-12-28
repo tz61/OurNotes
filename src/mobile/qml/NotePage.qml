@@ -26,6 +26,8 @@ AppPage {
         lineColor: Theme.colors.border
         ink: Theme.ink
         target: text
+        seenHeight: flick.height
+        seenFrom: flick.contentY - text.y
         onFailed: message => window.say(message)
         onGone: window.gone(page)
     }

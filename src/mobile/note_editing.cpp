@@ -7,6 +7,7 @@
 #include <QAbstractTextDocumentLayout>
 #include <QBuffer>
 #include <QClipboard>
+#include <QElapsedTimer>
 #include <QFile>
 #include <QFileInfo>
 #include <QGuiApplication>
@@ -74,6 +75,12 @@ NoteEditing::NoteEditing(QObject* parent) : QObject(parent)
     tables_.setSingleShot(true);
     tables_.setInterval(0);
     connect(&tables_, &QTimer::timeout, this, &NoteEditing::lookAtTables);
+    // Qt draws a table's words twice while some are selected, and once in a hundred thousand changes
+    // leaves what was there under what is: all drawn anew once one stops
+    redraw_.setSingleShot(true);
+    connect(&redraw_, &QTimer::timeout, this, &NoteEditing::drawAll);
+    drawing_.setSingleShot(true);
+    connect(&drawing_, &QTimer::timeout, this, &NoteEditing::drawWaiting);
     if (auto* ctx = AppContext::tryGet())
         connect(ctx, &AppContext::changed, this, [this](qint64, const QString& type) {
             if (type == "item" || type == "*")
@@ -107,15 +114,23 @@ void NoteEditing::setTarget(QQuickItem* item)
         auto* images = new gui::FittedImageHandler(own);
         images->setQuick(true);
         images->setColorSource([this] { return gui::formulaColor(ink_); });
+        images->setLater([this](int position) { return drawnLater(position); });
+        images_ = images;
         gui::useNoteLayout(own, images);
         own->setDocumentMargin(document()->documentMargin());
         own->setDefaultFont(document()->defaultFont());
         own->setDefaultTextOption(document()->defaultTextOption());
         own->setUndoRedoEnabled(document()->isUndoRedoEnabled());
         item->property("textDocument").value<QQuickTextDocument*>()->setTextDocument(own);
+        // (TextEdit does so with a document of its own only)
+        connect(own->documentLayout(), SIGNAL(updateBlock(QTextBlock)), item, SLOT(invalidateBlock(QTextBlock)));
         auto* doc = document();
         item->installEventFilter(this);
         connect(doc, &QTextDocument::contentsChange, this, &NoteEditing::changed);
+        connect(doc, &QTextDocument::contentsChanged, this, [this] {
+            if (active_)
+                redraw_.start(redrawAfter());
+        });
         connect(doc, &QTextDocument::undoCommandAdded, this, &NoteEditing::stepAdded);
         connect(doc, &QTextDocument::undoAvailable, this, &NoteEditing::undoable);
         connect(doc, &QTextDocument::redoAvailable, this, &NoteEditing::undoable);
@@ -304,11 +319,17 @@ void NoteEditing::load(bool force)
     if (!force && saving_.isActive() && doc->isModified())
         return;  // (being written here: that is saved over it, as on the desktop)
     behind_ = false;
+    waiting_.clear();
+    drawn_.clear();
     ++busy_;
     int at = target_->property("cursorPosition").toInt();
     const QString before = doc->toRawText();
     doc->setDefaultStyleSheet(styleSheet());
     doc->setIndentWidth(kIndent);
+    doc->setProperty(gui::kTableLineProperty, line_);  // (its tables dressed by prepareNote, laid out once for all it does)
+    // (the TextEdit is told of it once: it has the whole note laid out each time it hears of a change)
+    const int length = doc->characterCount();
+    doc->blockSignals(true);
     doc->setHtml(gui::noteHtmlForEditor(html, library_, doc));
     // (pictures not here: Qt Quick would go to fetch them, and show the sign of a missing file)
     static const QRegularExpression picture("data-attachment-key=\"([A-Za-z0-9]+)\"");
@@ -319,6 +340,9 @@ void NoteEditing::load(bool force)
     gui::prepareNote(doc);
     dressTables();
     gui::adaptNoteColors(doc, ground_, link_);
+    doc->blockSignals(false);
+    emit doc->contentsChange(0, length, doc->characterCount());
+    emit doc->contentsChanged();
     doc->clearUndoRedoStacks();
     doc->setModified(false);
     --busy_;
@@ -534,6 +558,10 @@ void NoteEditing::changed()
 
 void NoteEditing::cursorMoved()
 {
+    const bool selected = target_->property("selectionStart") != target_->property("selectionEnd");
+    if ((selected || selected_) && document() && !document()->rootFrame()->childFrames().isEmpty())
+        redraw_.start(redrawAfter());
+    selected_ = selected;
     if (busy_)
         return;
     if (typing_ && !settling_ && cursor().position() != typingAt_)
@@ -970,10 +998,74 @@ bool NoteEditing::canUndo() const
 // (Qt can tell of less than an undo changed, see NoteLayout, and the TextEdit draws only that anew)
 void NoteEditing::drawAll()
 {
+    QMetaObject::invokeMethod(target_, "updateWholeDocument");
+}
+
+// (a long note takes 0.1 s on an older phone: not while one writes)
+int NoteEditing::redrawAfter() const { return document()->characterCount() < 3000 ? 120 : 800; }
+
+// How far a place of the text is from what is seen of it
+qreal NoteEditing::away(qreal y) const { return std::max({0.0, y - (seenFrom_ + seenHeight_), seenFrom_ - y}); }
+
+// A formula is to be drawn (by the thread that draws, this one waiting for it): not now if it is
+// more than a screen away. drawWaiting() draws it.
+bool NoteEditing::drawnLater(int position)
+{
+    if (seenHeight_ <= 0)
+        return false;
+    const qreal y = document()->documentLayout()->blockBoundingRect(document()->findBlock(position)).center().y();
+    if (away(y) < seenHeight_)
+        return false;
+    QTextCursor at(document());
+    at.setPosition(position);
+    waiting_.push_back({at, y});
+    if (waiting_.size() == 1)
+        QMetaObject::invokeMethod(&drawing_, [this] { drawing_.start(400); }, Qt::QueuedConnection);  // (the page is there first)
+    return true;
+}
+
+void NoteEditing::setSeenFrom(qreal y)
+{
+    seenFrom_ = y;
+    moved_.start();
+    if ((!waiting_.empty() || !drawn_.empty()) && (!drawing_.isActive() || drawing_.remainingTime() > 8))
+        drawing_.start(0);
+}
+
+// The nearest first, a few at a time, so that a finger on the page is not kept waiting. They are
+// shown together: each time one is, the whole page is put together anew (0.1 s on an older phone).
+void NoteEditing::drawWaiting()
+{
     auto* doc = document();
-    ++busy_;
-    doc->markContentsDirty(0, doc->characterCount());
-    --busy_;
+    if (!doc) {
+        waiting_.clear();
+        drawn_.clear();
+        return;
+    }
+    auto nearest = [this](const std::vector<Waiting>& from) {
+        return std::min_element(from.begin(), from.end(), [this](auto& a, auto& b) { return away(a.y) < away(b.y); });
+    };
+    QElapsedTimer spent;
+    spent.start();
+    const int most = moved_.isValid() && moved_.elapsed() < 200 ? 5 : 12;  // (ms; the page moves, or not)
+    while (!waiting_.empty() && spent.elapsed() < most) {
+        const auto next = nearest(waiting_);
+        QTextCursor c(next->at);
+        if (c.movePosition(QTextCursor::NextCharacter); c.charFormat().isImageFormat())
+            images_->drawAhead(doc, c.position() - 1, c.charFormat());
+        drawn_.push_back(*next);
+        waiting_.erase(next);
+    }
+    const bool more = !waiting_.empty() && away(nearest(waiting_)->y) < seenHeight_;  // (of what is seen, or soon)
+    if (!drawn_.empty() && !more && (waiting_.empty() || away(nearest(drawn_)->y) < seenHeight_)) {
+        int last = -1;
+        for (auto& one : drawn_)
+            if (const auto block = one.at.block(); block.blockNumber() != std::exchange(last, block.blockNumber()))
+                emit doc->documentLayout()->updateBlock(block);
+        drawn_.clear();
+    }
+    if (!waiting_.empty())
+        drawing_.start(4);
 }
 
 void NoteEditing::undo()

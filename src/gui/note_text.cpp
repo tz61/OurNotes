@@ -442,6 +442,10 @@ bool deleteAtTable(QTextCursor& cursor, const QKeyEvent* key)
 void prepareNote(QTextDocument* doc)
 {
     settleEmptyBlocks(doc);
+    // (laid out once, not after each change. Not with those before: where paragraphs were taken
+    // out, the document knows its tables again only when that is done.)
+    QTextCursor all(doc);
+    all.beginEditBlock();
     for (auto block = doc->begin(); block.isValid(); block = block.next())
         for (auto it = block.begin(); !it.atEnd(); ++it) {
             auto frag = it.fragment();
@@ -470,6 +474,7 @@ void prepareNote(QTextDocument* doc)
         }
     styleNoteTables(doc);
     markCaptions(doc);
+    all.endEditBlock();
 }
 
 // How far apart two colours are, as WCAG counts it: 1 (the same) to 21

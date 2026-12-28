@@ -14,6 +14,7 @@
 #include <QInputMethodEvent>
 #include <QMimeData>
 #include <QRandomGenerator>
+#include <QStyleHints>
 #include <QPainter>
 #include <QPointingDevice>
 #include <QQmlApplicationEngine>
@@ -5977,6 +5978,46 @@ TEST_CASE("tools: the time read, by day and by paper")
     QTest::qWait(500);
 }
 
+TEST_CASE("notes: a long one's formulas further down are drawn once it is there, those one goes to first")
+{
+    Rig rig;
+    std::string html = "<div data-schema-version=\"9\">";
+    for (int i = 0; i < 150; ++i)
+        html += "<p>Line " + std::to_string(i) + "</p><p><span class=\"math\">$x_{" + std::to_string(i) + "}=\\frac{a}{b}$</span></p>";
+    auto key = jstr(rig.lib.createItem(rig.library, Json{{"itemType", "note"}, {"note", html + "</div>"}}), "key");
+    QMetaObject::invokeMethod(rig.window, "openNote", Q_ARG(QVariant, qs(key)));
+    REQUIRE(QTest::qWaitFor([&] { return rig.find("noteText") != nullptr; }));
+    auto* note = rig.find("notePage")->findChild<NoteEditing*>("noteEditing");
+    auto* flick = rig.find("noteText")->parentItem()->parentItem();
+    REQUIRE(QTest::qWaitFor([&] { return note->waiting() > 100; }));
+    // (light: dark points where the formulas stand, at the left of every other line)
+    auto rows = [&] {
+        QCoreApplication::processEvents();
+        const auto image = rig.window->grabWindow();
+        int rows = 0;
+        bool before = false;
+        for (int y = 70; y < image.height() - 20; ++y) {
+            bool ink = false;
+            for (int x = 10; x < 160 && !ink; ++x)
+                ink = qGray(image.pixel(x, y)) < 128;
+            rows += ink && !before;
+            before = ink;
+        }
+        return rows;
+    };
+    QTest::qWait(400);
+    const int first = rows();
+    CHECK(first > 15);
+    // to its end at once, before all is drawn: that comes next
+    flick->setProperty("contentY", flick->property("contentHeight").toReal() - flick->height());
+    CHECK(QTest::qWaitFor([&] { return rows() >= first - 6; }, 1500));
+    rig.shot("note-long-end");
+    REQUIRE(QTest::qWaitFor([&] { return note->waiting() == 0; }));
+    flick->setProperty("contentY", flick->property("contentHeight").toReal() / 2);
+    CHECK(rows() >= first - 6);
+    rig.shot("note-long-middle");
+}
+
 TEST_CASE("notes: Markdown pasted on the phone is what it stands for; other text is as it is")
 {
     Rig rig;
@@ -6029,6 +6070,27 @@ TEST_CASE("notes: anything done to a note, in any order: what is saved opens as 
     auto* text = rig.find("noteText");
     auto* note = rig.find("notePage")->findChild<NoteEditing*>("noteEditing");
     auto* doc = text->property("textDocument").value<QQuickTextDocument*>()->textDocument();
+    QGuiApplication::styleHints()->setCursorFlashTime(0);
+    // seen is what would be if all were drawn anew (the formulas further down come later)
+    auto* text_ = text;  // (not the place looked at)
+    auto seen = [&] {
+        REQUIRE(QTest::qWaitFor([&] { return note->waiting() == 0; }));
+        QCoreApplication::processEvents();
+        const QRect text(0, 56, 420, 740);  // (not the buttons: they change slowly)
+        const auto now = rig.window->grabWindow().copy(text);
+        REQUIRE(QMetaObject::invokeMethod(text_, "updateWholeDocument"));
+        QCoreApplication::processEvents();
+        const auto anew = rig.window->grabWindow().copy(text);
+        int others = 0;  // (the smoothing of a letter's edge can be another)
+        for (int y = 0; y < now.height(); ++y)
+            for (int x = 0; x < now.width(); ++x)
+                others += std::abs(qGray(now.pixel(x, y)) - qGray(anew.pixel(x, y))) > 40;
+        if (others > 8 && qEnvironmentVariableIsSet("OURNOTES_SHOTS")) {
+            now.save(qEnvironmentVariable("OURNOTES_SHOTS") + "/note-now.png");
+            anew.save(qEnvironmentVariable("OURNOTES_SHOTS") + "/note-anew.png");
+        }
+        return others <= 8;
+    };
     for (int seed = from; seed < from + seeds; ++seed) {
         CAPTURE(seed);
         QRandomGenerator random(seed);
@@ -6041,6 +6103,9 @@ TEST_CASE("notes: anything done to a note, in any order: what is saved opens as 
         REQUIRE(text->hasActiveFocus());
         const auto start = ss(gui::documentToNoteHtml(doc));
         CHECK(start == firsts[seed % 3]);
+        for (auto* frame : doc->rootFrame()->childFrames())
+            if (auto* table = qobject_cast<QTextTable*>(frame))
+                CHECK(table->format().border() == 1);
         auto place = [&] { return pick(doc->characterCount()); };
         QStringList steps;
         const int count = 25 + pick(50);
@@ -6077,6 +6142,10 @@ TEST_CASE("notes: anything done to a note, in any order: what is saved opens as 
                 if (!block.layout()->lineCount())
                     unseen << block.text();
             CHECK(ss(unseen.join(" | ")) == "");
+            if (what == 24 || i % 12 == 11) {
+                INFO("steps: ", ss(steps.join(' ')));
+                CHECK(seen());
+            }
             if (i % 12 == 11 || i == count - 1) {
                 INFO("steps: ", ss(steps.join(' ')));
                 const auto saved = gui::documentToNoteHtml(doc);
