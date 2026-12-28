@@ -3960,6 +3960,45 @@ TEST_CASE("notes: copied out, headings keep their level: <h1>..<h6> in HTML, # s
     CHECK(QApplication::clipboard()->mimeData()->text() == "itl");
 }
 
+TEST_CASE("formulas: signs at codes that are no letters are drawn; one a style's font does not have brings nothing down")
+{
+    app();
+    auto ink = [](const QString& latex, qreal size = 40) {  // where there is any
+        const auto m = renderMath(latex, false, size, Qt::black, 1);
+        INFO(ss(latex));
+        CHECK(m.ok);
+        QRect r;
+        for (int y = 0; y < m.image.height(); ++y)
+            for (int x = 0; x < m.image.width(); ++x)
+                if (qAlpha(m.image.pixel(x, y)) > 100)
+                    r |= QRect(x, y, 1, 1);
+        return r;
+    };
+    // the left one of \\big was not there: its code is that of the soft hyphen
+    for (qreal size : {14.0, 40.0, 150.0}) {
+        const auto left = ink("\\big\\langle", size), right = ink("\\big\\rangle", size);
+        REQUIRE(!left.isEmpty());
+        CHECK(std::abs(left.height() - right.height()) <= 2);
+        CHECK(std::abs(left.width() - right.width()) <= 2);
+        CHECK(left.height() > size);
+    }
+    CHECK(ink("\\big\\langle f(x),\\, u \\big\\rangle").width() > ink("f(x),\\, u \\big\\rangle").width() + 5);
+    // these crashed: some fonts have the sign elsewhere
+    const auto omega = ink("\\Omega");
+    for (auto* style : {"\\mathit{%1}", "\\mathsf{%1}", "\\mathtt{%1}", "\\mathbf{%1}", "\\boldsymbol{%1}", "\\mathbf{\\mathit{%1}}"})
+        for (auto* sign : {"\\Omega", "\\varOmega", "\\otimes", "\\varparallel"}) {
+            const auto drawn = ink(QString(style).arg(sign));
+            CHECK(!drawn.isEmpty());
+            if (QString(sign) == "\\Omega")  // (an omega, also where another font of that name is installed)
+                CHECK(std::abs(drawn.height() - omega.height()) <= 6);
+        }
+    CHECK(omega.height() > 24);
+    // control characters to Unicode
+    for (auto* sign : {"\\bigtriangledown", "\\bigtriangleup", "\\bigcurlyvee", "\\bigcurlywedge", "\\bigsqcap", "\\bigbox", "\\bigparallel",
+                       "\\biginterleave", "\\bignplus", "\\llbracket", "\\rrbracket"})
+        CHECK(ink(sign).height() > 24);
+}
+
 TEST_CASE("notes: LaTeX pasted from other programs becomes formulas; prices stay text")
 {
     app();

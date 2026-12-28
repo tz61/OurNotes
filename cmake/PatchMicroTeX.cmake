@@ -511,6 +511,140 @@ ournotes_microtex_fix(src/latex.cpp [=[
     delete userdata_fallback;]=] [=[
     free(userdata_fallback);  // OurNotes]=])
 
+# ---- A sign in a style whose font does not have it (\mathit{\Omega}): read past nothing
+ournotes_microtex_fix(src/fonts/fonts.cpp [=[
+  if (_isBold && cf.fontId == cf.boldFontId) {
+    id = info->getBoldId();
+    info = getInfo(id);
+    cf = CharFont(cf.chr, id);
+  }
+  if (_isRoman) {
+    id = info->getRomanId();
+    info = getInfo(id);
+    cf = CharFont(cf.chr, id);
+  }
+  if (_isSs) {
+    id = info->getSsId();
+    info = getInfo(id);
+    cf = CharFont(cf.chr, id);
+  }
+  if (_isTt) {
+    id = info->getTtId();
+    info = getInfo(id);
+    cf = CharFont(cf.chr, id);
+  }
+  if (_isIt) {
+    id = info->getItId();
+    info = getInfo(id);
+    cf = CharFont(cf.chr, id);
+  }]=] [=[
+  // OurNotes: into the font of a style as far as that has the sign. What some have at 173 (the
+  // capital omega, a circled times) others have at 171.
+  auto into = [&](int to) {
+    const int c = (int) cf.chr, other = c == 171 ? 173 : c == 173 ? 171 : c;
+    auto there = getInfo(to);
+    for (int chr : {c, other}) {
+      if (there->getMetrics((wchar_t) chr) == nullptr) continue;
+      id = to;
+      info = there;
+      cf = CharFont((wchar_t) chr, to);
+      return;
+    }
+  };
+  if (_isBold && cf.fontId == cf.boldFontId) into(info->getBoldId());
+  if (_isRoman) into(info->getRomanId());
+  if (_isSs) into(info->getSsId());
+  if (_isTt) into(info->getTtId());
+  if (_isIt) into(info->getItId());]=])
+ournotes_microtex_fix(src/fonts/fonts.cpp [=[
+  const float* m = info->getMetrics(cf.chr);
+]=] [=[
+  static const float none[4] = {0, 0, 0, 0};  // OurNotes
+  const float* m = info->getMetrics(cf.chr);
+  if (m == nullptr) m = none;
+]=])
+
+# ---- Signs that were not drawn, or others in their place. The fonts have some at codes that are
+# nothing to see to Unicode (the \langle of \big at that of the soft hyphen, 173, those of stmaryrd
+# at control characters), and Qt leaves those out of a text. And it finds a font by its name: where
+# LyX's are installed, which have the same names and some signs elsewhere, an \Omega was drawn as
+# "«". Such are drawn as the glyphs they are in the font's own file.
+ournotes_microtex_fix(src/platform/qt/graphic_qt.h [=[
+  static QMap<QString, QString> _loaded_families;
+
+public:
+]=] [=[
+  static QMap<QString, QString> _loaded_families;
+  QString _file;  // OurNotes
+
+public:
+  const QString& getFile() const { return _file; }  // OurNotes: "" for one given by its name
+]=])
+ournotes_microtex_fix(src/platform/qt/graphic_qt.cpp [=[
+  if(_loaded_families.contains(filename)) {
+]=] [=[
+  _file = filename;  // OurNotes
+  if(_loaded_families.contains(filename)) {
+]=])
+ournotes_microtex_fix(src/platform/qt/graphic_qt.cpp [=[
+#include <QFontDatabase>
+#include <QPainter>]=] [=[
+#include <QFontDatabase>
+#include <QGlyphRun>  // OurNotes
+#include <QHash>
+#include <QPainterPath>
+#include <QRawFont>
+#include <QPainter>]=])
+ournotes_microtex_fix(src/platform/qt/graphic_qt.cpp [=[
+void Graphics2D_qt::drawChar(wchar_t c, float x, float y) {
+]=] [=[
+// OurNotes: a font from its own file (never let go: it would be after Qt's fonts are gone)
+static const qreal kRawPixels = 40;
+static const QRawFont& rawFont(const QString& file) {
+  static auto* fonts = new QHash<QString, QRawFont>;
+  auto it = fonts->find(file);
+  if (it == fonts->end()) it = fonts->insert(file, QRawFont(file, kRawPixels, QFont::PreferNoHinting));
+  return *it;
+}
+
+// Whether the font of that name is another one, installed on this computer
+static bool isAnother(const QString& file, const QString& family) {
+#if defined(Q_OS_ANDROID) || defined(Q_OS_IOS)
+  return false;
+#else
+  static QHash<QString, bool> known;
+  auto it = known.find(file);
+  if (it == known.end())
+    it = known.insert(file, QRawFont::fromFont(QFont(family)).fontTable("head") != rawFont(file).fontTable("head"));
+  return *it;
+#endif
+}
+
+void Graphics2D_qt::drawChar(wchar_t c, float x, float y) {
+  if (const QString& file = _font->getFile();
+      !file.isEmpty() && (c < 0x20 || (c >= 0x7f && c < 0xa0) || c == 0xad || isAnother(file, _font->getQFont().family()))) {
+    const QRawFont& raw = rawFont(file);
+    const auto glyphs = raw.glyphIndexesForString(QString(QChar(ushort(c))));
+    if (glyphs.size() == 1 && glyphs[0] != 0) {
+      const qreal size = _font->getQFont().pointSizeF();  // (a point is a pixel here)
+      _painter->save();
+      _painter->translate(x, y);
+      _painter->scale(size / kRawPixels, size / kRawPixels);
+      if (_painter->combinedTransform().determinant() > 1) {  // (large, Qt draws nothing of a run)
+        _painter->fillPath(raw.pathForGlyph(glyphs[0]), _painter->pen().brush());
+      } else {
+        QGlyphRun run;
+        run.setRawFont(raw);
+        run.setGlyphIndexes(glyphs);
+        run.setPositions({QPointF(0, 0)});
+        _painter->drawGlyphRun(QPointF(0, 0), run);
+      }
+      _painter->restore();
+      return;
+    }
+  }
+]=])
+
 # ---- Android: a font of 1 point drawn enlarged, as every letter of a formula is, comes out
 # as nothing there (its outlines at that size are). One of 32 points drawn smaller is right.
 ournotes_microtex_fix(src/platform/qt/graphic_qt.cpp [=[
