@@ -10,6 +10,7 @@
 #include <algorithm>
 
 #include "gui/math_render.h"
+#include "gui/note_html.h"
 #include "gui/note_text.h"
 
 namespace on::gui {
@@ -40,7 +41,8 @@ void inlineCode(const QTextBlock& block, const QRectF& place, std::vector<NoteMa
     for (auto it = block.begin(); !it.atEnd(); ++it) {
         const auto fragment = it.fragment();
         const auto f = fragment.charFormat();
-        if (f.isImageFormat() || !isCodeFormat(f))
+        const bool source = f.hasProperty(kMathSourceProperty);
+        if (f.isImageFormat() || !(source || isCodeFormat(f)))
             continue;
         const int start = fragment.position() - block.position(), end = start + fragment.length();
         const qreal em = QFontInfo(f.font()).pixelSize();
@@ -51,7 +53,7 @@ void inlineCode(const QTextBlock& block, const QRectF& place, std::vector<NoteMa
                 continue;
             const qreal a = line.cursorToX(from), b = line.cursorToX(to), stand = line.y() + line.ascent();
             if (b - a > 1)
-                out.push_back({NoteMark::InlineCode, QRectF(place.left() + std::min(a, b) - 3, place.top() + stand - em * 0.98, std::abs(b - a) + 6, em * 1.3)});
+                out.push_back({source ? NoteMark::FormulaSource : NoteMark::InlineCode, QRectF(place.left() + std::min(a, b) - 3, place.top() + stand - em * 0.98, std::abs(b - a) + 6, em * 1.3)});
         }
     }
 }
@@ -98,8 +100,12 @@ std::vector<NoteMark> noteMarks(QTextDocument* doc, qreal from, qreal to)
             inlineCode(block, place, out);
             continue;
         }
+        if (ground == Ground::Quote)
+            inlineCode(block, place, out);
         while (together(block, block.next())) {
             block = block.next();
+            if (ground == Ground::Quote)
+                inlineCode(block, layout->blockBoundingRect(block), out);
             place |= layout->blockBoundingRect(block);
         }
         if (ground == Ground::Quote) {

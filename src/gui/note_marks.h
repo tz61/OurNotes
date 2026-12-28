@@ -10,10 +10,11 @@ class QTextDocument;
 namespace on::gui {
 
 // What a note's text is drawn with besides itself, where it is laid out: a line beside a quote,
-// a ground under code (a block of it, and `some` in a line) and under a table's header row. For
-// the desktop to paint and the phone to place; nothing of it is in the note.
+// a ground under code (a block of it, and `some` in a line), under a formula's source while it is
+// written, and under a table's header row. For the desktop to paint and the phone to place;
+// nothing of it is in the note.
 struct NoteMark {
-    enum Kind { Quote, Code, InlineCode, HeaderRow };
+    enum Kind { Quote, Code, InlineCode, HeaderRow, FormulaSource };
     Kind kind;
     QRectF rect;
 };

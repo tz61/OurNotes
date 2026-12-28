@@ -2407,6 +2407,29 @@ TEST_CASE("a note of the desktop's changed on the phone: what is not touched sta
     CHECK(QTest::qWaitFor([&] { return rig.app->items()->rowCount() == 1; }));
 }
 
+TEST_CASE("notes: each Enter on an empty line begins another one, after a heading too")
+{
+    Rig rig;
+    auto key = jstr(rig.lib.createItem(rig.library, Json{{"itemType", "note"}, {"note", "<p>Text</p>"}}), "key");
+    rig.call("openNote", key);
+    REQUIRE(QTest::qWaitFor([&] { return rig.find("noteText") != nullptr; }));
+    QTest::qWait(500);
+    auto* doc = rig.find("noteText")->property("textDocument").value<QQuickTextDocument*>()->textDocument();
+    rig.touch("noteEdit");
+    REQUIRE(QTest::qWaitFor([&] { return rig.find("noteText")->hasActiveFocus(); }));
+    for (int i = 0; i < 3; ++i)
+        enter(rig);
+    commit(rig, "one");
+    CHECK(doc->toPlainText() == "Text\n\n\none");
+    enter(rig);
+    commit(rig, "## Two");
+    for (int i = 0; i < 3; ++i)
+        enter(rig);
+    commit(rig, "three");
+    CHECK(doc->toPlainText() == "Text\n\n\none\nTwo\n\n\nthree");
+    CHECK(doc->lastBlock().blockFormat().headingLevel() == 0);
+}
+
 TEST_CASE("a formula's next line: a key puts its = under the one above; the note has whole LaTeX")
 {
     Rig rig;

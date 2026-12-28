@@ -157,7 +157,7 @@ private:
     std::vector<MathRun> mathRuns() const;
     std::vector<MathRun> mathRuns(const QTextBlock& block) const;  // (those in one block)
     std::optional<MathRun> runAtCursor() const;
-    void updateMathPreview();
+    void updateMathPreview(bool mayScroll = true);
     void leaveMath(const MathRun& run, bool nextLine);
     QTextCharFormat outerFormat(const QTextBlock& block, int formulaPosInBlock) const;
     void adaptColors();
@@ -235,6 +235,7 @@ private:
 
     FittedImageHandler* images_ = nullptr;
     QLabel* preview_ = nullptr;
+    bool placingPreview_ = false;  // (the note is scrolled to make room for it)
     QPoint pressPos_;
     int internal_ = 0;
     int steps_ = 0;          // to undo, after the last change

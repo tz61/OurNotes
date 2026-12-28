@@ -8730,6 +8730,131 @@ QPoint formulaCenter(NoteTextEdit& edit, int n = 0)
 
 } // namespace
 
+TEST_CASE("notes: a formula's source stands on one ground, and is no code")
+{
+    app();
+    Env env;
+    NoteEditor editor;
+    editor.resize(700, 400);
+    editor.show();
+    editor.setNote(env.lib, qs(jstr(env.library.createNote(env.lib, "<ul><li>so <span class=\"math\">$x_t$</span></li></ul><blockquote><p>said <code>f(x)</code></p><p>and <code>g</code></p></blockquote>"), "key")));
+    QApplication::processEvents();
+    auto* edit = editor.findChild<NoteTextEdit*>();
+    REQUIRE(edit);
+    auto grounds = [&](NoteMark::Kind kind) {
+        const auto marks = noteMarks(edit->document());
+        return std::count_if(marks.begin(), marks.end(), [&](const NoteMark& m) { return m.kind == kind; });
+    };
+    auto codeOn = [&] {
+        for (auto* a : editor.findChildren<QAction*>())
+            if (a->shortcut() == QKeySequence("Ctrl+E"))
+                return a->isChecked();
+        return true;
+    };
+    CHECK(grounds(NoteMark::InlineCode) == 2);  // (those in a quote had none)
+    CHECK(grounds(NoteMark::FormulaSource) == 0);
+    edit->moveCursor(QTextCursor::Start);
+    edit->moveCursor(QTextCursor::EndOfBlock);
+    QTest::keyClicks(edit, " and $$y^2");
+    REQUIRE_FALSE(mathSource(edit->document()).isEmpty());
+    QApplication::processEvents();
+    CHECK(grounds(NoteMark::FormulaSource) == 1);
+    CHECK(grounds(NoteMark::InlineCode) == 2);
+    for (auto it = edit->document()->begin().begin(); !it.atEnd(); ++it)
+        CHECK_FALSE(it.fragment().charFormat().hasProperty(QTextFormat::BackgroundBrush));  // (it was a second one)
+    CHECK_FALSE(codeOn());
+    const auto before = mathSource(edit->document());
+    QTest::keyClick(edit, Qt::Key_E, Qt::ControlModifier);
+    CHECK_FALSE(codeOn());
+    CHECK(mathSource(edit->document()) == before);
+    CHECK(grounds(NoteMark::FormulaSource) == 1);
+}
+
+TEST_CASE("notes: each Enter on an empty line begins another one; in a list or a quote the first ends it")
+{
+    app();
+    Env env;
+    auto lines = [&](const char* html, const char* after, int enters) {
+        NoteEditor editor;
+        editor.resize(600, 400);
+        editor.show();
+        editor.setNote(env.lib, qs(jstr(env.library.createNote(env.lib, html), "key")));
+        auto* edit = editor.findChild<NoteTextEdit*>();
+        auto block = edit->document()->begin();
+        while (block.isValid() && block.text() != after)
+            block = block.next();
+        REQUIRE(block.isValid());
+        QTextCursor c(block);
+        c.movePosition(QTextCursor::EndOfBlock);
+        edit->setTextCursor(c);
+        const int first = edit->textCursor().blockNumber();
+        for (int i = 0; i < enters; ++i)
+            QTest::keyClick(edit, Qt::Key_Return);
+        QTest::keyClicks(edit, "x");
+        CHECK(edit->textCursor().block().text() == "x");
+        CHECK(edit->textCursor().block().textList() == nullptr);
+        CHECK(edit->textCursor().blockFormat().leftMargin() == 0);
+        CHECK(edit->textCursor().blockFormat().headingLevel() == 0);
+        const int moved = edit->textCursor().blockNumber() - first;
+        // (one step each)
+        edit->undo();
+        for (int i = 0; i < moved; ++i)
+            edit->undo();
+        CHECK(edit->textCursor().blockNumber() <= first + 1);
+        return moved;
+    };
+    for (int enters : {1, 2, 3, 5}) {
+        CAPTURE(enters);
+        CHECK(lines("<h3>Score</h3><pre class=\"math\">$$\\frac{a}{b}$$</pre>", "Score", enters) == enters);
+        CHECK(lines("<h1>Score</h1><p>after</p>", "Score", enters) == enters);
+        CHECK(lines("<h1>Score</h1><p></p><p>after</p>", "", enters) == enters);
+        CHECK(lines("<p>Score</p>", "Score", enters) == enters);
+        CHECK(lines("<p>Score</p><pre class=\"math\">$$x$$</pre>", "\xef\xbf\xbc", enters) == enters);
+        CHECK(lines("<table><tr><td>Score</td></tr></table><p></p>", "", enters) == enters);
+    }
+    // Enter, and Enter again to end it
+    for (int enters : {2, 3, 5}) {
+        CAPTURE(enters);
+        CHECK(lines("<ul><li>one</li><li>Score</li></ul>", "Score", enters) == enters - 1);
+        CHECK(lines("<blockquote><p>Score</p></blockquote>", "Score", enters) == enters - 1);
+    }
+}
+
+TEST_CASE("notes: a selection painted in parts leaves no line in its letters")
+{
+    app();
+    const int flash = QApplication::cursorFlashTime();
+    QApplication::setCursorFlashTime(0);
+    NoteTextEdit edit;
+    edit.resize(700, 200);
+    edit.setHtml(QString::fromUtf8("<ul><li>想要的（explicit score matching）：<b>bold words</b> and some more <i>of it</i> here</li></ul>"));
+    edit.show();
+    REQUIRE(QTest::qWaitForWindowExposed(&edit));
+    edit.setFocus();
+    QApplication::processEvents();
+#ifndef OURNOTES_TEST_BACKING_STORE
+    MESSAGE("Qt's private headers are not there: the pixels are not compared");
+#else
+    auto shown = [&] { return edit.backingStore()->handle()->toImage().convertToFormat(QImage::Format_RGB32); };
+    int lines = 0;
+    for (int from = 0; from < 30; from += 2)
+        for (int length : {1, 2, 7}) {
+            QTextCursor c(edit.document());
+            c.setPosition(from + length);
+            c.setPosition(from, QTextCursor::KeepAnchor);
+            edit.setTextCursor(c);
+            edit.viewport()->update();
+            QApplication::processEvents();
+            const QImage whole = shown();
+            edit.viewport()->update(edit.cursorRect().adjusted(-4, 0, 4, 0));  // (as the cursor blinks)
+            QApplication::processEvents();
+            lines += shown() != whole;
+        }
+    CHECK(lines == 0);
+#endif
+    QApplication::setCursorFlashTime(flash);
+}
+
 TEST_CASE("notes: $$ starts a formula that is typed in place")
 {
     app();
@@ -8954,6 +9079,69 @@ TEST_CASE("notes: Backspace at a heading's start shows its #s; the line left, a 
     CHECK(doc->begin().text() == "#Results");
     CHECK(doc->begin().blockFormat().headingLevel() == 0);
     CHECK(documentToNoteHtml(doc).contains("<p>#Results</p>"));
+}
+
+TEST_CASE("notes: a formula's preview is beside its source, not on it, as large as there is room")
+{
+    app();
+    Env env;
+    QString tall = "\\begin{aligned} a";
+    for (int i = 0; i < 7; ++i)
+        tall += QString(" &= \\frac{\\int p(x_t \\mid x_0)\\, p(x_0)\\, dx_%1}{p_t(x_t)} \\\\").arg(i);
+    tall += " \\end{aligned}";
+    QString around;
+    for (int i = 0; i < 12; ++i)
+        around += QString("<p>Line %1 of the words around it</p>").arg(i);
+    for (const QString& latex : {QString("x^2"), QString("\\frac{a}{b}"), tall})
+        for (int high : {260, 420, 700, 1100})
+            for (int at : {0, 6, 12}) {  // the lines before it
+                NoteTextEdit edit;
+                edit.resize(620, high);
+                edit.show();
+                edit.setFocus();
+                auto lines = around.split("</p>", Qt::SkipEmptyParts);
+                QString html;
+                for (int i = 0; i < lines.size(); ++i)
+                    html += (i == at ? "<pre class=\"math\">$$" + latex.toHtmlEscaped() + "$$</pre>" : QString()) + lines[i] + "</p>";
+                if (at == 12)
+                    html += "<pre class=\"math\">$$" + latex.toHtmlEscaped() + "$$</pre>";
+                edit.setHtml(noteHtmlForEditor(html, env.lib, edit.document()));
+                edit.prepareDocument();
+                QApplication::processEvents();
+                QTextCursor c(edit.document()->findBlockByNumber(at));
+                edit.setTextCursor(c);
+                edit.ensureCursorVisible();
+                QApplication::processEvents();
+                const auto place = formulaCenter(edit);
+                QTest::mouseClick(edit.viewport(), Qt::LeftButton, {}, QPoint(place.x(), std::clamp(place.y(), 2, edit.viewport()->height() - 3)));
+                INFO(ss(latex.left(20)), " ", high, " ", at);
+                REQUIRE_FALSE(mathSource(edit.document()).isEmpty());
+                QApplication::processEvents();
+                auto* preview = edit.viewport()->findChild<QLabel*>();
+                REQUIRE(preview);
+                auto apart = [&](bool whole) {
+                    QRectF source;
+                    for (auto& m : noteMarks(edit.document()))
+                        if (m.kind == NoteMark::FormulaSource)
+                            source |= m.rect.translated(0, -edit.verticalScrollBar()->value());
+                    const QRect r = preview->geometry();
+                    if (whole) {
+                        CHECK(r.top() >= 0);
+                        CHECK(r.bottom() < edit.viewport()->height());
+                    }
+                    CHECK(r.left() >= 0);
+                    CHECK(r.right() < edit.viewport()->width());
+                    CHECK_FALSE(r.intersects(edit.cursorRect()));
+                    CHECK_FALSE(source.intersects(QRectF(r)));
+                };
+                REQUIRE(preview->isVisible());
+                apart(high >= 420);  // (no room for all of both in a little window)
+                QTest::keyClicks(&edit, "+1");
+                apart(high >= 420);
+                edit.verticalScrollBar()->setValue(edit.verticalScrollBar()->value() + 25);
+                if (preview->isVisible() && edit.viewport()->rect().contains(edit.cursorRect()))
+                    apart(false);
+            }
 }
 
 TEST_CASE("notes: clicking a formula edits it in place with a live preview")

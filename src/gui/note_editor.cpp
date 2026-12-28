@@ -85,6 +85,10 @@ NoteTextEdit::NoteTextEdit(QWidget* parent) : QTextEdit(parent)
                             "border-radius: 4px; padding: 6px; }");
     preview_->setAttribute(Qt::WA_TransparentForMouseEvents);
     preview_->hide();
+    connect(verticalScrollBar(), &QScrollBar::valueChanged, this, [this] {
+        if (editingMath_ && !committing_ && !placingPreview_)
+            updateMathPreview(false);
+    });
     connect(this, &QTextEdit::cursorPositionChanged, this, [this] {
         if (committing_)
             return;
@@ -241,9 +245,7 @@ QTextCharFormat NoteTextEdit::sourceFormat(bool display, QTextCharFormat base) c
         base = plain;
     }
     base.setFontFamilies(codeFamilies());
-    QColor tint = palette().color(QPalette::Highlight);
-    tint.setAlphaF(0.2);
-    base.setBackground(tint);
+    base.clearBackground();  // (its ground is painted: NoteMark::FormulaSource)
     base.setProperty(kMathSourceProperty, display ? 2 : 1);
     return base;
 }
@@ -549,16 +551,45 @@ bool NoteTextEdit::finishMathSession(const QString& latex, QTextCursor* after)
     return true;
 }
 
-void NoteTextEdit::updateMathPreview()
+// A line that is a displayed formula, drawn
+static bool isDisplayFormula(const QTextBlock& block)
+{
+    if (!block.isValid() || block.length() != 2)
+        return false;
+    const auto f = block.begin().fragment().charFormat();
+    bool display = false;
+    return f.isImageFormat() && parseMathResourceName(f.toImageFormat().name(), nullptr, &display) && display;
+}
+
+// Beside its source, under it or over it, never on it. Where it fits neither way, it is as large
+// as the larger of the two lets it be; and where it could not be read then, the note is scrolled
+// to make room (not as the user scrolls it).
+void NoteTextEdit::updateMathPreview(bool mayScroll)
 {
     auto run = runAtCursor();
     if (!run) {
         preview_->hide();
         return;
     }
-    QTextCursor c(document());
+    QTextCursor from(document()), c(document());
+    from.setPosition(run->start);
     c.setPosition(run->start);
     c.setPosition(run->end, QTextCursor::KeepAnchor);
+    constexpr int kGap = 6, kEdge = 4, kFrame = 2 * (1 + 6);  // (kFrame: the preview's border and room, see its style)
+    const int height = viewport()->height(), text = QFontInfo(font()).pixelSize();
+    QRect first, last;
+    int under = 0, over = 0;
+    auto look = [&] {
+        first = cursorRect(from);
+        last = cursorRect(c);
+        under = height - last.bottom() - kGap - kEdge;
+        over = first.top() - kGap - kEdge;
+    };
+    look();
+    if (last.bottom() < 0 || first.top() > height) {  // (scrolled away)
+        preview_->hide();
+        return;
+    }
     QString latex = stripDelimiters(c.selectedText(), run->display);
     if (latex.isEmpty()) {
         preview_->setText(tr("Type LaTeX, e.g. \\frac{a}{b}"));
@@ -566,21 +597,51 @@ void NoteTextEdit::updateMathPreview()
         auto source = c.charFormat();
         QColor colour = source.hasProperty(QTextFormat::ForegroundBrush) ? source.foreground().color()
                                                                          : formulaColor(palette().color(QPalette::Text));
-        auto m = renderMath(latex, run->display, QFontInfo(font()).pixelSize() * 1.25, colour, devicePixelRatioF());
+        const qreal dpr = devicePixelRatioF(), readable = std::max(8.0, text * 0.5);
+        const qreal wide = viewport()->width() - 2 * kEdge - kFrame;
+        qreal size = text * 1.25;
+        int needs = 0;
+        auto fit = [&](qreal least) {
+            size = text * 1.25;
+            for (int i = 0; i < 5; ++i) {  // (its size is not quite in proportion)
+                const auto m = measureMath(latex, run->display, size, dpr);
+                needs = int(std::ceil(m.ascent + m.descent)) + kFrame;
+                const qreal fits = std::min(wide / m.width, (std::max(under, over) - kFrame) / (m.ascent + m.descent));
+                if (fits >= 1 || size <= least)
+                    break;
+                size = std::max(least, std::floor(size * fits * 4) / 4);
+            }
+        };
+        fit(readable);
+        if (auto* bar = verticalScrollBar(); mayScroll && needs > std::max(under, over)) {
+            const int up = std::min(first.top() - kEdge, bar->maximum() - bar->value());   // the source at the top,
+            const int down = std::min(height - last.bottom() - kEdge, bar->value());       // or at the bottom
+            const int by = under + up >= over + down ? up : -down;
+            if (std::max(under + up, over + down) > std::max(under, over)) {
+                placingPreview_ = true;
+                bar->setValue(bar->value() + by);
+                placingPreview_ = false;
+                look();
+                fit(readable);
+            }
+        }
+        if (needs > std::max(under, over))
+            fit(6);  // (small, and not cut off)
+        auto m = renderMath(latex, run->display, size, colour, dpr);
         preview_->setPixmap(QPixmap::fromImage(m.image));
         preview_->setToolTip(m.ok ? QString() : m.error);
     }
     preview_->adjustSize();
-    QTextCursor endC(document());
-    endC.setPosition(run->end);
-    QRect r = cursorRect(endC);
-    int x = std::clamp(r.left() - preview_->width() / 2, 4, std::max(4, viewport()->width() - preview_->width() - 4));
-    int y = r.bottom() + 6;
-    if (y + preview_->height() > viewport()->height()) {
-        QTextCursor startC(document());
-        startC.setPosition(run->start);
-        y = std::max(0, cursorRect(startC).top() - preview_->height() - 6);
-    }
+    // (more lines than one: in the middle of them)
+    const int middle = first.top() == last.top() ? last.left() : viewport()->width() / 2;
+    const int x = std::clamp(middle - preview_->width() / 2, kEdge, std::max(kEdge, viewport()->width() - preview_->width() - kEdge));
+    int y = last.bottom() + kGap;
+    if (preview_->height() > under && (preview_->height() <= over || over > under))
+        y = first.top() - kGap - preview_->height();
+    // The source fills the window: over its lines that are far from the cursor
+    if (const QRect here = cursorRect(); std::max(under, over) < text)
+        y = height - here.bottom() > here.top() ? std::max(here.bottom() + kGap, height - preview_->height())
+                                                : std::min(here.top() - kGap - preview_->height(), 0);
     preview_->move(x, y);
     preview_->show();
     preview_->raise();
@@ -1386,6 +1447,12 @@ void NoteTextEdit::keyPressEvent(QKeyEvent* e)
         if (markdown_ && (e->key() == Qt::Key_Return || e->key() == Qt::Key_Enter) && e->modifiers() == Qt::NoModifier &&
             convertTypedTable())
             return;
+        if ((e->key() == Qt::Key_Return || e->key() == Qt::Key_Enter) && !(e->modifiers() & ~Qt::KeypadModifier))
+            if (auto c = textCursor(); enterOnEmptyLine(c)) {
+                setTextCursor(c);
+                ensureCursorVisible();
+                return;
+            }
     }
     QTextEdit::keyPressEvent(e);
     // (Qt gives the line begun after a heading the room that is around it)
@@ -1394,8 +1461,12 @@ void NoteTextEdit::keyPressEvent(QKeyEvent* e)
         for (auto block : {here.previous(), here}) {
             auto bf = block.blockFormat();
             const bool heading = bf.headingLevel() > 0;
-            if (!block.isValid() || (bf.topMargin() == (heading ? kHeadingRoom : 0) && bf.bottomMargin() == (heading ? 2 : 0)))
+            // (nor is a line in the middle because the formula before it is)
+            const bool middle = block == here && here.length() <= 1 && (bf.alignment() & Qt::AlignHCenter) && isDisplayFormula(here.previous());
+            if (!block.isValid() || (!middle && bf.topMargin() == (heading ? kHeadingRoom : 0) && bf.bottomMargin() == (heading ? 2 : 0)))
                 continue;
+            if (middle)
+                bf.setAlignment(Qt::AlignLeft);
             bf.setTopMargin(heading ? kHeadingRoom : 0);
             bf.setBottomMargin(heading ? 2 : 0);
             QTextCursor c(block);
@@ -2151,7 +2222,14 @@ NoteEditor::NoteEditor(QWidget* parent) : QWidget(parent)
     setEnabled(false);
 }
 
-NoteEditor::~NoteEditor() { flush(); }
+NoteEditor::~NoteEditor()
+{
+    flush();
+    // (closed as a window, its text loses the focus only now: a formula under edit is drawn then,
+    // and what is told of it would be in parts of this that are gone)
+    disconnect(edit_, nullptr, this, nullptr);
+    disconnect(edit_->document(), nullptr, this, nullptr);
+}
 
 // --- the toolbar ------------------------------------------------------------------------
 
@@ -2361,6 +2439,8 @@ void NoteEditor::toggleCode()
         return;
     auto f = edit_->currentCharFormat();
     auto cursor = edit_->textCursor();
+    if (f.hasProperty(kMathSourceProperty) && !cursor.hasSelection())
+        return updateToolbar();  // (a formula is no code)
     const bool on = !isCodeFormat(f);
     QTextCharFormat change;
     if (on) {

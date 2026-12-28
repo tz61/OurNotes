@@ -566,6 +566,13 @@ void NoteTextEdit::drawMarks(QPainter& p, const QRect& area) const
             p.setBrush(c.fill);
             p.drawRoundedRect(r, 4, 4);
             break;
+        case NoteMark::FormulaSource: {
+            auto tint = palette().color(QPalette::Highlight);
+            tint.setAlphaF(0.25f);
+            p.setBrush(tint);
+            p.drawRoundedRect(r, 4, 4);
+            break;
+        }
         case NoteMark::HeaderRow:
             p.setBrush(QColor(c.fill.red(), c.fill.green(), c.fill.blue(), 150));
             p.drawRect(r);
@@ -598,8 +605,14 @@ void NoteTextEdit::paintEvent(QPaintEvent* e)
         QPainter under(viewport());
         drawMarks(under, e->rect());
     }
+    // Qt leaves out what is selected as it draws the other words, by a path that ends where the
+    // part to paint does. At 125 or 150 % that is within a pixel, and one column of white letters
+    // came over the selected ones, at each blink of the cursor. So the text is drawn as for a
+    // little more; the painter keeps to the part.
+    const QRect more = e->rect().adjusted(-4, -4, 4, 4);
     if (!caretHidden_) {
-        QTextEdit::paintEvent(e);
+        QPaintEvent wider(more);
+        QTextEdit::paintEvent(&wider);
     } else {
         // as QTextEdit draws the note, but with no text cursor: one 0 wide is still drawn a
         // pixel wide at 150%, say
@@ -607,7 +620,7 @@ void NoteTextEdit::paintEvent(QPaintEvent* e)
         auto* bar = horizontalScrollBar();
         QPoint offset(isRightToLeft() ? bar->maximum() - bar->value() : bar->value(), verticalScrollBar()->value());
         p.translate(-offset);
-        QRect area = e->rect().translated(offset);
+        QRect area = more.translated(offset);
         p.setClipRect(area);
         QAbstractTextDocumentLayout::PaintContext context;
         context.palette = palette();

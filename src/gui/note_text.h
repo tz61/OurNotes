@@ -29,6 +29,10 @@ void useNoteFont(QTextCharFormat& f);
 QStringList codeFamilies();
 void useCodeFont(QTextCharFormat& f);
 bool isCodeFormat(const QTextCharFormat& f);  // in a fixed-width font
+// Enter on an empty line of plain text: another one under it. False: not on such a line. (Qt takes
+// the first Enter on an empty line only to drop its format, to end a list or a quote; and a plain
+// line had one as well, the room around it, so that Enter did nothing there the first time.)
+bool enterOnEmptyLine(QTextCursor& c);
 // No room around paragraphs, headings, lists, quotes or code beyond their lines' own: the
 // next paragraph is as far below as the next line of the same one (Qt puts 12 px above and
 // below each, more for headings). Notes open, and HTML is pasted, with this style sheet;

@@ -54,6 +54,8 @@ void useCodeFont(QTextCharFormat& f)
 // <code> "monospace").
 bool isCodeFormat(const QTextCharFormat& f)
 {
+    if (f.hasProperty(kMathSourceProperty))  // (a formula's source, while it is written)
+        return false;
     if (f.fontFixedPitch())
         return true;
     for (auto& family : f.fontFamilies().toStringList())
@@ -61,6 +63,18 @@ bool isCodeFormat(const QTextCharFormat& f)
             if (family.contains(QLatin1String(code), Qt::CaseInsensitive))
                 return true;
     return false;
+}
+
+bool enterOnEmptyLine(QTextCursor& c)
+{
+    const auto block = c.block();
+    const auto f = block.blockFormat();
+    if (c.hasSelection() || block.length() > 1 || block.textList() || f.headingLevel() > 0 || f.leftMargin() > 0 || f.indent() > 0 ||
+        f.nonBreakableLines() || (f.alignment() & (Qt::AlignHCenter | Qt::AlignRight)) || f.hasProperty(kCaptionProperty) ||
+        f.hasProperty(QTextFormat::BlockTrailingHorizontalRulerWidth))
+        return false;
+    c.insertBlock(f, QTextCharFormat());
+    return true;
 }
 
 QString noteStyleSheet()
