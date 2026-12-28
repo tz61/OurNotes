@@ -27,6 +27,7 @@ int main(int argc, char** argv)
     mobile::askForScreenRate();
     mobile::watchScreenBuffers();
     mobile::hideHomeLine();
+    mobile::guardEditMenu();
 #endif
     QApplication app(argc, argv);  // (not QGuiApplication: code shared with the desktop's asks it for its palette)
     QCoreApplication::setApplicationName("OurNotes");

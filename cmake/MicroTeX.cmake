@@ -26,6 +26,12 @@ add_library(on_microtex STATIC ${_microtex_sources})
 target_include_directories(on_microtex SYSTEM PUBLIC "${microtex_SOURCE_DIR}/src" "${tinyxml2_SOURCE_DIR}")
 target_compile_definitions(on_microtex PUBLIC BUILD_QT)
 target_link_libraries(on_microtex PUBLIC Qt6::Gui)
+# Xcode does not see that a SYSTEM header has changed. After a new patch to them, files that
+# include them stayed as they were, and the iPhone's app crashed at the first \mathrm. So the
+# patches' sum is on their command lines: another one, and all are compiled again.
+file(SHA256 "${CMAKE_CURRENT_LIST_DIR}/PatchMicroTeX.cmake" _microtex_patches)
+string(SUBSTRING "${_microtex_patches}" 0 12 _microtex_patches)
+target_compile_definitions(on_microtex PUBLIC OURNOTES_MICROTEX_PATCHES=0x${_microtex_patches})
 if(MSVC)
     target_compile_options(on_microtex PRIVATE /w /utf-8)
 else()

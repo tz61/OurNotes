@@ -32,6 +32,7 @@ void releaseFontTables();  // what shaping a text has copied out of the fonts; m
 void askForScreenRate();
 void watchScreenBuffers();  // what dropScreenBuffers() lets go; to be called before a window is made
 void hideHomeLine();        // the line at the bottom, away while the screen is not touched
+void guardEditMenu();       // Qt crashed where the tap that would open the menu ends the typing
 void dropScreenBuffers(QWindow* window, std::function<bool()> stillAway);  // a moment after the app is left
 #endif
 
