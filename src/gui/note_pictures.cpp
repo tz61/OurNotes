@@ -620,8 +620,10 @@ void NoteTextEdit::paintEvent(QPaintEvent* e)
     const QRect more = e->rect().adjusted(-4, -4, 4, 4);
     const auto parts = formulaParts();
     QHash<int, QRectF> formulas;  // (those drawn: where)
-    if (textCursor().hasSelection())
-        images_->setDrawn([&](int at, const QRectF& place) { formulas.insert(at, place); });
+    images_->setDrawn([&](int at, const QRectF& place) {
+        formulas.insert(at, place);
+        drawnAt_.insert(at, place.translated(horizontalScrollBar()->value(), verticalScrollBar()->value()));
+    });
     if (!caretHidden_ && parts.empty()) {
         QPaintEvent wider(more);
         QTextEdit::paintEvent(&wider);

@@ -62,14 +62,6 @@ const QSet<QString>& infixes()
     return all;
 }
 
-qreal away(const QRectF& r, const QPointF& p)
-{
-    const qreal x = std::max({r.left() - p.x(), p.x() - r.right(), 0.0}), y = std::max({r.top() - p.y(), p.y() - r.bottom(), 0.0});
-    return std::hypot(x, y);
-}
-
-qreal beside(const QRectF& r, const QPointF& p) { return std::max({r.left() - p.x(), p.x() - r.right(), 0.0}); }
-
 // (letters right after \alpha would be of its name)
 void keepApart(QString& out, const QString& next)
 {
@@ -806,144 +798,200 @@ QRectF MathParts::lineOf(int row) const
     return all;
 }
 
-std::vector<int> MathParts::pathTo(const QPointF& p) const
+// --- from one point to another ---------------------------------------------------------------
+//
+// By what is passed on the way, in the smallest thing that has all of it. A fraction's numerator is
+// left only for something beside the fraction that is passed too, or for its denominator: not where
+// the pointer goes a little too far. So too a script, what is under a root, in brackets.
+
+namespace {
+
+qreal beyond(qreal v, qreal from, qreal to) { return std::max({from - v, v - to, 0.0}); }
+
+} // namespace
+
+// Passed between lo and hi: a sign if its middle is, what is made of others if it is touched
+bool MathParts::passed(int item, qreal lo, qreal hi) const
 {
-    std::vector<int> path{root_};
-    while (true) {
-        const auto& n = nodes_[path.back()];
-        int best = -1;
-        std::pair<qreal, qreal> least{1e9, 1e9};
-        auto consider = [&](int i, qreal a, qreal b) {
-            if (std::pair(a, b) < least) {
-                least = {a, b};
-                best = i;
-            }
-        };
-        for (int i : n.children) {
-            const auto& c = nodes_[i];
-            if (c.all.isEmpty())
-                continue;
-            if (n.kind == Node::Row) {
-                consider(i, beside(c.all, p), away(c.all, p));
-            } else if (n.kind == Node::Table) {
-                const auto line = lineOf(i);
-                consider(i, std::max({line.top() - p.y(), p.y() - line.bottom(), 0.0}), beside(c.all, p));
-            } else {
-                consider(i, away(c.all, p), 0);
-            }
-        }
-        if (best < 0)
-            return path;
-        if (n.kind == Node::Item)
-            for (auto& r : n.own)
-                if (away(r, p) < least.first)
-                    return path;
-        path.push_back(best);
-    }
+    const auto& n = nodes_[item];
+    if (n.all.isEmpty())
+        return false;
+    if (n.children.empty())
+        return lo <= n.all.center().x() && hi >= n.all.center().x();
+    return std::min(hi, n.all.right()) - std::max(lo, n.all.left()) >= std::min(3.0, n.all.width() / 4);
 }
 
-// Its first or last sign; in the environment that is all of it
-std::vector<int> MathParts::pathToEdge(bool end) const
+std::vector<int> MathParts::passedIn(int row, qreal lo, qreal hi) const
 {
-    std::vector<int> path{root_};
-    while (true) {
-        const auto& n = nodes_[path.back()];
-        std::vector<int> drawn;
+    std::vector<int> out;
+    for (int i : nodes_[row].children)
+        if (passed(i, lo, hi))
+            out.push_back(i);
+    return out;
+}
+
+// edge: one of the points is the formula's start or end, with words after it: only whole things then
+std::optional<MathParts::Range> MathParts::partIn(int node, const QPointF& a, const QPointF& b, bool edge) const
+{
+    const auto& n = nodes_[node];
+    if (n.kind == Node::Table)
+        return partInLines(node, a, b, edge);
+    if (n.kind == Node::Item)
+        return partInItem(node, a, b, edge);
+    const qreal lo = std::min(a.x(), b.x()), hi = std::max(a.x(), b.x());
+    const auto found = passedIn(node, lo, hi);
+    if (found.size() > 1)
+        return Range{nodes_[found.front()].from, nodes_[found.back()].to};
+    if (found.empty()) {  // (a good deal of one sign, not its middle; or some of what is no sign, and nothing of it)
         for (int i : n.children)
-            if (!nodes_[i].all.isEmpty())
-                drawn.push_back(i);
-        if (drawn.empty())
-            return path;
-        const int next = end ? drawn.back() : drawn.front();
-        path.push_back(next);
-        const auto& c = nodes_[next];
-        if (c.kind == Node::Item && !(c.environment && drawn.size() == 1))
-            return path;
+            if (const auto& r = nodes_[i].all; !r.isEmpty() && nodes_[i].children.empty() && std::min(hi, r.right()) - std::max(lo, r.left()) >= std::min(r.width() / 3, 8.0))
+                return Range{nodes_[i].from, nodes_[i].to};
+        return std::nullopt;
     }
+    const auto& one = nodes_[found.front()];
+    const auto seen = std::count_if(n.children.begin(), n.children.end(), [&](int i) { return !nodes_[i].all.isEmpty(); });
+    if (one.children.empty() || (edge && !(one.environment && node == root_ && seen == 1)))
+        return Range{one.from, one.to};
+    return partInItem(found.front(), a, b, edge);
 }
 
-std::optional<MathParts::Range> MathParts::between(std::optional<QPointF> from, std::optional<QPointF> to) const
+std::optional<MathParts::Range> MathParts::partInItem(int item, const QPointF& a, const QPointF& b, bool edge) const
 {
-    if (!located_)
-        return std::nullopt;
-    auto a = from ? pathTo(*from) : pathToEdge(false), b = to ? pathTo(*to) : pathToEdge(true);
-    size_t same = 0;
-    while (same < a.size() && same < b.size() && a[same] == b[same])
-        ++same;
-    const int common = a[same - 1];
-    const auto& n = nodes_[common];
-    auto whole = [&](int i) { return widened({nodes_[i].from, nodes_[i].to}); };
-    if (n.kind == Node::Item) {
-        if (n.children.empty()) {  // one sign: most of it, or a good deal
-            const qreal least = std::min(n.all.width() / 3, 8.0);
-            const qreal x0 = from ? from->x() : n.all.left(), x1 = to ? to->x() : n.all.right();
-            const qreal passed = std::min(std::max(x0, x1), n.all.right()) - std::max(std::min(x0, x1), n.all.left());
-            if (passed < least)
-                return std::nullopt;
+    const auto& n = nodes_[item];
+    const Range whole{n.from, n.to};
+    const qreal lo = std::min(a.x(), b.x()), hi = std::max(a.x(), b.x());
+    std::vector<int> kids;
+    QRectF all;
+    for (int i : n.children)
+        if (!nodes_[i].all.isEmpty()) {
+            kids.push_back(i);
+            all |= nodes_[i].all;
         }
-        return whole(common);
-    }
-    if (same >= a.size() || same >= b.size())
-        return std::nullopt;
-    // The first one is first: in the order they are written in
-    const auto& order = n.children;
-    if (std::find(order.begin(), order.end(), b[same]) < std::find(order.begin(), order.end(), a[same])) {
-        std::swap(a, b);
-        std::swap(from, to);
-    }
-    // One at an end is of the part if its middle is passed; one made of parts, if it is touched
-    auto passed = [&](int i, const std::optional<QPointF>& p, bool start) {
-        if (!p)
-            return true;
-        const auto& c = nodes_[i];
-        const qreal edge = std::min(3.0, c.all.width() / 4);
-        const bool parts = !c.children.empty();
-        const qreal left = parts ? c.all.right() - edge : c.all.center().x(), right = parts ? c.all.left() + edge : c.all.center().x();
-        return start ? p->x() < left : p->x() > right;
+    if (kids.empty())
+        return whole;
+    // its brackets, a root's sign: what is beside its parts
+    for (auto& r : n.own)
+        if (const qreal x = r.center().x(); (x < all.left() || x > all.right()) && lo <= x && hi >= x)
+            return whole;
+    auto nearest = [&](const std::vector<int>& of, const QPointF& p) {
+        return *std::min_element(of.begin(), of.end(), [&](int i, int k) {
+            const auto &r = nodes_[i].all, &s = nodes_[k].all;
+            return std::pair(beyond(p.y(), r.top(), r.bottom()), beyond(p.x(), r.left(), r.right())) <
+                   std::pair(beyond(p.y(), s.top(), s.bottom()), beyond(p.x(), s.left(), s.right()));
+        });
     };
-    if (n.kind == Node::Row) {
-        auto first = std::find(order.begin(), order.end(), a[same]), last = std::find(order.begin(), order.end(), b[same]);
-        auto seen = [&](int i) { return !nodes_[i].all.isEmpty(); };
-        const bool one = first == last;
-        if (!passed(*first, from, true)) {
-            if (one)
-                return std::nullopt;
-            do
-                ++first;
-            while (first != last && !seen(*first));
-        }
-        if (!passed(*last, to, false)) {
-            if (first == last)
-                return std::nullopt;
-            do
-                --last;
-            while (last != first && !seen(*last));
-        }
-        if (last < first || !seen(*first) || !seen(*last))
-            return std::nullopt;
-        return widened({nodes_[*first].from, nodes_[*last].to});
-    }
-    // From one cell to another
-    auto edgeOf = [&](const std::vector<int>& path, const std::optional<QPointF>& p, bool start) {
-        const auto& cell = nodes_[path[same]];
-        if (same + 1 >= path.size())
-            return start ? cell.from : cell.to;
-        const int i = path[same + 1];
-        const bool in = passed(i, p, start);
-        return start ? (in ? nodes_[i].from : nodes_[i].to) : (in ? nodes_[i].to : nodes_[i].from);
+    // one over the other: by how high the points are
+    auto stacked = [&](const std::vector<int>& of) -> std::optional<Range> {
+        const int first = nearest(of, a), second = nearest(of, b);
+        return first == second ? partIn(first, a, b, edge) : whole;
     };
-    Range out{edgeOf(a, from, true), edgeOf(b, to, false)};
-    bool any = false;
-    for (int cell : order)
+    if (kids.size() == 1)
+        return partIn(kids.front(), a, b, edge);
+    auto touched = [&](int i) { return nodes_[i].kind == Node::Row ? !passedIn(i, lo, hi).empty() : passed(i, lo, hi); };
+    if (nodes_[kids.front()].base) {
+        const auto base = nodes_[kids.front()].all;
+        std::vector<int> column{kids.front()}, beside;  // (limits are over and under it, scripts beside it)
+        for (size_t i = 1; i < kids.size(); ++i)
+            (nodes_[kids[i]].all.center().x() > base.right() ? beside : column).push_back(kids[i]);
+        const bool any = std::any_of(column.begin(), column.end(), touched);
+        beside.erase(std::remove_if(beside.begin(), beside.end(), [&](int i) { return !touched(i); }), beside.end());
+        if (any && !beside.empty())
+            return whole;
+        return any || beside.empty() ? stacked(column) : stacked(beside);
+    }
+    const bool row = std::none_of(kids.begin() + 1, kids.end(), [&](int i) { return nodes_[i].all.left() < nodes_[*(std::find(kids.begin(), kids.end(), i) - 1)].all.right(); });
+    if (!row) {
+        // along the line of a fraction: the fraction
+        const auto &r = nodes_[kids[0]].all, &s = nodes_[kids[1]].all;
+        const auto &over = r.top() < s.top() ? r : s, &under = r.top() < s.top() ? s : r;
+        auto between = [&](const QPointF& p) { return p.y() > over.bottom() - over.height() * 0.15 && p.y() < under.top() + under.height() * 0.15; };
+        return kids.size() == 2 && between(a) && between(b) ? whole : stacked(kids);
+    }
+    std::vector<int> found;  // (between brackets with a \middle: those passed)
+    for (int i : kids)
+        if (touched(i))
+            found.push_back(i);
+    return found.empty() ? std::nullopt : found.size() > 1 ? std::optional(whole) : partIn(found.front(), a, b, edge);
+}
+
+std::optional<MathParts::Range> MathParts::partInLines(int table, const QPointF& a, const QPointF& b, bool edge) const
+{
+    const auto& n = nodes_[table];
+    struct Line {
+        int number;
+        QRectF rect;
+        std::vector<int> cells, items;
+    };
+    std::vector<Line> lines;
+    for (int cell : n.children) {
+        if (lines.empty() || lines.back().number != nodes_[cell].line)
+            lines.push_back({nodes_[cell].line, {}, {}, {}});
+        lines.back().cells.push_back(cell);
+        lines.back().rect |= nodes_[cell].all;
         for (int i : nodes_[cell].children)
-            any |= !nodes_[i].all.isEmpty() && nodes_[i].from >= out.from && nodes_[i].to <= out.to;
+            if (!nodes_[i].all.isEmpty())
+                lines.back().items.push_back(i);
+    }
+    lines.erase(std::remove_if(lines.begin(), lines.end(), [](auto& l) { return l.items.empty(); }), lines.end());
+    if (lines.empty())
+        return std::nullopt;
+    auto lineAt = [&](const QPointF& p) {
+        return std::min_element(lines.begin(), lines.end(), [&](auto& l, auto& m) {
+            return beyond(p.y(), l.rect.top(), l.rect.bottom()) < beyond(p.y(), m.rect.top(), m.rect.bottom());
+        });
+    };
+    auto first = lineAt(a), last = lineAt(b);
+    if (first == last) {
+        const qreal lo = std::min(a.x(), b.x()), hi = std::max(a.x(), b.x());
+        std::vector<int> found, cells;
+        for (int cell : first->cells)
+            for (int i : passedIn(cell, lo, hi)) {
+                found.push_back(i);
+                if (cells.empty() || cells.back() != cell)
+                    cells.push_back(cell);
+            }
+        if (cells.size() > 1)
+            return Range{nodes_[found.front()].from, nodes_[found.back()].to};
+        if (!cells.empty())
+            return partIn(cells.front(), a, b, edge);
+        for (int cell : first->cells)
+            if (const auto part = partIn(cell, a, b, edge))
+                return part;
+        return std::nullopt;
+    }
+    auto upper = a, lower = b;
+    if (last < first) {
+        std::swap(first, last);
+        std::swap(upper, lower);
+    }
+    constexpr qreal kFar = 1e7;
+    Range out{nodes_[first->cells.back()].to, nodes_[last->cells.front()].from};
+    for (auto it = first->items.rbegin(); it != first->items.rend(); ++it)
+        if (passed(*it, upper.x(), kFar))
+            out.from = nodes_[*it].from;
+    for (int i : last->items)
+        if (passed(i, -kFar, lower.x()))
+            out.to = nodes_[i].to;
+    bool any = false;
+    for (auto& l : lines)
+        for (int i : l.items)
+            any |= nodes_[i].from >= out.from && nodes_[i].to <= out.to;
     if (!any)
         return std::nullopt;
     while (out.from < out.to && latex_[out.from].isSpace())
         ++out.from;
     while (out.to > out.from && latex_[out.to - 1].isSpace())
         --out.to;
-    return widened(out);
+    return out;
+}
+
+std::optional<MathParts::Range> MathParts::between(std::optional<QPointF> from, std::optional<QPointF> to) const
+{
+    if (!located_)
+        return std::nullopt;
+    constexpr qreal kFar = 1e6;
+    const auto part = partIn(root_, from.value_or(QPointF(-kFar, -kFar)), to.value_or(QPointF(kFar, kFar)), !from || !to);
+    return part ? std::optional(widened(*part)) : std::nullopt;
 }
 
 // All that is seen in a \textcolor, in { } or between a \begin and its \end is that as a whole; and
@@ -1077,51 +1125,48 @@ std::vector<QRectF> MathParts::rects(const Range& part) const
 {
     if (!located_)
         return {};
-    auto touched = [&](int i) { return !nodes_[i].all.isEmpty() && nodes_[i].from < part.to && nodes_[i].to > part.from; };
     int node = root_;
     while (true) {
         const auto& n = nodes_[node];
+        const bool all = part.from <= n.from && part.to >= n.to;
+        if (n.kind == Node::Item && all)
+            return {n.all};
         std::vector<int> found;
         for (int i : n.children)
-            if (touched(i))
+            if (!nodes_[i].all.isEmpty() && nodes_[i].from < part.to && nodes_[i].to > part.from)
                 found.push_back(i);
         if (found.empty())
             return {};
         const auto& one = nodes_[found.front()];
-        if (found.size() == 1 && !one.children.empty() && !(part.from <= one.from && part.to >= one.to)) {
+        const bool within = found.size() == 1 && !(part.from <= one.from && part.to >= one.to);
+        // (all of a numerator, a script, what scripts are at: that, not the whole they are of)
+        if (n.kind == Node::Item ? found.size() == 1 : within && !one.children.empty()) {
             node = found.front();
             continue;
         }
         if (n.kind == Node::Item)
             return {n.all};
+        // of each line what is touched, as high as the line
         std::vector<QRectF> out;
-        auto line = [&](int row, const QRectF& r) {
+        int line = -1;
+        for (int i : found) {
+            const int row = n.kind == Node::Row ? node : i;
+            QRectF r = n.kind == Node::Row ? nodes_[i].all : QRectF();
+            if (n.kind == Node::Table)
+                for (int k : nodes_[i].children)
+                    if (!nodes_[k].all.isEmpty() && nodes_[k].from < part.to && nodes_[k].to > part.from)
+                        r |= nodes_[k].all;
+            if (r.isEmpty())
+                continue;
             const auto high = lineOf(row);
-            out.push_back(QRectF(QPointF(r.left(), high.top()), QPointF(r.right(), high.bottom())));
-        };
-        if (n.kind == Node::Row) {
-            QRectF r;
-            for (int i : found)
-                r |= nodes_[i].all;
-            line(node, r);
-            return out;
+            r.setTop(high.top());
+            r.setBottom(high.bottom());
+            if (out.empty() || (n.kind == Node::Table && nodes_[i].line != line))
+                out.push_back(r);
+            else
+                out.back() |= r;
+            line = nodes_[i].line;
         }
-        int last = -1;
-        QRectF r;
-        int row = -1;
-        for (int cell : found) {
-            if (nodes_[cell].line != last && !r.isEmpty()) {
-                line(row, r);
-                r = {};
-            }
-            last = nodes_[cell].line;
-            row = cell;
-            for (int i : nodes_[cell].children)
-                if (touched(i))
-                    r |= nodes_[i].all;
-        }
-        if (!r.isEmpty())
-            line(row, r);
         return out;
     }
 }

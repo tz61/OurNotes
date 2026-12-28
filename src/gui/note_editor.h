@@ -102,6 +102,7 @@ public:
     void setFormulaParts(std::vector<FormulaPart> parts);
     // Selected: a part of one formula, or something in a formula's source, and nothing else
     bool insideFormula() const;
+    QRectF formulaRect(int pos) const;  // where the formula there is drawn, in the viewport
     // What is selected of formulas in a colour LaTeX has a name for ("": in none), also in one's
     // source; there with nothing selected, what is typed next. False: nothing of a formula is selected.
     bool colorFormula(const QString& name);
@@ -181,12 +182,14 @@ private:
     void updateMathPreview(bool mayScroll = true);
     void cursorMoved();
     // a press, and its release, while a formula's source is open
-    // a point in a formula: where it is, and the point in its image
+    // a point in a formula: where it is, and the point in its image. (No cursor is kept there: the note
+    // changed, one could come to be in two cells of a table, and Qt crashed as their row was removed.)
     struct FormulaPoint {
-        QTextCursor at;
+        int at = -1;
         QPointF point;
-        int position() const { return at.isNull() ? -1 : at.selectionStart(); }
+        int position() const { return at; }
     };
+    QHash<int, QRectF> drawnAt_;  // where formulas were drawn last, in the note (to the pixel: images_ has it within two)
     std::shared_ptr<const MathParts> partsAt(int pos, qreal* scale = nullptr, QRectF* rect = nullptr) const;  // (rect: in the viewport)
     std::optional<FormulaPoint> formulaPoint(const QPoint& viewportPos);
     void pressAtFormula(QMouseEvent* e);  // before the press, and

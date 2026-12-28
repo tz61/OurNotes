@@ -44,8 +44,13 @@ std::shared_ptr<const MathParts> NoteTextEdit::partsAt(int pos, qreal* scale, QR
         return nullptr;
     if (scale)
         *scale = f->scale;
-    if (rect)
-        *rect = f->rect.translated(-horizontalScrollBar()->value(), -verticalScrollBar()->value());
+    if (rect) {
+        *rect = f->rect;
+        if (const auto drawn = drawnAt_.constFind(pos); drawn != drawnAt_.constEnd() && (drawn->topLeft() - f->rect.topLeft()).manhattanLength() < 5 &&
+                                                        std::abs(drawn->width() - f->rect.width()) < 1)
+            *rect = *drawn;
+        rect->translate(-horizontalScrollBar()->value(), -verticalScrollBar()->value());
+    }
     // (those looked at last: one is asked for at each move of the mouse, and each time it is drawn)
     struct Known {
         QString latex;
@@ -66,6 +71,13 @@ std::shared_ptr<const MathParts> NoteTextEdit::partsAt(int pos, qreal* scale, QR
     return parts;
 }
 
+QRectF NoteTextEdit::formulaRect(int pos) const
+{
+    QRectF rect;
+    partsAt(pos, nullptr, &rect);
+    return rect;
+}
+
 std::optional<NoteTextEdit::FormulaPoint> NoteTextEdit::formulaPoint(const QPoint& pos)
 {
     const auto at = mathAt(pos);
@@ -73,7 +85,7 @@ std::optional<NoteTextEdit::FormulaPoint> NoteTextEdit::formulaPoint(const QPoin
     QRectF rect;
     if (at.isNull() || !partsAt(at.selectionStart(), &scale, &rect))
         return std::nullopt;
-    return FormulaPoint{at, (QPointF(pos) + QPointF(0.5, 0.5) - rect.topLeft()) / scale};
+    return FormulaPoint{at.selectionStart(), (QPointF(pos) + QPointF(0.5, 0.5) - rect.topLeft()) / scale};
 }
 
 std::vector<NoteTextEdit::FormulaPart> NoteTextEdit::formulaParts() const
@@ -151,6 +163,31 @@ void NoteTextEdit::selectTo(const QPoint& pos)
         return;
     selectedFar_ = true;
     partsTo_ = formulaPoint(pos);
+    // Beside the formula it began in, no word passed: in it still (a numerator at its end, the pointer
+    // a little too far); and begun right beside the one it is in
+    auto at = [&](int sign, const QPoint& p) -> std::optional<FormulaPoint> {
+        qreal scale = 1;
+        QRectF rect;
+        if (!partsAt(sign, &scale, &rect))
+            return std::nullopt;
+        return FormulaPoint{sign, (QPointF(p) + QPointF(0.5, 0.5) - rect.topLeft()) / scale};
+    };
+    // (a blank is no word)
+    auto beside = [&](int sign, int position) {
+        const auto block = document()->findBlock(sign);
+        if (position < block.position() || position >= block.position() + block.length())
+            return false;
+        const int from = position > sign ? sign + 1 : position, to = position > sign ? position : sign;
+        return block.text().mid(from - block.position(), to - from).trimmed().isEmpty();
+    };
+    const auto c = textCursor();
+    if (partsFrom_ && !partsTo_) {
+        if (beside(partsFrom_->position(), c.position()))
+            partsTo_ = at(partsFrom_->position(), pos);
+    } else if (partsTo_ && !partsFrom_) {
+        if (beside(partsTo_->position(), c.anchor()))
+            partsFrom_ = at(partsTo_->position(), pressPos_ + QPoint(0, pressScroll_ - verticalScrollBar()->value()));
+    }
     selectParts();
 }
 

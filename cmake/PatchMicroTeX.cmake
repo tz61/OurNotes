@@ -877,3 +877,33 @@ ournotes_microtex_fix(src/atom/atom_basic.cpp [=[
   del->_height = over;
   del->_depth = under;
   if (sb != nullptr && mx - sb->_width > PREC) {]=])
+
+# ---- A colour changes no spacing
+
+# m(x) \textcolor{blue}{- u}: the minus at the start of what is coloured was one of a number (nothing
+# after "it"), and so was one at its end, \textcolor{blue}{m(x) -} u
+ournotes_microtex_fix(src/atom/atom_row.cpp [=[
+      && ((prev == nullptr || _binSet[static_cast<i8>(prev->rightType())]) || next == nullptr)) {]=] [=[
+      && ((prev == nullptr || _binSet[static_cast<i8>(prev->rightType())])
+          || (next == nullptr && cur->rightType() == AtomType::binaryOperator))) {  // OurNotes]=])
+ournotes_microtex_fix(src/atom/atom_row.cpp [=[
+    changeToOrd(atom.get(), _previousAtom.get(), nextAtom.get());]=] [=[
+    changeToOrd(atom.get(), _previousAtom.get(), nextAtom == nullptr && _followed ? at.get() : nextAtom.get());  // OurNotes]=])
+ournotes_microtex_fix(src/atom/atom_row.h [=[
+  bool _lookAtLastAtom;
+
+  RowAtom() :]=] [=[
+  bool _lookAtLastAtom;
+  bool _followed = false;  // OurNotes: a part of a row, and what is after it is not known here
+
+  RowAtom() :]=])
+ournotes_microtex_fix(src/atom/atom_basic.cpp [=[
+  _elements = sptrOf<RowAtom>(atom);
+}
+
+void ColorAtom::defineColor]=] [=[
+  _elements = sptrOf<RowAtom>(atom);
+  _elements->_followed = true;  // OurNotes
+}
+
+void ColorAtom::defineColor]=])

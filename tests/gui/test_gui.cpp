@@ -16644,8 +16644,6 @@ struct FormulaNote {
         bool display = false;
         QString all;
         QTextCursor c(edit->document());
-        c.setPosition(pos);
-        const auto before = edit->cursorRect(c);
         c.setPosition(pos + 1);
         parseMathResourceName(c.charFormat().toImageFormat().name(), &all, &display);
         const qreal size = QFontInfo(edit->font()).pixelSize() * 1.2, dpr = edit->devicePixelRatioF();
@@ -16655,11 +16653,10 @@ struct FormulaNote {
         REQUIRE(from >= 0);
         const auto rects = parts.rects({from, from + int(sign.size())});
         REQUIRE(!rects.empty());
-        const auto m = measureMath(all, display, size, dpr);
-        const auto line = c.block().layout()->lineForTextPosition(pos - c.block().position());
-        const qreal words = edit->document()->documentLayout()->blockBoundingRect(c.block()).top() + line.y() + line.ascent() - edit->verticalScrollBar()->value();
+        edit->grab();  // (where it is drawn is known then to the pixel)
+        const auto place = edit->formulaRect(pos);
         const auto& r = rects.front();
-        return QPointF(before.left() + r.left() + r.width() * across, words - m.ascent + r.center().y()).toPoint();
+        return QPointF(place.left() + r.left() + r.width() * across, place.top() + r.center().y()).toPoint();
     }
     void drag(QPoint from, QPoint to, Qt::KeyboardModifiers with = {})
     {
@@ -16740,6 +16737,15 @@ TEST_CASE("a formula's parts: any two points of it take LaTeX that is whole, the
     // \operatorname*: its name upright, without the star
     CHECK(mathSigns("\\operatorname*{arg\\,max}_{x} f", true, 40, 1).size() == mathSigns("\\operatorname{arg\\,max}_{x} f", true, 40, 1).size());
     CHECK(measureMath("\\operatorname*{arg\\,max} f", true, 40, 1).width == doctest::Approx(measureMath("\\operatorname{arg\\,max} f", true, 40, 1).width).epsilon(0.05));
+    // a colour from an operator on, or up to one, moves nothing
+    auto wide = [](const char* tex) { return measureMath(tex, true, 40, 1).width; };
+    for (auto [plain, one, other] : {std::tuple("m(x) - u", "m(x) \\textcolor{blue}{- u}", "\\textcolor{blue}{m(x) -} u"), {"a + b \\cdot c", "a \\textcolor{red}{+ b} \\cdot c", "a + \\textcolor{red}{b \\cdot} c"},
+                                     {"(-x)", "(\\textcolor{red}{-x})", "(\\textcolor{red}{-}x)"}, {"a = b", "a \\textcolor{red}{= b}", "\\textcolor{red}{a =} b"}, {"-x", "\\textcolor{red}{-x}", "\\textcolor{red}{-}x"}}) {
+        CAPTURE(one);
+        CAPTURE(other);
+        CHECK(std::abs(wide(plain) - wide(one)) <= 1);
+        CHECK(std::abs(wide(plain) - wide(other)) <= 1);
+    }
     // what cannot be read is one thing, or none; nothing goes on for ever
     for (auto tex : {"", "}", "{", "\\", "\\left(", "\\begin{aligned} a", "a } b", "\\frac", "^", "_{", "\\end{x}", "\\textcolor", "\\textcolor{red}", "&", "\\right)", "x^", "%"}) {
         CAPTURE(tex);
@@ -17359,4 +17365,88 @@ TEST_CASE("notes: a formula stays one whatever is done to the words selected wit
                     edit->undo();
                 CHECK(ss(documentToNoteHtml(edit->document())) == ss(before));
             }
+}
+
+TEST_CASE("a formula's parts: all of a numerator or a script is that, shown so, also with the pointer a little too far")
+{
+    app();
+    const QString tex = "q \\propto \\exp\\Big(-\\frac{\\|x_t - \\sqrt{a_t}\\, x_{t-1}\\|^2}{2\\beta_t}\\Big) + \\sum_{i=1}^{n} z_i^k + \\underbrace{u / v}_{\\text{mean}} + \\left( r s \\right)";
+    MathParts parts(tex);
+    REQUIRE(parts.locate(true, 34, 1));
+    auto box = [&](const QString& of, int nth = 0) {
+        int at = -1;
+        for (int i = 0; i <= nth; ++i)
+            at = int(tex.indexOf(of, at + 1));
+        REQUIRE(at >= 0);
+        const auto rects = parts.rects({at, at + int(of.size())});
+        REQUIRE(rects.size() == 1);
+        return rects.front();
+    };
+    auto taken = [&](const QPointF& a, const QPointF& b) {
+        const auto one = parts.between(a, b), back = parts.between(b, a);
+        REQUIRE(one.has_value() == back.has_value());
+        CHECK((!one || *one == *back));
+        return one ? ss(parts.copied(*one)) : std::string();
+    };
+    const QString numerator = "\\|x_t - \\sqrt{a_t}\\, x_{t-1}\\|^2", denominator = "2\\beta_t", fraction = "\\frac{" + numerator + "}{" + denominator + "}";
+    const auto over = box(numerator), under = box(denominator), all = box(fraction), two = box("2");
+    // shown where it is, not as all of the fraction
+    CHECK(over.bottom() < under.top());
+    CHECK(over.height() < all.height() * 0.6);
+    CHECK(two.width() < 15);
+    CHECK(two.left() > over.right() - 16);
+    CHECK(box("t-1").height() < over.height() * 0.6);
+    const qreal y = over.center().y(), low = under.center().y();
+    for (qreal before : {1.0, -3.0})
+        for (qreal after : {-1.0, 2.0, 5.0})
+            for (qreal lower : {0.0, over.height() / 2 + 1}) {
+                CAPTURE(after);
+                CAPTURE(lower);
+                CHECK(taken({over.left() + before, y}, {over.right() + after, y + lower}) == ss(numerator));
+            }
+    CHECK(taken({under.left() - 8, low}, {under.right() + 20, low}) == ss(denominator));
+    CHECK(taken({over.left() + 20, y}, {under.center().x(), low}) == ss(fraction));
+    CHECK(taken({all.left() + 2, (over.bottom() + under.top()) / 2}, {all.right() + 2, (over.bottom() + under.top()) / 2 + 1}) == ss(fraction));  // (along its line)
+    CHECK(taken({over.left() + 1, y}, {box("\\Big)").right(), y}) == ss(fraction + "\\Big)"));
+    // the exponent, from either side of it; with what it is at
+    CHECK(taken({two.left() - 1, two.center().y()}, {two.right() + 1, two.center().y()}) == "2");
+    CHECK(taken({two.right() + 4, two.center().y()}, {two.left() - 1, two.center().y()}) == "2");
+    CHECK(taken({two.left() - 12, y}, {two.right() + 1, y}) == "\\|^2");
+    const auto script = box("t-1");
+    CHECK(taken({script.left() - 1, script.center().y()}, {script.right() + 1, script.center().y()}) == "t-1");
+    // what is under a sum, and over it; two scripts at one letter
+    const auto from = box("i=1"), to = box("n", 0);
+    CHECK(taken({from.left() - 3, from.center().y()}, {from.right() + 2, from.center().y()}) == "i=1");
+    CHECK(taken({from.left(), from.center().y()}, {box("\\sum_{i=1}^{n}").right(), box("\\sum_{i=1}^{n}").top() + 2}) == "\\sum_{i=1}^{n}");
+    const auto z = box("z_i^k"), index = box("i", 2), power = box("k", 0);
+    CHECK(taken({index.left() - 1, index.center().y() + 2}, {index.right() + 2, index.center().y() + 2}) == "i");
+    CHECK(taken({z.left(), z.center().y()}, {z.right(), z.center().y()}) == "z_i^k");
+    CHECK(taken({power.left() - 1, power.center().y() - 2}, {power.right() + 2, power.center().y() - 2}) == "k");
+    // over a brace; in brackets, and with one of them
+    const auto mean = box("u / v");
+    CHECK(taken({mean.left() - 1, mean.center().y()}, {mean.right() + 2, mean.bottom() + 1}) == "u / v");
+    const auto inside = box("r s");
+    CHECK(taken({inside.left() - 1, inside.center().y()}, {inside.right() + 1, inside.center().y()}) == "r s");
+    CHECK(taken({inside.left() + 1, inside.center().y()}, {inside.right() + 30, inside.center().y()}) == "\\left( r s \\right)");
+}
+
+TEST_CASE("notes: a numerator at a formula's end is selected with the pointer beside the formula, until a word is passed")
+{
+    for (const QString& after : {QString(), QString(" and words")}) {
+        FormulaNote note("<p>So " + FormulaNote::inLine("y = \\frac{u + v + w}{k}") + after + "</p><p>end</p>");
+        const auto end = note.at("w", 0, 1), start = note.at("u", 0, 0);
+        note.drag(start, end + QPoint(5, 0));
+        CHECK(note.copied() == "$u + v + w$");
+        note.drag(end + QPoint(4, 0), start);
+        CHECK(note.copied() == "$u + v + w$");
+        note.drag(end + QPoint(4, 0), note.at("y", 0, 0));
+        CHECK(note.copied() == "$y = \\frac{u + v + w}{k}$");
+        if (!after.isEmpty()) {
+            note.drag(start, end + QPoint(25, 0));
+            CHECK(note.copied().startsWith("$\\frac{u + v + w}{k}$ a"));
+        } else {  // (nothing there to pass)
+            note.drag(start, end + QPoint(150, 0));
+            CHECK(note.copied() == "$u + v + w$");
+        }
+    }
 }

@@ -25,8 +25,9 @@ public:
 
     // Finds out where each is in the formula's image (see renderMath); false: it cannot be told.
     bool locate(bool display, qreal pixelSize, qreal dpr);
-    // What is selected from one point of the image to another, whichever is first; without a point:
-    // from its start, up to its end. Nothing where no sign is passed.
+    // What is selected from one point of the image to another, whichever is first: what is passed, in
+    // the smallest thing that has it all. Without a point: from its start, up to its end. Nothing
+    // where no sign is passed.
     std::optional<Range> between(std::optional<QPointF> from, std::optional<QPointF> to) const;
     // Where a part is in the image: a rectangle for each of its lines
     std::vector<QRectF> rects(const Range& part) const;
@@ -92,8 +93,11 @@ private:
     void write(int node, Write how, QString& out) const;
     void writeColored(int node, const Range& part, const QString& color, QString& out, Range& at) const;
     QRectF lineOf(int row) const;
-    std::vector<int> pathTo(const QPointF& p) const;
-    std::vector<int> pathToEdge(bool end) const;
+    bool passed(int item, qreal lo, qreal hi) const;
+    std::vector<int> passedIn(int row, qreal lo, qreal hi) const;
+    std::optional<Range> partIn(int node, const QPointF& a, const QPointF& b, bool edge) const;
+    std::optional<Range> partInItem(int item, const QPointF& a, const QPointF& b, bool edge) const;
+    std::optional<Range> partInLines(int table, const QPointF& a, const QPointF& b, bool edge) const;
     Range widened(Range part) const;
     int firstSeen(int node, bool last) const;
 

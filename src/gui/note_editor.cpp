@@ -2309,21 +2309,19 @@ void NoteTextEdit::mouseReleaseEvent(QMouseEvent* e)
     QTextEdit::mouseReleaseEvent(e);
     const bool another = mathPress_ == MathPress::Beside;
     // (formulas after the one that is done now are not where they were)
-    std::vector<QTextCursor*> places{&math};
-    for (auto* p : {&partsFrom_, &partsTo_})
-        if (*p)
-            places.push_back(&(*p)->at);
-    std::vector<int> were;
-    for (auto* p : places)
-        were.push_back(p->isNull() ? -1 : p->selectionStart());
+    int clicked = math.isNull() ? -1 : math.selectionStart();
     const int start = pressedRun_.start, length = document()->characterCount();
     releaseAtMath();
-    for (size_t i = 0; another && i < places.size(); ++i)
-        if (were[i] >= 0) {
-            const int at = were[i] < start ? were[i] : were[i] + document()->characterCount() - length;
-            places[i]->setPosition(std::clamp(at, 0, document()->characterCount() - 1));
-            places[i]->movePosition(QTextCursor::NextCharacter, QTextCursor::KeepAnchor);
+    if (another) {
+        const int longer = document()->characterCount() - length;
+        for (int* at : {&clicked, partsFrom_ ? &partsFrom_->at : nullptr, partsTo_ ? &partsTo_->at : nullptr})
+            if (at && *at >= start)
+                *at += longer;
+        if (clicked >= 0) {
+            math.setPosition(std::clamp(clicked, 0, document()->characterCount() - 1));
+            math.movePosition(QTextCursor::NextCharacter, QTextCursor::KeepAnchor);
         }
+    }
     if (another && dragged && textCursor().hasSelection())
         selectParts();
     if (click) {
