@@ -82,16 +82,28 @@ AppPage {
         topMargin: bar.height
         property real above: topMargin  // (it changes as the device is turned: the top stays in sight)
         onTopMarginChanged: { if (contentY <= 2 - above) contentY = -topMargin; above = topMargin }
-        contentWidth: width
+        // (written in, the page itself goes along to where a wide table's cell is; read, only the table)
+        contentWidth: note.active ? Math.max(width, text.x + note.widest + 20) : width
+        readonly property bool movesSideways: contentX > 1  // (SwipeBack leaves it alone)
+        onContentWidthChanged: if (contentWidth === width) contentX = 0
         contentHeight: Math.max(text.height + 48 + (note.active ? 0 : window.safeBottom), height - topMargin)
         readonly property real gone: contentY + topMargin
         onHeightChanged: if (note.active) follow()  // (the keyboard came)
+        function come(at, along) {  // written in at a place of a table that was moved so far
+            page.edit(at)
+            contentX = Math.min(along, contentWidth - width)
+        }
         function follow() {
             const r = text.cursorRectangle, y = text.y + r.y
             if (y < contentY + bar.height + 12)
                 contentY = Math.max(-topMargin, y - bar.height - 12)
             else if (y + r.height > contentY + height - 16)
                 contentY = y + r.height + 16 - height
+            const left = text.x + r.x
+            if (left < contentX + 16)
+                contentX = Math.max(0, left - 16)
+            else if (left > contentX + width - 24)
+                contentX = Math.max(0, Math.min(left + 24, contentWidth) - width)
         }
         MouseArea {  // under the text: its end
             width: parent.width
@@ -135,6 +147,62 @@ AppPage {
                 text: qsTr("Write something…")
                 color: Theme.faint
                 font.pixelSize: Theme.body
+            }
+        }
+        // A table wider than the screen is moved by a finger, and the text around it stays
+        Repeater {
+            model: note.active ? [] : note.wideTables
+            SwipeBack {
+                id: wide
+                objectName: "wideTable"
+                required property var modelData
+                property real along: 0  // how far
+                property real from: 0
+                readonly property real most: Math.max(0, text.x + modelData.right + 20 - flick.width)
+                readonly property bool movesSideways: along > 1 || glide.running
+                readonly property real dpr: Screen.devicePixelRatio
+                function to(x) { return Math.max(0, Math.min(most, x)) }
+                y: text.y + modelData.y
+                width: flick.width
+                height: modelData.height
+                active: true
+                reach: width
+                ways: along > 1 ? SwipeBack.Either : SwipeBack.Leftwards  // (to the right from its start: the page goes back)
+                onSwipingChanged: if (swiping) { glide.stop(); from = along }
+                onMoved: dx => along = to(from - dx)
+                onEnded: (back, velocity) => {
+                    glide.to = to(along - velocity * 0.25)
+                    glide.duration = Math.min(650, 220 + Math.abs(velocity) * 0.2)
+                    glide.restart()
+                }
+                NumberAnimation { id: glide; target: wide; property: "along"; easing.type: Easing.OutCubic }
+                Rectangle { anchors.fill: parent; visible: wide.along > 0; color: Theme.paper }
+                ShaderEffectSource {  // the text as it is, further along; as much of it as is seen
+                    readonly property real hidden: Math.max(0, flick.contentY - wide.y)
+                    readonly property real place: wide.y + hidden - flick.contentY
+                    visible: wide.along > 0 && height > 0
+                    y: hidden + Math.round(place * wide.dpr) / wide.dpr - place  // (on whole pixels: as sharp)
+                    width: wide.width
+                    height: Math.min(wide.height, flick.contentY + flick.height - wide.y) - hidden
+                    sourceItem: visible ? text : null
+                    sourceRect: Qt.rect(Math.round(wide.along * wide.dpr) / wide.dpr - text.x, wide.modelData.y + hidden, width, height)
+                }
+                MouseArea {
+                    anchors.fill: parent
+                    function there(mouse) { return Qt.point(wide.along + mouse.x - text.x, wide.modelData.y + mouse.y) }
+                    onClicked: mouse => {
+                        glide.stop()
+                        const p = there(mouse), link = text.linkAt(p.x, p.y)
+                        if (link !== "")
+                            window.openAddress(link)
+                    }
+                    onDoubleClicked: mouse => {
+                        if (!note.editable)
+                            return
+                        const p = there(mouse)
+                        flick.come(text.positionAt(p.x, p.y), wide.along)  // (and this is gone)
+                    }
+                }
             }
         }
         T.ScrollIndicator.vertical: Slim {}

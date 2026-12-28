@@ -21,6 +21,7 @@
 #include <QQuickItem>
 #include <QQuickStyle>
 #include <QAbstractTextDocumentLayout>
+#include <QTextTable>
 #include <QQuickTextDocument>
 #include <QQuickWindow>
 #include <QRegularExpression>
@@ -5973,6 +5974,99 @@ TEST_CASE("tools: the time read, by day and by paper")
     tapItem(1);
     CHECK(QTest::qWaitFor([&] { return rig.find("readerPage") != nullptr; }));
     QTest::qWait(500);
+}
+
+TEST_CASE("a table wider than the screen is moved sideways by a finger, the text around it stays; its columns are not squeezed")
+{
+    Rig rig;
+    const std::string formula = "<span class=\"math\">$\\hat{x}_0 = (x_t - \\sigma_t \\hat{\\epsilon}) / \\alpha_t$</span>";
+    std::string html = "<div data-schema-version=\"9\"><p>\u6362\u7b97\u8868\uff1a\u4e0b\u9762\u51e0\u79cd\u7f51\u7edc\u8f93\u51fa\u53ef\u4ee5\u7ebf\u6027\u4e92\u6362\uff1a</p><table><tr><th>\u7f51\u7edc\u8f93\u51fa</th><th>by noise</th><th>by score</th><th>where</th></tr>";
+    for (auto* name : {"\u566a\u58f0", "\u5e72\u51c0\u6570\u636e", "FM velocity", "v-prediction (Salimans and Ho)"})
+        html += std::string("<tr><td>") + name + "</td><td>" + formula + "</td><td>" + formula + "</td><td><a href=\"https://example.org/\">9.5</a></td></tr>";
+    html += "</table><p>After the table.</p><table><tr><td>a</td><td>b</td></tr></table></div>";
+    auto key = jstr(rig.lib.createNote(rig.library, html), "key");
+    const auto kept = noteOf(rig, key);
+    rig.call("openNote", key);
+    REQUIRE(QTest::qWaitFor([&] { return rig.window->findChild<QQuickItem*>("noteText") && !rig.window->property("busy").toBool(); }));
+    auto* text = rig.find("noteText");
+    auto* note = rig.find("notePage")->findChild<NoteEditing*>("noteEditing");
+    REQUIRE(QTest::qWaitFor([&] { return note->wideTables().size() == 1; }));  // (the small one is not)
+    auto* doc = text->property("textDocument").value<QQuickTextDocument*>()->textDocument();
+    auto* table = qobject_cast<QTextTable*>(doc->rootFrame()->childFrames().value(0));
+    REQUIRE(table);
+    auto widthOf = [&](int row, int column) {
+        auto b = table->cellAt(row, column).firstCursorPosition().block();
+        doc->documentLayout()->blockBoundingRect(b);
+        return b.layout()->lineAt(0).width();
+    };
+    CHECK(widthOf(1, 0) >= 100);
+    CHECK(table->cellAt(3, 0).firstCursorPosition().block().layout()->lineCount() == 1);  // (it was a letter wide)
+    QTest::qWait(400);
+    rig.shot("table-wide");
+
+    auto* wide = rig.find("wideTable");
+    REQUIRE(wide);
+    auto drag = [&](int by) {
+        const QPoint at = wide->mapToScene(QPointF(200, wide->height() / 2)).toPoint();
+        rig.drag(at, at + QPoint(by, 1), 12, 150);  // (held before it is let go: no swing)
+        QTest::qWait(700);
+    };
+    const qreal x = text->x();
+    drag(-150);
+    const qreal along = wide->property("along").toReal();
+    CHECK(along > 90);
+    CHECK(text->x() == x);
+    CHECK(text->mapToScene(QPointF()).x() == doctest::Approx(x));  // (what is around it has not moved)
+    rig.shot("table-moved");
+    for (int i = 0; i < 4; ++i)
+        drag(-190);
+    CHECK(wide->property("along").toReal() == doctest::Approx(wide->property("most").toReal()));  // (its end, and no further)
+    rig.shot("table-end");
+    drag(150);
+    CHECK(wide->property("along").toReal() < wide->property("most").toReal() - 60);
+    CHECK(rig.find("notePage") != nullptr);  // (to the right: the table, not the page)
+    for (int i = 0; i < 6; ++i)
+        drag(150);
+    CHECK(wide->property("along").toReal() == 0);
+    // from its start, to the right: the page goes back, as anywhere
+    const QPoint start = wide->mapToScene(QPointF(120, wide->height() / 2)).toPoint();
+    rig.drag(start, start + QPoint(270, 1), 12, 150);
+    REQUIRE(QTest::qWaitFor([&] { return rig.find("notePage") == nullptr; }));
+    CHECK(noteOf(rig, key) == kept);
+    QTest::qWait(400);
+
+    // written in: the cell that is touched, where the table was moved to
+    rig.call("openNote", key);
+    REQUIRE(QTest::qWaitFor([&] { return rig.find("wideTable") && !rig.window->property("busy").toBool(); }));
+    QTest::qWait(500);
+    text = rig.find("noteText");
+    note = rig.find("notePage")->findChild<NoteEditing*>("noteEditing");
+    wide = rig.find("wideTable");
+    doc = text->property("textDocument").value<QQuickTextDocument*>()->textDocument();
+    table = qobject_cast<QTextTable*>(doc->rootFrame()->childFrames().value(0));
+    for (int i = 0; i < 4; ++i)
+        drag(-190);
+    REQUIRE(wide->property("along").toReal() > 100);
+    const int cell = table->cellAt(2, 3).firstCursorPosition().position();
+    const auto place = text->property("x").toReal() + doc->documentLayout()->frameBoundingRect(table).right() - 30 - wide->property("along").toReal();
+    const QPoint at = wide->mapToScene(QPointF(place, doc->documentLayout()->blockBoundingRect(doc->findBlock(cell)).center().y() -
+                                                          note->wideTables()[0].toMap()["y"].toReal())).toPoint();
+    rig.touch(at);
+    QTest::qWait(60);
+    rig.touch(at);
+    REQUIRE(QTest::qWaitFor([&] { return note->property("active").toBool() && text->hasActiveFocus(); }));
+    const int now = text->property("cursorPosition").toInt();
+    CHECK(now >= cell);
+    CHECK(now <= table->cellAt(2, 3).lastPosition());
+    QTest::qWait(300);
+    const qreal caret = text->mapToScene(text->property("cursorRectangle").toRectF().topLeft()).x();
+    CHECK(caret > 0);  // (in sight)
+    CHECK(caret < rig.window->width());
+    rig.shot("table-written");
+    commit(rig, "!");
+    note->save();
+    CHECK(noteOf(rig, key).find("width") == std::string::npos);
+    CHECK(noteOf(rig, key) != kept);
 }
 
 TEST_CASE("a note's lines are as high with Chinese in them as without")

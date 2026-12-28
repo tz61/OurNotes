@@ -51,6 +51,7 @@ constexpr int kTryAgain = 4000;         // ... after one that failed
 constexpr size_t kUndone = 50;
 constexpr int kLargestPicture = 2000;   // pixels: a photo is put in no larger
 constexpr qreal kBelow = 7, kAboveHeading = 16;
+constexpr qreal kColumn = 112;  // the least of a table's column that has as much to say
 constexpr qreal kIndent = 28;  // of a list (Qt's own, 40, is much of a phone's line)
 
 // The room around paragraphs on a phone (not part of the note: it is not saved)
@@ -67,6 +68,9 @@ NoteEditing::NoteEditing(QObject* parent) : QObject(parent)
     saving_.setSingleShot(true);
     saving_.setInterval(kSaveAfter);
     connect(&saving_, &QTimer::timeout, this, &NoteEditing::save);
+    tables_.setSingleShot(true);
+    tables_.setInterval(0);
+    connect(&tables_, &QTimer::timeout, this, &NoteEditing::lookAtTables);
     if (auto* ctx = AppContext::tryGet())
         connect(ctx, &AppContext::changed, this, [this](qint64, const QString& type) {
             if (type == "item" || type == "*")
@@ -102,6 +106,8 @@ void NoteEditing::setTarget(QQuickItem* item)
         connect(doc, &QTextDocument::redoAvailable, this, &NoteEditing::undoable);
         connect(item, SIGNAL(cursorPositionChanged()), this, SLOT(cursorMoved()));
         connect(item, SIGNAL(selectedTextChanged()), this, SLOT(cursorMoved()));
+        connect(item, &QQuickItem::widthChanged, &tables_, qOverload<>(&QTimer::start));
+        connect(doc->documentLayout(), &QAbstractTextDocumentLayout::documentSizeChanged, &tables_, qOverload<>(&QTimer::start));
         auto* images = gui::FittedImageHandler::install(doc, doc);
         images->setQuick(true);
         images->setColorSource([this] { return gui::formulaColor(ink_); });
@@ -304,6 +310,8 @@ void NoteEditing::load(bool force)
     doc->clearUndoRedoStacks();
     doc->setModified(false);
     --busy_;
+    fittedTo_ = 0;
+    tables_.start();
     held_.reset();
     inner_.clear();
     undone_.clear();
@@ -324,6 +332,50 @@ void NoteEditing::load(bool force)
     }
     target_->setProperty("cursorPosition", std::min(at, doc->characterCount() - 1));
     emit moved();
+}
+
+// Once the text is laid out: which tables are wider than its lines. Their columns are fitted to
+// the width first, while nothing has been written that could be undone.
+void NoteEditing::lookAtTables()
+{
+    auto* doc = document();
+    if (!doc || target_->width() <= 0)
+        return;
+    QVariantList wide;
+    qreal widest = 0;
+    const qreal width = target_->width();
+    const auto frames = doc->rootFrame()->childFrames();
+    if (!frames.isEmpty()) {
+        if (fittedTo_ != width && !active_ && !doc->isUndoAvailable() && !doc->isRedoAvailable()) {
+            ++busy_;
+            const bool modified = doc->isModified();
+            if (gui::fitNoteTables(doc, width, kColumn))
+                doc->clearUndoRedoStacks();
+            doc->setModified(modified);
+            --busy_;
+            fittedTo_ = width;
+        }
+        for (auto* frame : frames) {
+            auto* table = qobject_cast<QTextTable*>(frame);
+            if (!table)
+                continue;
+            // (where Qt has it is where its first cell's words begin; its size has the room around it)
+            const auto f = table->format();
+            const auto first = doc->documentLayout()->blockBoundingRect(table->cellAt(0, 0).firstCursorPosition().block());
+            const auto size = doc->documentLayout()->frameBoundingRect(table).size();
+            const qreal in = f.cellPadding() + f.border() + 0.5;
+            const QRectF r(first.left() - in, first.top() - in, size.width(), size.height() - f.topMargin() - f.bottomMargin());
+            if (r.right() <= width + 1)
+                continue;
+            wide << QVariantMap{{"y", r.top()}, {"height", r.height()}, {"right", r.right()}};
+            widest = std::max(widest, r.right());
+        }
+    }
+    if (wide == wideTables_)
+        return;
+    wideTables_ = wide;
+    widest_ = widest;
+    emit tablesChanged();
 }
 
 void NoteEditing::dressTables()

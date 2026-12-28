@@ -54,6 +54,9 @@ class NoteEditing : public QObject {
     Q_PROPERTY(QString link READ link NOTIFY moved)  // that the cursor is in; empty: none
     Q_PROPERTY(bool canUndo READ canUndo NOTIFY undoable)
     Q_PROPERTY(bool canRedo READ canRedo NOTIFY undoable)
+    // Tables wider than the lines, each {y, height, right} in the text; and how far the text goes
+    Q_PROPERTY(QVariantList wideTables READ wideTables NOTIFY tablesChanged)
+    Q_PROPERTY(qreal widest READ widest NOTIFY tablesChanged)
 public:
     explicit NoteEditing(QObject* parent = nullptr);
     ~NoteEditing() override;
@@ -74,6 +77,8 @@ public:
     int list() const;
     bool quote() const { return cursor().blockFormat().leftMargin() >= 20 && !cursor().currentList(); }
 
+    QVariantList wideTables() const { return wideTables_; }
+    qreal widest() const { return widest_; }
     bool canUndo() const;
     bool canRedo() const;
     Q_INVOKABLE void undo();  // (not the TextEdit's own: a word typed is one step)
@@ -102,6 +107,7 @@ signals:
     void activeChanged();
     void moved();
     void undoable();
+    void tablesChanged();
     void failed(const QString& message);
     void gone();  // it is deleted, or in the trash
 
@@ -118,6 +124,7 @@ private:
     void changed();
     void count();
     void settle();  // after what was typed
+    void lookAtTables();
     void dressTyped(int length);  // in what was chosen for it
     std::vector<QTextCharFormat> formatsOf(int from, int to) const;
     std::vector<QTextCharFormat> formatsFor(const QString& text, const QString& was, const std::vector<QTextCharFormat>& formats,
@@ -170,6 +177,9 @@ private:
     int undoneTo_ = -1;         // (what is above is redone, or replaced by the next change)
     int typedSteps_ = -1, typedTo_ = -1;  // after what was typed last
     bool typedAway_ = false;    // (that was a deletion)
+    QTimer tables_;
+    QVariantList wideTables_;
+    qreal widest_ = 0, fittedTo_ = 0;
     QTimer saving_;
     bool unsaved_ = false;  // (saving failed: said once)
     bool behind_ = false;   // changed elsewhere while the keyboard held a word: loaded once it is back

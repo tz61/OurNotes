@@ -359,6 +359,92 @@ void styleNoteTables(QTextDocument* doc)
         styleNoteTable(t);
 }
 
+namespace {
+
+// What a column's cells have: as it is laid out, on one line, and what cannot be broken
+struct ColumnNeed {
+    qreal now = 0, whole = 0, unbroken = 0;
+};
+
+std::vector<ColumnNeed> columnNeeds(QTextTable* table)
+{
+    auto* doc = table->document();
+    auto* layout = doc->documentLayout();
+    std::vector<ColumnNeed> out(table->columns());
+    for (int r = 0; r < table->rows(); ++r)
+        for (int c = 0; c < table->columns(); ++c) {
+            const auto cell = table->cellAt(r, c);
+            if (cell.row() != r || cell.column() != c || cell.columnSpan() > 1)
+                continue;
+            auto& need = out[c];
+            for (auto block = cell.firstCursorPosition().block(); block.isValid() && block.position() <= cell.lastPosition(); block = block.next()) {
+                layout->blockBoundingRect(block);  // (laid out)
+                const auto* lines = block.layout();
+                const qreal aside = block.blockFormat().leftMargin() + (block.textList() ? doc->indentWidth() * block.textList()->format().indent() : 0);
+                qreal line = 0;
+                for (int i = 0; i < lines->lineCount(); ++i) {
+                    const auto l = lines->lineAt(i);
+                    need.now = need.now ? std::min(need.now, l.width() + aside) : l.width() + aside;
+                    line += l.naturalTextWidth();
+                    need.whole = std::max(need.whole, line + aside);
+                    if (const int end = l.textStart() + l.textLength(); end > 0 && end <= block.text().size() && block.text()[end - 1] == QChar::LineSeparator)
+                        line = 0;
+                }
+                for (auto it = block.begin(); !it.atEnd(); ++it) {
+                    const auto f = it.fragment().charFormat();
+                    if (!f.isImageFormat())
+                        continue;
+                    if (auto* object = layout->handlerForObject(QTextFormat::ImageObject))
+                        need.unbroken = std::max(need.unbroken, object->intrinsicSize(doc, it.fragment().position(), f).width() + aside);
+                }
+            }
+        }
+    return out;
+}
+
+} // namespace
+
+bool fitNoteTables(QTextDocument* doc, qreal width, qreal least)
+{
+    bool changed = false;
+    for (auto* frame : doc->rootFrame()->childFrames()) {
+        auto* table = qobject_cast<QTextTable*>(frame);
+        if (!table)
+            continue;
+        auto f = table->format();
+        if (!f.columnWidthConstraints().isEmpty()) {  // (for another width: as Qt has them first)
+            f.clearColumnWidthConstraints();
+            table->setFormat(f);
+            changed = true;
+        }
+        doc->documentLayout()->documentSize();
+        const auto needs = columnNeeds(table);
+        const qreal around = 2 * f.cellPadding() + f.border();
+        qreal whole = 0, sum = 0;
+        std::vector<qreal> widths;
+        bool squeezed = false;
+        for (auto& n : needs) {
+            const qreal want = std::max(n.unbroken, std::min(n.whole, least));
+            squeezed = squeezed || n.now < want - 1;
+            widths.push_back(std::ceil(want + around) + 1);
+            sum += widths.back();
+            whole += n.whole + around;
+        }
+        if (!squeezed)
+            continue;
+        if (sum < width && whole > sum)  // the rest to those that have more to say
+            for (size_t c = 0; c < needs.size(); ++c)
+                widths[c] += std::floor((width - sum - 2) * std::max<qreal>(0, needs[c].whole + around - widths[c]) / whole);
+        QList<QTextLength> columns;
+        for (qreal w : widths)
+            columns << QTextLength(QTextLength::FixedLength, w);
+        f.setColumnWidthConstraints(columns);
+        table->setFormat(f);
+        changed = true;
+    }
+    return changed;
+}
+
 QString noteHtmlForEditor(const QString& rawHtml, int64_t libraryId, QTextDocument* doc)
 {
     QString html = tableHeadersForEditor(mathMarkupToImages(rawHtml));
