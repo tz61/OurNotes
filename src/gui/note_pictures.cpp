@@ -583,6 +583,13 @@ void NoteTextEdit::centre()
     // (made narrower before it is shown, Qt lays the text out as wide as it was)
     if (lineWrapMode() == WidgetWidth && document()->textWidth() != viewport()->width())
         document()->setTextWidth(viewport()->width());
+    fitTables();
+}
+
+void NoteTextEdit::fitTables()
+{
+    if (lineWrapMode() == WidgetWidth)
+        fitTableColumns(document(), document()->textWidth() - 2 * document()->documentMargin());
 }
 
 void NoteTextEdit::paintEvent(QPaintEvent* e)

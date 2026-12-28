@@ -4483,6 +4483,60 @@ TEST_CASE("notes: no line begins with the comma or full stop of the formula befo
     CHECK(kept < 60);  // (a formula wider than the note)
 }
 
+TEST_CASE("notes: a table's words are whole while there is room, in a pane of any width; nothing to undo or save for that")
+{
+    app();
+    Env env;
+    const std::string body = "<div data-schema-version=\"9\"><p>x</p><table><tr><th align=\"left\"></th><th align=\"left\">训练目标</th><th align=\"left\">采样方程</th><th align=\"left\">一步的操作</th></tr>"
+                             "<tr><td>DDPM</td><td><span class=\"math\">$\\epsilon$</span>（<span class=\"math\">$L_{\\text{simple}}$</span>）</td><td>reverse SDE（ancestral）</td>"
+                             "<td>先算 <span class=\"math\">$\\hat x_0$</span>，再按 <span class=\"math\">$t'$</span> 重新混合；等于坐标下的 Euler 步</td></tr></table><p>after</p></div>";
+    auto key = jstr(env.library.createNote(env.lib, body), "key");
+    NoteEditor editor;
+    editor.setNote(env.lib, qs(key));
+    editor.show();
+    auto* edit = editor.findChild<NoteTextEdit*>();
+    auto broken = [&] {
+        QStringList out;
+        for (auto block = edit->document()->begin(); block.isValid(); block = block.next())
+            for (int i = 1; i < block.layout()->lineCount(); ++i) {
+                const int at = block.layout()->lineAt(i).textStart();
+                const auto text = block.text();
+                if (text[at - 1].unicode() < 128 && text[at - 1].isLetter() && text[at].unicode() < 128 && text[at].isLetter())
+                    out << text.mid(at - 4, 8);
+            }
+        return ss(out.join(" "));
+    };
+    auto* doc = edit->document();
+    auto* table = qobject_cast<QTextTable*>(doc->rootFrame()->childFrames().first());
+    for (int width = 330; width < 900; width += 7) {
+        CAPTURE(width);
+        editor.resize(width, 600);
+        QApplication::processEvents();
+        CHECK(broken() == "");
+        CHECK(doc->documentLayout()->frameBoundingRect(table).width() <= doc->textWidth() - doc->documentMargin() + 1);
+    }
+    CHECK_FALSE(doc->isUndoAvailable());
+    CHECK_FALSE(doc->isModified());
+    CHECK(ss(documentToNoteHtml(doc)) == body);
+    // written in: its columns follow, one step to undo, and what was undone can be done again
+    editor.resize(420, 600);
+    auto c = table->cellAt(1, 0).lastCursorPosition();
+    edit->setTextCursor(c);
+    edit->setFocus();
+    QTest::keyClicks(edit, " sampler");
+    QApplication::processEvents();
+    CHECK(broken() == "");
+    const auto written = documentToNoteHtml(doc);
+    edit->undo();
+    QApplication::processEvents();
+    editor.resize(700, 600);
+    QApplication::processEvents();
+    CHECK(ss(documentToNoteHtml(doc)) == body);
+    REQUIRE(doc->isRedoAvailable());
+    edit->redo();
+    CHECK(documentToNoteHtml(doc) == written);
+}
+
 TEST_CASE("notes: anything done to a note, in any order: what is saved opens as it was, and undone it is as at first")
 {
     // (OURNOTES_NOTE_SEEDS: how many, from which on: "2000 1"; some steps told with OURNOTES_NOTE_STEPS)

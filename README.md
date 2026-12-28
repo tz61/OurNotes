@@ -108,8 +108,14 @@ Windows, with an app for Android, iPhone and iPad to read, annotate, write notes
   then the day's sessions, and what was read most in 30 days (a double-click opens it). The
   sessions are kept in your own library, never a group's, and synced with it, so those of every
   computer, phone and tablet add up, and each shows them all ([format](docs/sync-protocol.md#reading-time)).
-- **Notes** — rich-text notes (headings, lists, quotes, links, colours, pasted images)
-  saved as Zotero-compatible note HTML; add selected text or annotations to a note. A
+- **Notes** — rich-text notes (headings, lists, quotes, code, tables, links, colours, pictures)
+  saved as Zotero-compatible note HTML; add selected text or annotations to a note. A note is
+  a page: its lines no longer than is easy to read, in the middle of a wide window, with its
+  contents beside it when it has three headings or more (the button in the bar hides them).
+  The bar has a button for each thing and wraps in a narrow pane; the table button takes the
+  number of rows and columns from the squares the mouse goes over. Code, inline or as a
+  block (Ctrl+E), stands on a grey ground, a quote beside a line. A comma or full stop after a formula stays on
+  its line, and a table's columns are divided so that words are not broken while there is room. A
   change made elsewhere to an open note (a sync, `ournotes-cli`, a chat) is shown at once,
   and Ctrl+Z takes it back while the note stays open. Text pasted from a web page, a chat
   or another program takes the note's own font, size and colours; bold, italic, links,
@@ -149,7 +155,8 @@ Windows, with an app for Android, iPhone and iPad to read, annotate, write notes
   markup). A table is typed as in Markdown: a row of cells between `|`s, a `|---|---|`
   row under it, then Enter; Tab and Enter go from cell to cell (and add rows), the
   context menu adds and deletes rows and columns, and Markdown tables pasted in are
-  tables too. Backspace at the start of a heading shows its `## ` to change the level;
+  tables too. Delete and Backspace stop at the edges of a cell and of a table; an empty line
+  beside a table goes with either. Backspace at the start of a heading shows its `## ` to change the level;
   leaving the line makes it a heading again. Ctrl+F in a note finds in it, in a bar at
   the bottom of the note (with the same history, Tab and Aa as the search; Esc closes it). Each note view has its own text size (− / +, Ctrl+wheel), starting at the
   size set in Preferences.
@@ -381,7 +388,10 @@ certificate*). A PDF is downloaded when it is first opened and stays on the devi
   browser or a file manager. An item's title, authors and other fields, its tags and its
   collections are changed on its page.
 - Notes, written there too: headings, lists, quotes, pictures, links and formulas, which are
-  drawn as they are typed (`$…$`), saved as the desktop saves them (with its tables).
+  drawn as they are typed (`$…$`), saved as the desktop saves them (with its tables and code).
+  Markdown pasted in becomes what it stands for. A button at the top of a note shows its contents,
+  *Find in Note* is in its menu, two taps on a word begin to write there, and a table or code wider than the
+  screen is moved sideways by a finger while the text around it stays.
 - PDFs: scroll, pinch to zoom, find (with which place it is of how many), contents, all pages at a glance, links, dark pages, the
   paper as bright as you like it, a selected sentence translated (by Google with the key your server has, if you give it one, or by the
   device itself on iOS 18 and later; into which language is in *Settings*). A held word is selected, and more as the finger goes on. Two taps make the column under them as wide as the screen, and

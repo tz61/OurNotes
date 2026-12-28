@@ -2,9 +2,11 @@
 
 #include "gui/note_text.h"
 
+#include <QFontMetricsF>
 #include <QImage>
 #include <QRegularExpression>
 #include <QTextBlock>
+#include <QTextBoundaryFinder>
 #include <QTextDocument>
 #include <QTextFrame>
 #include <QTextList>
@@ -13,12 +15,14 @@
 
 #include <algorithm>
 #include <functional>
+#include <numeric>
 #include <optional>
 #include <vector>
 
 #include "gui/app_context.h"
 #include "gui/common.h"
 #include "gui/math_render.h"
+#include "gui/note_layout.h"
 #include "gui/rich_text_images.h"
 
 namespace {
@@ -194,6 +198,8 @@ QString tableHeadersForEditor(const QString& html)
     return out + html.mid(last);
 }
 
+constexpr qreal kTablePadding = 6;
+
 void styleNoteTable(QTextTable* table)
 {
     auto f = table->format();
@@ -206,7 +212,8 @@ void styleNoteTable(QTextTable* table)
     want.setBorderBrush(line.isValid() ? line : desk.isValid() ? desk : QColor(150, 150, 150));
     want.setBorderCollapse(true);
     want.setCellSpacing(0);
-    want.setCellPadding(line.isValid() ? 7 : 6);
+    if (line.isValid() || f.columnWidthConstraints().isEmpty())  // (else as fitTableColumns has it)
+        want.setCellPadding(line.isValid() ? 7 : kTablePadding);
     want.setTopMargin(8);
     want.setBottomMargin(line.isValid() ? 14 : 8);
     if (want != f)
@@ -399,8 +406,39 @@ namespace {
 
 // What a column's cells have: as it is laid out, on one line, and what cannot be broken
 struct ColumnNeed {
-    qreal now = 0, whole = 0, unbroken = 0;
+    qreal now = 0, whole = 0, unbroken = 0, word = 0;
 };
+
+constexpr qreal kLongestWord = 180;  // (an address is broken)
+
+// The longest word of a paragraph; in Chinese, a character with the marks that go with it. A
+// formula is one as well.
+qreal longestWord(QTextDocument* doc, const QTextBlock& block)
+{
+    auto* pictures = doc->documentLayout()->handlerForObject(QTextFormat::ImageObject);
+    const QString text = block.text();
+    qreal longest = 0, word = 0;
+    QTextBoundaryFinder ends(QTextBoundaryFinder::Line, text);
+    for (auto it = block.begin(); !it.atEnd(); ++it) {
+        const auto fragment = it.fragment();
+        const QFontMetricsF font(fragment.charFormat().font());
+        const int from = fragment.position() - block.position(), to = from + fragment.length();
+        for (int at = from; at < to;) {
+            ends.setPosition(at);
+            const int next = int(ends.toNextBoundary());
+            const int end = next < 0 ? to : std::min(next, to);
+            if (!fragment.charFormat().isImageFormat())
+                word += font.horizontalAdvance(text.mid(at, end - at).trimmed());
+            else if (pictures)
+                word += (end - at) * pictures->intrinsicSize(doc, block.position() + at, fragment.charFormat()).width();
+            longest = std::max(longest, word);
+            if (end == next)
+                word = 0;
+            at = end;
+        }
+    }
+    return longest;
+}
 
 std::vector<ColumnNeed> columnNeeds(QTextTable* table)
 {
@@ -416,6 +454,7 @@ std::vector<ColumnNeed> columnNeeds(QTextTable* table)
             for (auto block = cell.firstCursorPosition().block(); block.isValid() && block.position() <= cell.lastPosition(); block = block.next()) {
                 layout->blockBoundingRect(block);  // (laid out)
                 const auto* lines = block.layout();
+                need.word = std::max(need.word, longestWord(doc, block));
                 const qreal aside = block.blockFormat().leftMargin() + (block.textList() ? doc->indentWidth() * block.textList()->format().indent() : 0);
                 qreal line = 0;
                 for (int i = 0; i < lines->lineCount(); ++i) {
@@ -440,6 +479,60 @@ std::vector<ColumnNeed> columnNeeds(QTextTable* table)
 
 } // namespace
 
+bool fitTableColumns(QTextDocument* doc, qreal width)
+{
+    std::vector<std::pair<QTextTable*, QTextTableFormat>> changed;
+    for (auto* frame : doc->rootFrame()->childFrames()) {
+        auto* table = qobject_cast<QTextTable*>(frame);
+        if (!table)
+            continue;
+        auto f = table->format();
+        const auto needs = columnNeeds(table);
+        const qreal room = width - f.border() - 2;
+        auto sum = [](const std::vector<qreal>& widths) { return std::accumulate(widths.begin(), widths.end(), 0.0); };
+        std::vector<qreal> whole, words, formulas;
+        for (const qreal padding : {kTablePadding, kTablePadding / 2}) {  // (where it is narrow, less room in them)
+            f.setCellPadding(padding);
+            auto with = [&](qreal w) { return std::ceil(w + 2 * padding + f.border()) + 1; };
+            whole.clear(), words.clear(), formulas.clear();
+            for (auto& need : needs) {
+                whole.push_back(with(std::max(need.whole, need.unbroken)));
+                words.push_back(with(std::max(need.unbroken, std::min(need.word, kLongestWord))));
+                formulas.push_back(with(std::max<qreal>(8, need.unbroken)));
+            }
+            if (sum(words) < room)
+                break;
+        }
+        std::vector<qreal> widths;
+        if (sum(whole) > room && sum(words) < room) {  // the rest to those that have more to say
+            const qreal least = sum(words), more = sum(whole) - least;
+            for (size_t c = 0; c < words.size(); ++c)
+                widths.push_back(words[c] + std::floor((room - least) * (whole[c] - words[c]) / more));
+        } else if (sum(whole) > room) {  // the narrow ones as they need, the others alike, none less than its formulas
+            auto at = [&](qreal most) {
+                std::vector<qreal> out;
+                for (size_t c = 0; c < words.size(); ++c)
+                    out.push_back(std::max(formulas[c], std::min(words[c], most)));
+                return out;
+            };
+            qreal low = 0, high = room;
+            for (int i = 0; i < 24; ++i) {
+                const qreal most = (low + high) / 2;
+                (sum(at(most)) <= room ? low : high) = most;
+            }
+            widths = at(std::floor(low));
+        }
+        QList<QTextLength> columns;
+        for (qreal w : widths)
+            columns << QTextLength(QTextLength::FixedLength, w);
+        if (columns == table->format().columnWidthConstraints() && f.cellPadding() == table->format().cellPadding())
+            continue;
+        columns.isEmpty() ? f.clearColumnWidthConstraints() : f.setColumnWidthConstraints(columns);
+        changed.push_back({table, f});
+    }
+    return setFormatsQuietly(doc, changed);
+}
+
 bool fitNoteTables(QTextDocument* doc, qreal width, qreal least)
 {
     bool changed = false;
@@ -460,7 +553,7 @@ bool fitNoteTables(QTextDocument* doc, qreal width, qreal least)
         std::vector<qreal> widths;
         bool squeezed = false;
         for (auto& n : needs) {
-            const qreal want = std::max(n.unbroken, std::min(n.whole, least));
+            const qreal want = std::max({n.unbroken, std::min(n.word, kLongestWord), std::min(n.whole, least)});
             squeezed = squeezed || n.now < want - 1;
             widths.push_back(std::ceil(want + around) + 1);
             sum += widths.back();

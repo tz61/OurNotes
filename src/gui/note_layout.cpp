@@ -4,8 +4,12 @@
 #include <QPointer>
 #include <QTextBlock>
 #include <QTextDocument>
+#include <QTextTable>
+
+#include <algorithm>
 
 #ifdef OURNOTES_QT_PRIVATE
+#include <private/qtextdocument_p.h>
 #include <private/qtextdocumentlayout_p.h>
 #include <private/qtextengine_p.h>
 #endif
@@ -102,6 +106,27 @@ private:
 
 } // namespace
 #endif
+
+bool setFormatsQuietly(QTextDocument* doc, const std::vector<std::pair<QTextTable*, QTextTableFormat>>& tables)
+{
+#ifdef OURNOTES_QT_PRIVATE
+    if (tables.empty())
+        return false;
+    auto* formats = QTextDocumentPrivate::get(doc)->formatCollection();
+    int from = doc->characterCount(), to = 0;
+    for (auto& [table, format] : tables) {
+        formats->setObjectFormatIndex(table->objectIndex(), formats->indexForFormat(format));
+        from = std::min(from, table->firstPosition());
+        to = std::max(to, table->lastPosition());
+    }
+    doc->markContentsDirty(from, to - from);  // (laid out once for all of them)
+    return true;
+#else
+    Q_UNUSED(doc);
+    Q_UNUSED(tables);
+    return false;
+#endif
+}
 
 void useNoteLayout(QTextDocument* doc, FittedImageHandler* formulas)
 {

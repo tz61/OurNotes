@@ -120,6 +120,9 @@ NoteTextEdit::NoteTextEdit(QWidget* parent) : QTextEdit(parent)
         if (runs.size() == 1 && (from < runs.front().start || from + added > runs.front().end))
             session_.undoSteps = -1;
     });
+    tablesTimer_.setSingleShot(true);
+    connect(&tablesTimer_, &QTimer::timeout, this, &NoteTextEdit::fitTables);
+    connect(doc, &QTextDocument::contentsChanged, &tablesTimer_, qOverload<>(&QTimer::start));
     connect(verticalScrollBar(), &QScrollBar::valueChanged, this, &NoteTextEdit::updateMathPreview);
     setUpPictures();
     if (auto* ctx = AppContext::tryGet())
@@ -622,6 +625,7 @@ void NoteTextEdit::prepareDocument()
     preview_->hide();
     ++internal_;
     prepareNote(document());
+    fitTables();
     --internal_;
     adaptColors();
 }
@@ -1456,6 +1460,8 @@ int NoteTextEdit::formulaKey(const QKeyEvent* e) const
 // surrounding shortcut does not take it.
 bool NoteTextEdit::event(QEvent* e)
 {
+    if (e->type() == QEvent::Resize)
+        centre();  // (the margins first: the text is laid out once, not with the old ones as well)
     // A tooltip of the note's text (a title= in a synced note's HTML, a formula's source),
     // which comes here when the note itself has none to show: as it is. Qt showed it as rich
     // text, which reads the files its <img> tags name, not through this note's loadResource.

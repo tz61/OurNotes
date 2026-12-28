@@ -46,6 +46,9 @@ void styleNoteTables(QTextDocument* doc);
 // what it needs, and the table is as much wider than the lines as it takes. (Not in the note as it
 // is saved.) True: a table was changed.
 bool fitNoteTables(QTextDocument* doc, qreal width, qreal least);
+// The same for lines that cannot be left: no wider than they are, and no word broken while there is
+// room. No step to undo, and no change of the note.
+bool fitTableColumns(QTextDocument* doc, qreal width);
 // A caption's text: smaller and gray (kCaptionProperty).
 QTextCharFormat captionCharFormat();
 // The block made a caption, or a paragraph again (its text as the paragraph's); and the

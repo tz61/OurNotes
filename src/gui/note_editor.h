@@ -166,6 +166,8 @@ private:
     void drawMarks(QPainter& p, const QRect& area) const;  // under the text (see note_marks.h)
     // In a wide window the lines are no longer than can be read, in the middle
     void centre();
+    void fitTables();  // their columns, to the width there is
+    QTimer tablesTimer_;
 
     // pictures (note_pictures.cpp)
     void setUpPictures();
