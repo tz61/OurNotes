@@ -247,7 +247,7 @@ Reading (always offered):
 | `read_text` | a PDF's text by section or pages, without the references if wanted; an arXiv paper's LaTeX by section; a note |
 | `view_page` | a PDF's page, or a part of it, as a picture with its annotations: figures, tables, scanned pages |
 | `get_annotations` | your highlights, underlines, notes and drawings in an item's PDFs |
-| `reading_time` | how long you read PDFs on your devices, by day and by paper; with `sessions`, when and on which |
+| `reading_time` | how long you read PDFs and notes on your devices, by day and by paper; with `sessions`, when and on which |
 | `list_tags`, `get_related` | tags; the items marked as related |
 | `format_citations` | a bibliography or in-text citations in a style (APA, IEEE, ...) |
 | `export_items` | BibTeX, RIS or CSL JSON |

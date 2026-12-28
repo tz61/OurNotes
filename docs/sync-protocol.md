@@ -39,7 +39,7 @@ its file; uploading a file for an item that is a tombstone is refused (409).
 
 ### Reading time
 
-The app keeps the time PDFs were read as `setting` objects of the user's own
+The app keeps the time PDFs and notes were read as `setting` objects of the user's own
 library (the first of type `user`, never a group's, whose members would see
 them), one for each day and computer: `readingLog_<YYYYMMDD>_<device>`, the date
 being the local date the sessions started on and `device` an id the computer
@@ -54,10 +54,12 @@ made for itself. Only that computer writes its records, so they never conflict.
 ```
 
 `library` is the uid of the PDF's library, `item` its top-level item and `title`
-its title at the time. A session going on is written every few minutes and when
+its title at the time. For a note (from 0.3.12 on) `attachment` is the note, and
+the session has `"type": "note"`; `item` is the item the note is under, or the
+note itself. A session going on is written every few minutes and when
 it ends, each time in place of itself (the same `start` and `attachment`). A
 session counts from the first input to the last before a pause (2 minutes unless
-set otherwise), with the app in front and a PDF shown.
+set otherwise), with the app in front and a PDF or a note shown.
 
 ## Client algorithm
 

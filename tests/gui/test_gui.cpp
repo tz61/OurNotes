@@ -13358,6 +13358,64 @@ TEST_CASE("reading time: the user's input counts, typing through an input method
     CHECK(timer.reading());
 }
 
+TEST_CASE("reading time: a note's tab counts, and one written in beside the library; one passed by in the list does not")
+{
+    app();
+    Env env;
+    auto parent = jstr(env.library.createItem(env.lib, Json{{"itemType", "journalArticle"}, {"title", "Paper"}}), "key");
+    auto child = jstr(env.library.createNote(env.lib, "<p>On the paper</p>", parent), "key");
+    auto alone = jstr(env.library.createNote(env.lib, "<p>Plan</p>"), "key");
+    MainWindow window;
+    window.resize(1400, 800);
+    window.show();
+    window.activateWindow();
+    REQUIRE(QTest::qWaitFor([&] { return QApplication::activeWindow() == &window && qApp->applicationState() == Qt::ApplicationActive; }));
+    auto* timer = window.findChild<ReadingTimer*>();
+    REQUIRE(timer);
+    int64_t now = QDateTime::currentMSecsSinceEpoch();
+    timer->clock = [&] { return now; };
+    timer->activity();
+    CHECK_FALSE(timer->reading());  // (the library)
+
+    window.openNote(env.lib, qs(alone));
+    timer->activity();
+    REQUIRE(timer->reading());
+    CHECK(timer->session()->note);
+    CHECK(timer->session()->attachment == alone);
+    CHECK(timer->session()->item == alone);
+    CHECK(timer->session()->title == "Plan");
+    now += 30'000;
+    timer->activity();
+
+    auto* tabs = window.findChild<QTabWidget*>("mainTabs");
+    tabs->setCurrentIndex(0);
+    window.selectItem(qs(child));
+    QApplication::processEvents();
+    now += 2'000;
+    timer->activity();
+    CHECK_FALSE(timer->reading());  // (seen beside the list, not read)
+    NoteEditor* beside = nullptr;
+    for (auto* e : window.findChildren<NoteEditor*>())
+        if (e->key() == qs(child) && e->isVisible())
+            beside = e;
+    REQUIRE(beside);
+    beside->focusEditor();
+    timer->activity();
+    REQUIRE(timer->reading());
+    CHECK(timer->session()->attachment == child);
+    CHECK(timer->session()->item == parent);  // (the paper's time)
+    CHECK(timer->session()->title == "On the paper");
+    now += 20'000;
+    timer->activity();
+    timer->stop();
+    auto s = writtenSessions(env);
+    REQUIRE(s.size() == 2);
+    CHECK(s[0].seconds() >= 30);  // (up to the tab left, or the look after it)
+    CHECK(s[0].seconds() <= 32);
+    CHECK(s[1].note);
+    CHECK(s[1].seconds() == 20);
+}
+
 TEST_CASE("reading time: today's at the right of the status bar; the window has the days, a day's sessions, the "
           "papers read most")
 {
@@ -13387,6 +13445,18 @@ TEST_CASE("reading time: today's at the right of the status bar; the window has 
                          session(today, 14, 0, 45, "GONE0001", "Gone Paper"));
     recordReadingSession(env.library, env.lib, readingDay(today.addDays(-1)), "DEVICE01", "desk",
                          session(today.addDays(-1), 20, 0, 60, key, "Old Title"));
+    // the paper's note, looked away from for a moment; a note under no item, on the phone
+    auto child = jstr(env.library.createNote(env.lib, "<p>On the paper</p>", jstr(parent, "key")), "key");
+    auto alone = jstr(env.library.createNote(env.lib, "<p>Plan of the week</p><p>more</p>"), "key");
+    for (int m : {40, 48}) {
+        auto s = session(today, 9, m, 5, child, "On the paper");
+        s.item = jstr(parent, "key");
+        s.note = true;
+        recordReadingSession(env.library, env.lib, readingDay(today), "DEVICE01", "desk", s);
+    }
+    auto plan = session(today, 9, 55, 15, alone, "Plan");
+    plan.note = true;
+    recordReadingSession(env.library, env.lib, readingDay(today), "DEVICE03", "phone", plan);
 
     MainWindow window;
     window.resize(1400, 800);
@@ -13395,26 +13465,49 @@ TEST_CASE("reading time: today's at the right of the status bar; the window has 
     auto* button = window.statusBar()->findChild<QToolButton*>("readingTime");
     REQUIRE(button);
     CHECK(button->isVisible());
-    CHECK(button->text() == "Read today: 1 h 15 min");
+    CHECK(button->text() == "Read today: 1 h 40 min");
     CHECK(button->mapTo(&window, QPoint(0, 0)).x() > window.width() * 3 / 4);  // at the right
     button->click();
     auto* reading = window.findChild<ReadingWindow*>("readingWindow");
     REQUIRE(reading);
     CHECK(reading->isVisible());
-    CHECK(reading->findChild<QLabel*>("readingTotals")->text().startsWith("Today 1 h 15 min    Last 7 days 2 h 15 min"));
+    CHECK(reading->findChild<QLabel*>("readingToday")->text() == "1 h 40 min");
+    CHECK(reading->findChild<QLabel*>("readingWeek")->text() == "2 h 40 min");
+    // first, what the day's time went to: the most first, a paper's notes with it
+    auto* readingTabs = reading->findChild<QTabWidget*>("readingTabs");
+    REQUIRE(readingTabs->count() == 3);
+    CHECK(readingTabs->currentIndex() == 0);
+    CHECK(readingTabs->tabText(0) == "Papers and Notes");
+    CHECK(readingTabs->tabText(1) == "Sessions");
+    auto* items = reading->findChild<QListWidget*>("readingItems");
+    REQUIRE(items->count() == 3);
+    CHECK(items->item(0)->text() == "Gone Paper");  // (no longer in the library: as it was)
+    CHECK(items->item(1)->text() == "Real Title");  // as it is called now
+    CHECK(items->item(2)->text() == "Plan of the week");
+    CHECK(items->item(0)->data(Qt::AccessibleTextRole).toString() == "Gone Paper, 45 min, 45%");
+    CHECK(items->item(1)->data(Qt::AccessibleTextRole).toString() == "Real Title, 40 min, 40%");
+    CHECK(items->item(2)->data(Qt::AccessibleTextRole).toString() == "Plan of the week, 15 min, 15%");
+    CHECK(reading->findChild<QLabel*>("readingDayTime")->text() == "1 h 40 min");
     auto* list = reading->findChild<QTreeWidget*>("readingSessions");
-    REQUIRE(list->topLevelItemCount() == 2);
+    REQUIRE(list->topLevelItemCount() == 4);
     CHECK(list->topLevelItem(0)->text(1) == "30 min");
-    CHECK(list->topLevelItem(0)->text(2) == "Real Title");  // as it is called now
-    CHECK(list->topLevelItem(1)->text(2) == "Gone Paper");  // (no longer in the library: as it was)
-    CHECK(list->topLevelItem(1)->text(3) == "laptop");
-    CHECK_FALSE(list->isColumnHidden(3));  // (read on two computers)
+    CHECK(list->topLevelItem(0)->text(2) == "Real Title");
+    CHECK(list->topLevelItem(1)->text(1) == "10 min");  // (two, with a look away between them)
+    CHECK(list->topLevelItem(1)->text(2) == "On the paper");
+    CHECK(list->topLevelItem(2)->text(2) == "Plan of the week");
+    CHECK(list->topLevelItem(2)->text(3) == "phone");
+    CHECK(list->topLevelItem(3)->text(2) == "Gone Paper");
+    CHECK(list->topLevelItem(3)->text(3) == "laptop");
+    CHECK_FALSE(list->isColumnHidden(3));  // (read on several devices)
     auto* papers = reading->findChild<QTreeWidget*>("readingPapers");
-    REQUIRE(papers->topLevelItemCount() == 2);
+    REQUIRE(papers->topLevelItemCount() == 3);
     CHECK(papers->topLevelItem(0)->text(0) == "Real Title");
-    CHECK(papers->topLevelItem(0)->text(1) == "1 h 30 min");
-    CHECK(papers->topLevelItem(0)->text(2) == "2");
+    CHECK(papers->topLevelItem(0)->text(1) == "1 h 40 min");
+    CHECK(papers->topLevelItem(0)->text(2) == "4");
     CHECK(papers->topLevelItem(1)->text(1) == "45 min");
+    QTest::qWait(50);
+    if (auto dir = qEnvironmentVariable("OURNOTES_SHOTS"); !dir.isEmpty())
+        reading->grab().save(dir + "/reading.png");
 
     // a day picked on the bars; the day before's sessions
     auto* days = reading->findChild<QWidget*>("readingDays");
@@ -13422,13 +13515,24 @@ TEST_CASE("reading time: today's at the right of the status bar; the window has 
                                                        days->height() / 2));
     CHECK(reading->selectedDay() == today.addDays(-1));
     REQUIRE(list->topLevelItemCount() == 1);
-    CHECK(reading->findChild<QLabel*>("readingDay")->text().contains("1 h 0 min, 1 session"));
+    CHECK(reading->findChild<QLabel*>("readingDayTime")->text() == "1 h 0 min");
+    REQUIRE(items->count() == 1);
+    CHECK(items->item(0)->text() == "Real Title");
     CHECK(list->isColumnHidden(3));
-    // a session opens its PDF
+    // a session opens its PDF, and so does the paper; a note its tab
+    auto* tabs = window.findChild<QTabWidget*>("mainTabs");
     emit list->itemActivated(list->topLevelItem(0), 0);
-    auto* reader = qobject_cast<ReaderTab*>(window.findChild<QTabWidget*>("mainTabs")->currentWidget());
+    auto* reader = qobject_cast<ReaderTab*>(tabs->currentWidget());
     REQUIRE(reader);
     CHECK(reader->attachmentKey() == qs(key));
+    tabs->setCurrentIndex(0);
+    emit items->itemActivated(items->item(0));
+    CHECK(tabs->currentWidget() == reader);
+    reading->selectDay(today);
+    emit items->itemActivated(items->item(2));
+    auto* note = qobject_cast<NoteTab*>(tabs->currentWidget());
+    REQUIRE(note);
+    CHECK(note->noteKey() == qs(alone));
 
     // not shown in the status bar, when so set
     PreferencesDialog prefs(window.findChild<SyncController*>());

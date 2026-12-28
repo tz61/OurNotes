@@ -35,6 +35,10 @@ AppPage {
             Qt.callLater(() => flick.contentY = Math.max(0, Math.min(at, flick.contentHeight - flick.height + flick.topMargin)) - flick.topMargin)
     }
     T.StackView.onActivated: if (page.key === "" && note.key === "" && !note.active) edit(0)
+    // the time it is read, or written
+    readonly property bool inFront: note.key !== "" && T.StackView.status === T.StackView.Active
+    onInFrontChanged: App.readNow(inFront ? note.key : "", inFront ? App.noteTitle(note.key) : "")
+    Component.onDestruction: if (inFront) App.readNow("", "")
     function edit(at) {
         note.active = true
         text.forceActiveFocus()

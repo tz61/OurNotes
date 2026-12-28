@@ -8,6 +8,7 @@
 #include <algorithm>
 
 #include "core/library.h"
+#include "core/util.h"
 #include "gui/app_context.h"
 #include "gui/common.h"
 
@@ -106,7 +107,7 @@ void ReadingTimer::evaluate(int64_t now, bool input)
         if (gap < 0 || gap >= idleSeconds() * 1000LL)
             end(current_->last);  // no input for a while (or the clock went back): ended at the last
         else if (!t || !(*t == current_->target))
-            end(now);  // another PDF, the library, another window or program
+            end(now);  // another PDF or note, the library, another window or program
     }
     if (t && input) {
         if (!current_) {
@@ -122,6 +123,11 @@ void ReadingTimer::evaluate(int64_t now, bool input)
                 if (auto info = lib.library(t->libraryId))
                     c.session.library = info->uid;
                 c.session.item = lib.topLevelKey(t->libraryId, c.session.attachment);
+                if (auto read = lib.item(t->libraryId, c.session.attachment); read && jstr(*read, "itemType") == "note") {
+                    c.session.note = true;
+                    if (c.session.title.empty())
+                        c.session.title = ss(qs(noteTitle(jstr(*read, "note"))).left(200));
+                }
             }
             current_ = std::move(c);
             tick_.start();

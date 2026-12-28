@@ -99,14 +99,15 @@ Windows, with an app for Android, iPhone and iPad to read, annotate, write notes
 - **Updates** — at each start OurNotes asks GitHub for the latest release, and says so if there
   is a newer one, with its download page. "Don't Remind Me Again" there, or Preferences, turns
   this off; Help → Check for Updates… looks at any time. Nothing is installed by itself.
-- **Reading time** — counted while OurNotes is in front with a PDF shown, up to the last
-  mouse or keyboard input before a pause of 2 minutes (set in Preferences); the time after
+- **Reading time** — counted while OurNotes is in front with a PDF or a note shown, up to the
+  last mouse or keyboard input before a pause of 2 minutes (set in Preferences); the time after
   that input is not counted, nor is time in the library or another program. Today's total
   is at the right of the status bar, dimmed while not counting. *Tools → Reading Time* (or
-  a click on it) shows the last two weeks as bars, a day's sessions on a line through the
-  day and as a list (double-click opens the PDF), and the papers read most in 30 days. The
-  sessions are kept in your own library, never a group's, and synced with it, so every
-  computer's add up ([format](docs/sync-protocol.md#reading-time)).
+  a click on it) shows the last two weeks as bars and, for the day picked, what the time went
+  to: each paper (with its notes) and note, how long, and in which hours, each in its colour;
+  then the day's sessions, and what was read most in 30 days (a double-click opens it). The
+  sessions are kept in your own library, never a group's, and synced with it, so those of every
+  computer, phone and tablet add up, and each shows them all ([format](docs/sync-protocol.md#reading-time)).
 - **Notes** — rich-text notes (headings, lists, quotes, links, colours, pasted images)
   saved as Zotero-compatible note HTML; add selected text or annotations to a note. A
   change made elsewhere to an open note (a sync, `ournotes-cli`, a chat) is shown at once,

@@ -600,7 +600,7 @@ QVariantList App::recent() const
     if (auto log = readingLogLibrary(lib); log && info) {
         auto today = QDate::currentDate();
         for (auto& s : readingSessions(lib, *log, gui::readingDay(today.addDays(-kRecentDays)), gui::readingDay(today)))
-            if (s.library == info->uid) {
+            if (s.library == info->uid && !s.note) {
                 auto& e = of(s.attachment);
                 e.time = std::max(e.time, s.end);
             }
@@ -636,9 +636,9 @@ QVariantList App::recent() const
     return out;
 }
 
-void App::readNow(const QString& pdf, const QString& title)
+void App::readNow(const QString& key, const QString& title)
 {
-    readNow_ = {libraryId_, pdf, title};
+    readNow_ = {libraryId_, key, title};
     reading_.activity();
 }
 

@@ -55,6 +55,7 @@
 #include "gui/library_view.h"
 #include "gui/mac_fullscreen.h"
 #include "gui/memory.h"
+#include "gui/note_editor.h"
 #include "gui/note_tab.h"
 #include "gui/preferences.h"
 #include "gui/reader/reader_tab.h"
@@ -210,16 +211,22 @@ MainWindow::MainWindow()
     article_ = new ArticleLabel(this);
     statusBar()->addWidget(article_);
     statusBar()->addWidget(status_, 1);
-    // reading time: while a PDF is shown with the window in front, and input comes
+    // reading time: while a PDF or a note is shown with the window in front, and input comes
     reading_ = new ReadingTimer(this);
     reading_->target = [this]() -> std::optional<ReadingTimer::Target> {
         if (QGuiApplication::applicationState() != Qt::ApplicationActive || QApplication::activeWindow() != this ||
             isMinimized())
             return std::nullopt;
-        auto* r = qobject_cast<ReaderTab*>(tabs_->currentWidget());
-        if (!r)
-            return std::nullopt;
-        return ReadingTimer::Target{r->libraryId(), r->attachmentKey(), r->title()};
+        auto* shown = tabs_->currentWidget();
+        if (auto* r = qobject_cast<ReaderTab*>(shown))
+            return ReadingTimer::Target{r->libraryId(), r->attachmentKey(), r->title()};
+        if (auto* n = qobject_cast<NoteTab*>(shown))
+            return ReadingTimer::Target{n->libraryId(), n->noteKey(), tabs_->tabToolTip(tabs_->currentIndex())};
+        // a note beside the library's list: while the text cursor is in it (one only passed by in the list is not read)
+        for (auto* w = QApplication::focusWidget(); w; w = w->parentWidget())
+            if (auto* e = qobject_cast<NoteEditor*>(w); e && !e->key().isEmpty())
+                return ReadingTimer::Target{e->libraryId(), e->key(), {}};
+        return std::nullopt;
     };
     connect(qApp, &QGuiApplication::applicationStateChanged, reading_, &ReadingTimer::activity);
     connect(qApp, &QGuiApplication::focusWindowChanged, reading_, &ReadingTimer::activity);

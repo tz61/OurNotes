@@ -12,7 +12,7 @@ namespace on {
 
 class Library;
 
-// Reading time: the stretches of time PDFs were read in the app. They are kept as synced
+// Reading time: the stretches of time PDFs, and notes, were read (or written) in the app. They are kept as synced
 // settings of the user's own library (never a group's, whose members would see them), one
 // for each day and computer, readingLog_<YYYYMMDD>_<device>; only that computer writes it,
 // so two never conflict. docs/sync-protocol.md describes them.
@@ -20,10 +20,11 @@ struct ReadingSession {
     int64_t start = 0;  // seconds since the epoch
     int64_t end = 0;
     std::string library;     // the uid of the PDF's library
-    std::string attachment;  // the PDF's attachment
-    std::string item;        // its top-level item (the attachment itself when it has none)
+    std::string attachment;  // the PDF's attachment, or the note
+    std::string item;        // its top-level item (the attachment, or the note, itself when it has none)
     std::string title;
     std::string device;  // the computer's name, from its record
+    bool note = false;   // a note, not a PDF
 
     int64_t seconds() const { return end > start ? end - start : 0; }
     // The same session, gone on longer since it was written.
@@ -61,14 +62,26 @@ void mergeReadingSession(std::vector<ReadingSession>& sessions, const ReadingSes
 int64_t readingSeconds(const std::vector<ReadingSession>& sessions, int64_t from, int64_t to);
 
 // A paper as it was read from `from` to `to`: its time, how often and when last, and the
-// session it was in last (of the PDF read last, where it has several).
+// session it was in last (of the PDF read last, where it has several). A paper's notes are the
+// paper's; a note under no item is one of its own.
 struct PaperRead {
     int64_t seconds = 0;
+    int64_t notes = 0;  // of these, in its notes
     int sessions = 0;
     int64_t last = 0;
     ReadingSession latest;
 };
 std::vector<PaperRead> papersRead(const std::vector<ReadingSession>& sessions, int64_t from, int64_t to);  // the most first
+
+// Sessions that follow each other, with no more than `gap` seconds between them, of the same PDF
+// or note on the same device, and nothing else read there in between: one, from the first's start
+// to the last's end, with the time read in it. (A look at another window ends a session.)
+struct ReadingStretch {
+    ReadingSession session;
+    int64_t seconds = 0;
+    int sessions = 0;
+};
+std::vector<ReadingStretch> readingStretches(const std::vector<ReadingSession>& sessions, int64_t gap);
 
 Json toJson(const ReadingSession& s);
 std::optional<ReadingSession> readingSessionFromJson(const Json& j);

@@ -923,9 +923,15 @@ int cmdReading(Library& lib, Args& args)
     auto paper = [&](const PaperRead& p) {
         auto title = p.latest.title;
         if (auto l = lib.libraryByUid(p.latest.library))
-            if (auto item = lib.item(l->id, p.latest.item); item && !jstr(*item, "title").empty())
-                title = jstr(*item, "title");  // (as it is called now)
-        return Json{{"key", p.latest.item}, {"title", title}, {"seconds", p.seconds}, {"sessions", p.sessions}, {"last", epochToIso(p.last)}};
+            if (auto item = lib.item(l->id, p.latest.item)) {  // (as it is called now)
+                auto now = jstr(*item, "itemType") == "note" ? noteTitle(jstr(*item, "note")) : jstr(*item, "title");
+                if (!now.empty())
+                    title = now;
+            }
+        Json j{{"key", p.latest.item}, {"title", title}, {"seconds", p.seconds}, {"sessions", p.sessions}, {"last", epochToIso(p.last)}};
+        if (p.notes)  // of these, in its notes; all, where it is a note itself
+            j["note_seconds"] = p.notes;
+        return j;
     };
     std::vector<ReadingSession> all;
     Json days = Json::array();

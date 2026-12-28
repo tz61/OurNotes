@@ -26,8 +26,12 @@ std::vector<PaperRead> papersRead(const std::vector<ReadingSession>& sessions, i
 {
     std::map<std::pair<std::string, std::string>, PaperRead> papers;
     for (auto& s : sessions) {
+        const auto seconds = readingSeconds({s}, from, to);
+        if (!seconds)
+            continue;
         auto& p = papers[{s.library, s.item}];
-        p.seconds += readingSeconds({s}, from, to);
+        p.seconds += seconds;
+        p.notes += s.note ? seconds : 0;
         ++p.sessions;
         if (s.end >= p.last) {
             p.last = s.end;
@@ -36,16 +40,41 @@ std::vector<PaperRead> papersRead(const std::vector<ReadingSession>& sessions, i
     }
     std::vector<PaperRead> out;
     for (auto& [key, p] : papers)
-        if (p.seconds > 0)
-            out.push_back(p);
+        out.push_back(p);
     std::stable_sort(out.begin(), out.end(), [](const PaperRead& a, const PaperRead& b) { return a.seconds > b.seconds; });
+    return out;
+}
+
+std::vector<ReadingStretch> readingStretches(const std::vector<ReadingSession>& sessions, int64_t gap)
+{
+    std::vector<ReadingStretch> out;
+    std::map<std::string, size_t> last;  // of each device
+    for (auto& s : sessions) {
+        auto it = last.find(s.device);
+        if (it != last.end()) {
+            auto& before = out[it->second];
+            if (before.session.library == s.library && before.session.attachment == s.attachment &&
+                s.start - before.session.end <= gap) {
+                before.seconds += s.seconds();
+                before.session.end = std::max(before.session.end, s.end);
+                before.session.title = s.title;
+                ++before.sessions;
+                continue;
+            }
+        }
+        last[s.device] = out.size();
+        out.push_back({s, s.seconds(), 1});
+    }
     return out;
 }
 
 Json toJson(const ReadingSession& s)
 {
-    return Json{{"start", epochToIso(s.start)}, {"end", epochToIso(s.end)}, {"library", s.library},
-                {"item", s.item},           {"attachment", s.attachment}, {"title", s.title}};
+    Json j{{"start", epochToIso(s.start)}, {"end", epochToIso(s.end)}, {"library", s.library},
+           {"item", s.item},           {"attachment", s.attachment}, {"title", s.title}};
+    if (s.note)
+        j["type"] = "note";
+    return j;
 }
 
 std::optional<ReadingSession> readingSessionFromJson(const Json& j)
@@ -59,6 +88,7 @@ std::optional<ReadingSession> readingSessionFromJson(const Json& j)
     s.item = jstr(j, "item");
     s.attachment = jstr(j, "attachment");
     s.title = jstr(j, "title");
+    s.note = jstr(j, "type") == "note";
     if (s.start <= 0 || s.end < s.start)
         return std::nullopt;
     return s;

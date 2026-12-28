@@ -365,7 +365,7 @@ QWidget* PreferencesDialog::readingPage()
         ctx.config().save();
         emit ctx.readingSettingsChanged();
     };
-    auto* reading = new QCheckBox(tr("Count the time spent reading PDFs, kept in your own library and synced with it"),
+    auto* reading = new QCheckBox(tr("Count the time spent on PDFs and notes, kept in your own library and synced with it"),
                                   page);
     reading->setObjectName("readingEnabled");
     reading->setChecked(cfg.get("/reading/enabled", true).get<bool>());

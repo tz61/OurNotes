@@ -6,6 +6,7 @@
 #include <QtQmlIntegration/qqmlintegration.h>
 
 #include "core/json.h"
+#include "gui/reading_day.h"
 
 namespace on::mobile {
 
@@ -47,7 +48,10 @@ public:
     // text, today}] (14, the last is today), most (seconds, whole hours), papers: [{title, text,
     // about, library, key}]}
     Q_INVOKABLE QVariantMap reading() const;
-    Q_INVOKABLE QVariantMap readingOn(const QString& day) const;  // {title, sessions: [{span, text, title, device, library, key}]}
+    // {title, text, items: [{title, text, share, notes, part, colour, library, key, note}], hours: [[{colour, from, part}]],
+    //  hour (how high one is), spans: [{from, part, colour}], sessions: [{span, text, title, device, library, key, note}]}
+    Q_INVOKABLE QVariantMap readingOn(const QString& day) const;
+    Q_INVOKABLE QVariantList readingColours(int theme) const;
 
     // Items there more than once: [[{key, title, subtitle, about, kind, cover}]], the oldest of each first
     Q_INVOKABLE QVariantList duplicates() const;
@@ -59,6 +63,7 @@ signals:
     void storageChanged();
 
 private:
+    mutable gui::ReadingColorsGiven colours_;
     App* app_;
     int syncs_ = 0;
     int generation_ = 0, pending_ = 0;

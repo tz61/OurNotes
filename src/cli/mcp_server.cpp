@@ -747,11 +747,12 @@ const std::vector<Tool>& tools()
                      },
                      [](const std::string& output, const Json& a) { return leanList("tags", output, a); }});
         t.push_back({"reading_time", "Reading time",
-                     "How long the user read PDFs in OurNotes, on all their devices, as the app counts it: in all, by "
-                     "paper (the most read first, with its title) and by day (the papers by their keys). Dates are the "
+                     "How long the user read PDFs, and read or wrote notes, in OurNotes, on all their devices, as the app "
+                     "counts it: in all, by paper (the most read first, with its title; note_seconds: of it, in its notes; "
+                     "a note under no item is one of its own) and by day (the papers by their keys). Dates are the "
                      "user's own; times are UTC, durations in seconds. Without a time: the last 7 days; of one paper, all "
                      "of it. Months fit into one answer without sessions; next_offset where there is more.",
-                     schema({{"key", prop("string", "Only this item (or PDF)")},
+                     schema({{"key", prop("string", "Only this item (or PDF, or note)")},
                              {"days", prop("integer", "The last days (default 7)")},
                              {"from", prop("string", "Or from this date on, YYYY-MM-DD")},
                              {"to", prop("string", "to this one, YYYY-MM-DD, counted")},

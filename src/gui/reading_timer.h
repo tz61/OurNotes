@@ -13,8 +13,8 @@
 
 namespace on::gui {
 
-// Counts the time PDFs are read: while the app is in front with a PDF's tab shown, from
-// the first input (the mouse, the keyboard, a touch) to the last before none comes for a
+// Counts the time PDFs and notes are read, or written: while the app is in front with a PDF's
+// or a note's tab shown (or a note written in beside the library), from the first input (the mouse, the keyboard, a touch) to the last before none comes for a
 // while (Preferences, 2 minutes at first): the time after the last input is not counted.
 // Leaving the PDF (another tab, another window or program) ends the session there and
 // then. Sessions are written to the reading log (core/reading_log.h) when they end, and
@@ -24,15 +24,15 @@ class ReadingTimer : public QObject {
 public:
     struct Target {
         int64_t libraryId = 0;
-        QString attachmentKey;
-        QString title;
+        QString attachmentKey;  // the PDF's, or the note's
+        QString title;          // (empty: as the library has it)
         bool operator==(const Target& o) const { return libraryId == o.libraryId && attachmentKey == o.attachmentKey; }
     };
 
     explicit ReadingTimer(QObject* parent = nullptr);
     ~ReadingTimer() override;
 
-    // What is being read now: none unless the app is in front with a PDF shown.
+    // What is being read now: none unless the app is in front with a PDF or a note shown.
     std::function<std::optional<Target>()> target;
     // Milliseconds since the epoch (the wall clock: the computer's sleep is time going by).
     std::function<int64_t()> clock;

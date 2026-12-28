@@ -34,6 +34,7 @@ set(OURNOTES_GUI_SOURCES
     note_text.cpp
     preferences.cpp
     read_aloud.cpp
+    reading_day.cpp
     reading_timer.cpp
     reading_window.cpp
     shift_wheel.cpp

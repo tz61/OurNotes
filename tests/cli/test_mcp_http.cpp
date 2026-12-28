@@ -568,6 +568,21 @@ TEST_CASE("mcp over http: how long was read, by day and by paper, on all devices
     CHECK(read({{"key", pdf1}})["seconds"] == 3600);
     CHECK(read({{"from", "2020-01-01"}, {"to", "2020-02-01"}})["days"].empty());
     CHECK(has(s.refused("reading_time", {{"from", "yesterday"}}), "YYYY-MM-DD"));
+    // notes: a paper's with the paper; one under no item by itself, as it is called now
+    auto child = jstr(s.computer.createNote(lib, "<p>On it</p>", two), "key"), plan = jstr(s.computer.createNote(lib, "<p>Plan, as it is now</p>"), "key");
+    recordReadingSession(s.computer, lib, "20261222", "pc", "desk", {at("2026-12-22T09:00:00Z"), at("2026-12-22T09:10:00Z"), uid, pdf2, two, "Second", {}});
+    recordReadingSession(s.computer, lib, "20261222", "pc", "desk", {at("2026-12-22T09:10:00Z"), at("2026-12-22T09:14:00Z"), uid, child, two, "On it", {}, true});
+    recordReadingSession(s.computer, lib, "20261222", "ph", "phone", {at("2026-12-22T10:00:00Z"), at("2026-12-22T10:02:00Z"), uid, plan, plan, "Plan", {}, true});
+    s.sync();
+    auto notes = read({{"from", "2026-12-22"}, {"to", "2026-12-22"}});
+    CHECK(notes["seconds"] == 960);
+    REQUIRE(notes["papers"].size() == 2);
+    CHECK(notes["papers"][0]["key"] == two);
+    CHECK(notes["papers"][0]["seconds"] == 840);
+    CHECK(notes["papers"][0]["note_seconds"] == 240);
+    CHECK(notes["papers"][1]["key"] == plan);
+    CHECK(notes["papers"][1]["title"] == "Plan, as it is now");
+    CHECK_FALSE(all["papers"][0].contains("note_seconds"));
     // months of it, more than one answer holds: the papers, then the days, each once
     for (int d = 1; d <= 28; ++d) {
         auto day = std::string("202611") + (d < 10 ? "0" : "") + std::to_string(d);

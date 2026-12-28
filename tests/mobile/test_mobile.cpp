@@ -20,6 +20,7 @@
 #include <QQmlProperty>
 #include <QQuickItem>
 #include <QQuickStyle>
+#include <QAbstractTextDocumentLayout>
 #include <QQuickTextDocument>
 #include <QQuickWindow>
 #include <QRegularExpression>
@@ -5862,24 +5863,159 @@ TEST_CASE("tools: the time read, by day and by paper")
     read(1, 14, 30, b, "phone");
     read(3, 10, 45, b, "phone");
     read(20, 10, 60, a, "desk");
+    // yesterday also in a's note, looked away from once, and in a note under no item
+    auto inNote = [&](int minute, int minutes, const std::string& note, const std::string& item) {
+        ReadingSession s;
+        s.start = today.addDays(-1).startOfDay().toSecsSinceEpoch() + 11 * 3600 + minute * 60;
+        s.end = s.start + minutes * 60;
+        s.library = uid;
+        s.attachment = note;
+        s.item = item;
+        s.title = "Note";
+        s.note = true;
+        recordReadingSession(rig.lib, rig.library, gui::readingDay(today.addDays(-1)), "desk", "desk", s);
+    };
+    auto ofA = jstr(*rig.lib.item(rig.library, a), "parentItem");
+    auto child = jstr(rig.lib.createNote(rig.library, "<p>On the paper</p>", ofA), "key");
+    auto alone = jstr(rig.lib.createNote(rig.library, "<p>Plan of the week</p>"), "key");
+    inNote(0, 4, child, ofA);
+    inNote(6, 6, child, ofA);
+    inNote(20, 10, alone, alone);
     rig.begin();
     openTool(rig, "toolReading", "readingPage");
     auto all = rig.app->tools()->reading();
     CHECK(all["today"].toString() == gui::readingDuration(25 * 60));
-    CHECK(all["week"].toString() == gui::readingDuration((25 + 120 + 45) * 60));
-    CHECK(all["month"].toString() == gui::readingDuration((25 + 120 + 45 + 60) * 60));
-    CHECK(all["most"].toInt() == 2 * 3600);
-    REQUIRE(all["papers"].toList().size() == 2);
+    CHECK(all["week"].toString() == gui::readingDuration((25 + 140 + 45) * 60));
+    CHECK(all["month"].toString() == gui::readingDuration((25 + 140 + 45 + 60) * 60));
+    CHECK(all["most"].toInt() == 3 * 3600);
+    REQUIRE(all["papers"].toList().size() == 3);
     CHECK(all["papers"].toList()[0].toMap()["title"].toString().startsWith("On the Electro"));
     REQUIRE(rig.all("day").size() == 14);
-    CHECK(rig.all("session").size() == 1);
+    CHECK(rig.all("readItem").size() == 1);
     rig.shot("reading");
     rig.tap(rig.all("day")[12]);
-    CHECK(QTest::qWaitFor([&] { return rig.all("session").size() == 2; }));
+    CHECK(QTest::qWaitFor([&] { return rig.all("readItem").size() == 3; }));
+    // what the day's time went to, the most first, a paper's notes with it
+    auto day = rig.app->tools()->readingOn(today.addDays(-1).toString(Qt::ISODate));
+    CHECK(day["text"].toString() == gui::readingDuration(140 * 60));
+    auto items = day["items"].toList();
+    REQUIRE(items.size() == 3);
+    CHECK(items[0].toMap()["title"].toString().startsWith("On the Electro"));
+    CHECK(items[0].toMap()["text"].toString() == gui::readingDuration(100 * 60));
+    CHECK(items[0].toMap()["notes"].toString() == "10 min in notes");
+    CHECK(items[0].toMap()["share"].toString() == "71%");
+    CHECK(items[2].toMap()["title"].toString() == "Plan of the week");
+    CHECK(items[2].toMap()["note"].toBool());
+    CHECK(items[2].toMap()["notes"].toString().isEmpty());
+    CHECK(items[0].toMap()["colour"] != items[1].toMap()["colour"]);
+    auto hours = day["hours"].toList();
+    REQUIRE(hours.size() == 24);
+    CHECK(hours[8].toList().isEmpty());
+    CHECK(hours[9].toList()[0].toMap()["part"].toDouble() == doctest::Approx(1));
+    CHECK(hours[11].toList().size() == 2);
+    CHECK(day["sessions"].toList().size() == 4);  // (the two in the paper's note are one)
     rig.shot("reading-yesterday");
-    rig.tap(rig.all("session")[1]);
+    auto show = [&](double at) {
+        auto* segments = rig.find("readingShown");
+        QTest::qWait(60);
+        rig.touch(segments->mapToScene(QPointF(segments->width() * at, segments->height() / 2)).toPoint());
+    };
+    show(0.75);
+    CHECK(QTest::qWaitFor([&] { return rig.all("session").size() == 4; }));
+    CHECK(rig.all("readItem").isEmpty());
+    rig.shot("reading-sessions");
+    show(0.25);
+    CHECK(QTest::qWaitFor([&] { return rig.all("readItem").size() == 3; }));
+    auto tapItem = [&](int i) {  // (below what is seen)
+        auto* scroll = rig.find("readingPage")->findChild<QQuickItem*>("scroll");
+        REQUIRE(scroll);
+        scroll->setProperty("contentY", 500);
+        QTest::qWait(60);
+        rig.tap(rig.all("readItem")[i]);
+    };
+    tapItem(2);
+    REQUIRE(QTest::qWaitFor([&] { return rig.find("notePage") != nullptr; }));
+    QTest::qWait(500);
+    rig.call("back");
+    REQUIRE(QTest::qWaitFor([&] { return rig.find("notePage") == nullptr; }));
+    QTest::qWait(500);
+    tapItem(1);
     CHECK(QTest::qWaitFor([&] { return rig.find("readerPage") != nullptr; }));
     QTest::qWait(500);
+}
+
+TEST_CASE("a note's lines are as high with Chinese in them as without")
+{
+    Rig rig;
+    auto key = jstr(rig.lib.createNote(rig.library, "<p>12/26</p><p>Danfei PodCast</p><p>12/27</p><p>Plan: \u590d\u4e60\u4e0bDreamZero, EgoWAM</p>"
+                                                    "<p>12/28</p><p>\u770b\u770bHULK, BRACE</p><p><strong>Bold</strong> <em>slanted</em></p>"), "key");
+    rig.call("openNote", key);
+    REQUIRE(QTest::qWaitFor([&] { return rig.window->findChild<QQuickItem*>("noteText") && !rig.window->property("busy").toBool(); }));
+    auto* text = rig.window->findChild<QQuickItem*>("noteText");
+    auto* doc = text->property("textDocument").value<QQuickTextDocument*>()->textDocument();
+    auto check = [&] {
+        QSet<qreal> heights, ascents;
+        for (auto b = doc->begin(); b.isValid(); b = b.next()) {
+            doc->documentLayout()->blockBoundingRect(b);
+            for (int i = 0; i < b.layout()->lineCount(); ++i) {
+                heights << b.layout()->lineAt(i).height();
+                ascents << b.layout()->lineAt(i).ascent();
+            }
+        }
+        CHECK(doc->blockCount() >= 7);
+        CHECK(heights.size() == 1);
+        CHECK(ascents.size() == 1);
+    };
+    check();
+    CHECK(text->property("font").value<QFont>().pixelSize() == 16);
+    rig.shot("note-lines");
+    // written in, too
+    QMetaObject::invokeMethod(rig.find("notePage"), "edit", Q_ARG(QVariant, doc->characterCount() - 1));
+    REQUIRE(QTest::qWaitFor([&] { return text->hasActiveFocus(); }));
+    enter(rig);
+    commit(rig, "ACP");
+    enter(rig);
+    commit(rig, QString::fromUtf8("\u8fd8\u6709"));
+    CHECK(doc->blockCount() == 9);
+    check();
+    QTest::qWait(300);
+}
+
+TEST_CASE("the time a note is read or written is counted, as its paper's where it is under one")
+{
+    Rig rig;
+    std::string pdf;
+    auto paper = rig.addPaper("Read here", 1, &pdf);
+    auto child = jstr(rig.lib.createNote(rig.library, "<p>On the paper</p>", paper), "key");
+    int64_t time = QDateTime::currentMSecsSinceEpoch();
+    rig.app->reading().clock = [&] { return time; };
+    rig.call("openNote", child);
+    REQUIRE(QTest::qWaitFor([&] { return rig.app->reading().reading(); }));
+    CHECK(rig.app->reading().session()->note);
+    CHECK(rig.app->reading().session()->item == paper);
+    CHECK(rig.app->reading().session()->title == "On the paper");
+    time += 70 * 1000;
+    QTest::qWait(500);
+    rig.call("back");
+    REQUIRE(QTest::qWaitFor([&] { return !rig.app->reading().reading(); }));
+    // a new one, once there is something in it
+    rig.call("newNote", std::string());
+    QTest::qWait(600);
+    CHECK_FALSE(rig.app->reading().reading());
+    commit(rig, "Plan");
+    REQUIRE(QTest::qWaitFor([&] { return rig.app->reading().reading(); }, 8000));
+    time += 40 * 1000;
+    rig.call("back");
+    QTest::qWait(500);
+    rig.call("back");
+    REQUIRE(QTest::qWaitFor([&] { return !rig.app->reading().reading(); }));
+    auto log = readingSessions(rig.lib, rig.library, "20000101", "29990101");
+    REQUIRE(log.size() == 2);
+    CHECK(log[0].attachment == child);
+    CHECK(log[0].seconds() == 70);
+    CHECK(log[1].note);
+    CHECK(log[1].item == log[1].attachment);
+    CHECK(rig.app->recent().isEmpty());  // (PDFs alone)
 }
 
 TEST_CASE("tools: items there twice are made one, the one that is chosen")

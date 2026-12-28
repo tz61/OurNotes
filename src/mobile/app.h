@@ -114,7 +114,7 @@ public:
     Q_INVOKABLE void reading(const QString& pdf, int page, int pages);
     QVariantList recent() const;
     // The PDF in front now, for the time it is read; empty: none.
-    Q_INVOKABLE void readNow(const QString& pdf, const QString& title);
+    Q_INVOKABLE void readNow(const QString& key, const QString& title);
     QString readToday() const;
     bool countsReading() const { return gui::ReadingTimer::enabled(); }
     void setCountsReading(bool on);
