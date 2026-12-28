@@ -610,7 +610,11 @@ void NoteTextEdit::paintEvent(QPaintEvent* e)
     // came over the selected ones, at each blink of the cursor. So the text is drawn as for a
     // little more; the painter keeps to the part.
     const QRect more = e->rect().adjusted(-4, -4, 4, 4);
-    if (!caretHidden_) {
+    const auto parts = formulaParts();
+    QHash<int, QRectF> formulas;  // (those drawn: where)
+    if (textCursor().hasSelection())
+        images_->setDrawn([&](int at, const QRectF& place) { formulas.insert(at, place); });
+    if (!caretHidden_ && parts.empty()) {
         QPaintEvent wider(more);
         QTextEdit::paintEvent(&wider);
     } else {
@@ -627,7 +631,13 @@ void NoteTextEdit::paintEvent(QPaintEvent* e)
         context.clip = area;
         for (auto& s : extraSelections())
             context.selections.append({s.cursor, s.format});
-        if (auto c = textCursor(); c.hasSelection()) {
+        auto c = textCursor();
+        if (!parts.empty()) {  // (those formulas by themselves: drawFormulaParts)
+            const int from = c.selectionStart(), to = c.selectionEnd();
+            c.setPosition(from + (parts.front().at == from ? 1 : 0));
+            c.setPosition(std::max(c.position(), to - (parts.back().at == to - 1 ? 1 : 0)), QTextCursor::KeepAnchor);
+        }
+        if (c.hasSelection()) {
             QAbstractTextDocumentLayout::Selection s{c, {}};
             auto group = hasFocus() ? QPalette::Active : QPalette::Inactive;
             s.format.setBackground(palette().brush(group, QPalette::Highlight));
@@ -641,6 +651,8 @@ void NoteTextEdit::paintEvent(QPaintEvent* e)
         document()->documentLayout()->draw(&p, context);
     }
     QPainter p(viewport());
+    images_->setDrawn(nullptr);
+    drawSelectedFormulas(p, formulas);
     drawBullets(p, e->rect());
     // where something dragged would go
     if (dropAt_ >= 0 && dropLine_ != 0) {  // on a line of its own: a bar across, under or above
@@ -807,6 +819,7 @@ bool NoteTextEdit::pictureMouseRelease(QMouseEvent*)
 
 void NoteTextEdit::mouseDoubleClickEvent(QMouseEvent* e)
 {
+    selecting_ = false;  // (what is selected now is by words)
     int edge = 0;
     int p = pictureAt(e->position().toPoint(), &edge);
     if (p >= 0 && (edge == 0 || isReadOnly())) {
@@ -1162,6 +1175,12 @@ void NoteTextEdit::inputMethodEvent(QInputMethodEvent* e)
     if (resizing_.corner >= 0)
         return;  // (held while a corner is dragged, as keys are: resizeKey)
     bool composing = !e->preeditString().isEmpty(), writing = !e->commitString().isEmpty();
+    if (!isReadOnly() && (composing || writing) && !formulaParts().empty()) {  // (as typed: partsKey)
+        if (insideFormula())
+            openFormulaPart();
+        else
+            removeFormulaParts();
+    }
     // what is composed no longer shown where it was moved to (the note opened again, an undo):
     // that composition over
     if (!composeTo_.isNull() && (textCursor().block() != composeTo_.block() || !textCursor().block().layout() ||
@@ -1180,6 +1199,7 @@ void NoteTextEdit::inputMethodEvent(QInputMethodEvent* e)
             }
         }
     }
+    composingMath_ = runAtCursor().has_value();
     // the line made for it, the last step still: what is written joins that step
     bool ours = !composeLine_.isNull() && document()->availableUndoSteps() == composeSteps_;
     QTextCursor step;
@@ -1203,6 +1223,7 @@ void NoteTextEdit::inputMethodEvent(QInputMethodEvent* e)
     } else {
         QTextEdit::inputMethodEvent(e);
     }
+    composingMath_ = false;
     if (!step.isNull()) {
         step.endEditBlock();
         ensureCursorVisible();  // (laid out only now: its line as high as what was written)

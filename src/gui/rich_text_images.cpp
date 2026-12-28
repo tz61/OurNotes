@@ -314,7 +314,10 @@ void FittedImageHandler::drawObject(QPainter* painter, const QRectF& rect, QText
             const qreal stand = rect.top() - (line.height() - rect.height()) / 2 + line.ascent() + std::max<qreal>(0, line.leading());
             top = std::round((stand - m.ascent * g.scale) * dpr) / dpr;
         }
-        painter->drawImage(QRectF(rect.left() + g.left, top, m.width * g.scale, (m.ascent + m.descent) * g.scale), m.image);
+        const QRectF place(rect.left() + g.left, top, m.width * g.scale, (m.ascent + m.descent) * g.scale);
+        painter->drawImage(place, m.image);
+        if (drawn_)
+            drawn_(pos, painter->worldTransform().mapRect(place));
     } else {
         QImage image = imageResource(doc, img.name());
         QRectF at = rect.adjusted(g.gap, 0, -g.gap, 0);
@@ -334,6 +337,33 @@ void FittedImageHandler::drawAhead(QTextDocument* doc, int pos, const QTextForma
     bool display = false;
     if (dpr_ > 0 && parseMathResourceName(format.toImageFormat().name(), &latex, &display))
         renderMath(latex, display, QFontInfo(formatFont(doc, format)).pixelSize() * 1.2, color(format), dpr_);
+}
+
+// (where drawObject has it, but for how Qt rounds)
+std::optional<FittedImageHandler::Formula> FittedImageHandler::formulaAt(QTextDocument* doc, int pos, qreal dpr)
+{
+    Formula f;
+    const auto format = imageFormatAt(doc, pos);
+    if (!parseMathResourceName(format.name(), &f.latex, &f.display))
+        return std::nullopt;
+    const auto block = doc->findBlock(pos);
+    const auto origin = doc->documentLayout()->blockBoundingRect(block).topLeft();  // (laid out)
+    const auto* layout = block.layout();
+    int at = pos - block.position();
+    if (layout && !layout->preeditAreaText().isEmpty() && at >= layout->preeditAreaPosition())
+        at += layout->preeditAreaText().size();
+    const auto line = layout ? layout->lineForTextPosition(at) : QTextLine();
+    if (!line.isValid())
+        return std::nullopt;
+    const auto g = geometry(doc, pos, format, dpr);
+    f.format = format;
+    f.pixelSize = QFontInfo(formatFont(doc, format)).pixelSize() * 1.2;
+    f.scale = g.scale;
+    const auto m = measureMath(f.latex, f.display, f.pixelSize, dpr);
+    const qreal stand = origin.y() + line.y() + line.ascent() + std::max<qreal>(0, line.leading());
+    const qreal top = std::round((stand - m.ascent * g.scale) * dpr) / dpr;
+    f.rect = QRectF(origin.x() + std::min(line.cursorToX(at), line.cursorToX(at + 1)) + g.left, top, m.width * g.scale, (m.ascent + m.descent) * g.scale);
+    return f;
 }
 
 QRectF FittedImageHandler::pictureRect(QTextDocument* doc, int pos)

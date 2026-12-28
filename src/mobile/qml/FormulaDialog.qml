@@ -148,6 +148,7 @@ AskDialog {
         }
         ListView {
             id: signs
+            objectName: "formulaSigns"
             width: parent.width
             height: 40
             orientation: ListView.Horizontal
@@ -155,6 +156,9 @@ AskDialog {
             clip: true
             model: [
                 ["\\", "\\", 0], ["\\\\ &=", qsTr("Next line, aligned at ="), -1], ["x²", "^{}", 1], ["x₁", "_{}", 1], ["{ }", "{}", 1], ["a/b", "\\frac{}{}", 3], ["√", "\\sqrt{}", 1],
+                // (what is chosen, or what is typed next, in a colour)
+                ["●", "\\textcolor{red}{}", 1, "#ff6666"], ["●", "\\textcolor{blue}{}", 1, "#2ea8e5"], ["●", "\\textcolor{green}{}", 1, "#5fb236"],
+                ["●", "\\textcolor{orange}{}", 1, "#f19837"], ["●", "\\textcolor{violet}{}", 1, "#a28ae5"],
                 ["∑", "\\sum_{}^{}", 4], ["∫", "\\int_{}^{}", 4], ["∂", "\\partial ", 0], ["∇", "\\nabla ", 0], ["α", "\\alpha ", 0],
                 ["β", "\\beta ", 0], ["θ", "\\theta ", 0], ["λ", "\\lambda ", 0], ["μ", "\\mu ", 0], ["π", "\\pi ", 0], ["σ", "\\sigma ", 0],
                 ["ω", "\\omega ", 0], ["≤", "\\le ", 0], ["≥", "\\ge ", 0], ["≠", "\\ne ", 0], ["≈", "\\approx ", 0], ["·", "\\cdot ", 0],
@@ -167,11 +171,11 @@ AskDialog {
                 implicitHeight: 40
                 focusPolicy: Qt.NoFocus
                 Accessible.name: modelData[1]
-                objectName: modelData[2] < 0 ? "formulaNextLine" : ""
+                objectName: modelData[2] < 0 ? "formulaNextLine" : modelData[3] ? "formula" + modelData[3] : ""
                 onClicked: modelData[2] < 0 ? dialog.nextLine() : dialog.put(modelData[1], modelData[2])
                 background: Rectangle { radius: 11; color: Theme.fill; opacity: sign.down ? 0.6 : 1 }
                 contentItem: Item {
-                    Text { id: words; anchors.centerIn: parent; text: sign.modelData[0]; textFormat: Text.PlainText; color: Theme.ink; font.pixelSize: 17 }
+                    Text { id: words; anchors.centerIn: parent; text: sign.modelData[0]; textFormat: Text.PlainText; color: sign.modelData[3] ?? Theme.ink; font.pixelSize: 17 }
                 }
             }
         }

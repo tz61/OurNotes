@@ -104,6 +104,8 @@
 #include "gui/metadata_progress.h"
 #include "core/note_markdown.h"
 #include "gui/link_handler.h"
+#include "gui/math_colors.h"
+#include "gui/math_parts.h"
 #include "gui/math_render.h"
 #include "gui/math_text.h"
 #include "gui/note_editor.h"
@@ -4574,7 +4576,7 @@ TEST_CASE("notes: anything done to a note, in any order: what is saved opens as 
         };
         const int count = 25 + pick(50);
         for (int i = 0; i < count; ++i) {
-            const int what = pick(34);
+            const int what = pick(38);
             steps << QString::number(what);
             if (tell)
                 qInfo() << seed << i << what;
@@ -4608,6 +4610,40 @@ TEST_CASE("notes: anything done to a note, in any order: what is saved opens as 
             case 30: { auto* m = new QMimeData; m->setText(markdowns[pick(int(markdowns.size()))]); QApplication::clipboard()->setMimeData(m); edit->paste(); break; }
             case 31: { const int n = 1 + pick(4); for (int k = 0; k < n; ++k) edit->undo(); if (pick(2)) edit->redo(); break; }
             case 32: if (pick(2)) edit->copy(); else edit->cut(); edit->paste(); break;
+            case 34: case 35: {  // from somewhere to somewhere, in formulas where there are some
+                std::vector<int> formulas;
+                for (auto block = edit->document()->begin(); block.isValid(); block = block.next())
+                    for (auto it = block.begin(); !it.atEnd(); ++it)
+                        if (it.fragment().charFormat().isImageFormat())
+                            formulas.push_back(it.fragment().position());
+                auto place = [&] {
+                    if (formulas.empty() || pick(3) == 0)
+                        return QPoint(pick(edit->viewport()->width()), pick(edit->viewport()->height()));
+                    QTextCursor c(edit->document());
+                    c.setPosition(formulas[pick(int(formulas.size()))]);
+                    const auto left = edit->cursorRect(c);
+                    c.movePosition(QTextCursor::NextCharacter);
+                    return QPoint(left.left() + pick(std::max(1, edit->cursorRect(c).left() - left.left())), left.top() + pick(std::max(1, left.height())));
+                };
+                const auto from = place(), to = place();
+                QTest::mousePress(edit->viewport(), Qt::LeftButton, {}, from);
+                for (auto at : {(from + to) / 2, to}) {
+                    QMouseEvent move(QEvent::MouseMove, at, edit->viewport()->mapToGlobal(at), Qt::NoButton, Qt::LeftButton, {});
+                    if (!edit->textCursor().hasSelection() || i % 2)
+                        QApplication::sendEvent(edit->viewport(), &move);
+                }
+                QTest::mouseRelease(edit->viewport(), Qt::LeftButton, {}, to);
+                for (auto& one : edit->formulaParts())
+                    CHECK(one.part.from < one.part.to);
+                break;
+            }
+            case 36: case 37: {
+                const QString wanted = std::array{"Text: Red", "Text: Purple", "Highlight: Green", "Clear formatting"}[pick(4)];
+                for (auto* a : editor.findChildren<QAction*>())
+                    if (a->text() == wanted)
+                        a->trigger();
+                break;
+            }
             case 33:
                 if (pick(3)) {
                     editor.resize(300 + pick(900), 500);
@@ -16555,4 +16591,500 @@ TEST_CASE("a link clicked in another program goes to the OurNotes that is open")
     }
     CHECK(handOver({link}, dir.path / "data"));
     CHECK(came.size() == 5);
+}
+
+// --- some of a formula ----------------------------------------------------------------------------
+
+namespace {
+
+struct FormulaNote {
+    Env env;
+    NoteEditor editor;
+    NoteTextEdit* edit = nullptr;
+    explicit FormulaNote(const QString& html, int width = 700)
+    {
+        editor.resize(width, 460);
+        editor.show();
+        editor.setNote(env.lib, qs(jstr(env.library.createNote(env.lib, ss(html)), "key")));
+        edit = editor.findChild<NoteTextEdit*>();
+        edit->setFocus();
+        QApplication::processEvents();
+    }
+    static QString inLine(const QString& latex) { return "<span class=\"math\">$" + latex.toHtmlEscaped() + "$</span>"; }
+    std::vector<int> formulas() const
+    {
+        std::vector<int> out;
+        for (auto block = edit->document()->begin(); block.isValid(); block = block.next())
+            for (auto it = block.begin(); !it.atEnd(); ++it)
+                if (it.fragment().charFormat().isImageFormat())
+                    out.push_back(it.fragment().position());
+        return out;
+    }
+    QString latex(int i = 0) const
+    {
+        QString out;
+        QTextCursor c(edit->document());
+        c.setPosition(formulas().at(size_t(i)) + 1);
+        parseMathResourceName(c.charFormat().toImageFormat().name(), &out, nullptr);
+        return out;
+    }
+    // The middle of a part of the i-th formula, given by its LaTeX there
+    QPoint at(const QString& sign, int i = 0, double across = 0.5) const
+    {
+        const int pos = formulas().at(size_t(i));
+        bool display = false;
+        QString all;
+        QTextCursor c(edit->document());
+        c.setPosition(pos);
+        const auto before = edit->cursorRect(c);
+        c.setPosition(pos + 1);
+        parseMathResourceName(c.charFormat().toImageFormat().name(), &all, &display);
+        const qreal size = QFontInfo(edit->font()).pixelSize() * 1.2, dpr = edit->devicePixelRatioF();
+        MathParts parts(all);
+        REQUIRE(parts.locate(display, size, dpr));
+        const int from = int(all.indexOf(sign));
+        REQUIRE(from >= 0);
+        const auto rects = parts.rects({from, from + int(sign.size())});
+        REQUIRE(!rects.empty());
+        const auto m = measureMath(all, display, size, dpr);
+        const auto line = c.block().layout()->lineForTextPosition(pos - c.block().position());
+        const qreal words = edit->document()->documentLayout()->blockBoundingRect(c.block()).top() + line.y() + line.ascent() - edit->verticalScrollBar()->value();
+        const auto& r = rects.front();
+        return QPointF(before.left() + r.left() + r.width() * across, words - m.ascent + r.center().y()).toPoint();
+    }
+    void drag(QPoint from, QPoint to, Qt::KeyboardModifiers with = {})
+    {
+        QTest::mousePress(edit->viewport(), Qt::LeftButton, with, from);
+        for (int i = 1; i <= 6; ++i) {
+            const auto here = from + (to - from) * i / 6;
+            QMouseEvent move(QEvent::MouseMove, here, edit->viewport()->mapToGlobal(here), Qt::NoButton, Qt::LeftButton, with);
+            QApplication::sendEvent(edit->viewport(), &move);
+        }
+        QTest::mouseRelease(edit->viewport(), Qt::LeftButton, with, to);
+    }
+    QString copied()
+    {
+        edit->copy();
+        return QApplication::clipboard()->text();
+    }
+    void choose(const char* action)
+    {
+        for (auto* a : editor.findChildren<QAction*>())
+            if (a->text() == action)
+                return a->trigger();
+        FAIL("no such action");
+    }
+};
+
+} // namespace
+
+TEST_CASE("a formula's parts: any two points of it take LaTeX that is whole, the same both ways, and it can be coloured and taken out")
+{
+    app();
+    const QStringList formulas{
+        "E = m c^2", "\\mathbb{E}[x_0 \\mid x_t] = \\frac{x_t + \\sigma_t^2 \\nabla \\log p_t(x_t)}{\\alpha_t}", "\\begin{aligned} a &= b + c \\\\ &= \\frac{d}{e} \\end{aligned}",
+        "\\sum_{i=1}^{n} \\left( x_i - \\bar{x} \\right)^2", "\\sqrt{a + \\sqrt[3]{b}} + f'(x)", "A = \\begin{pmatrix} 1 & 2 \\\\ 3 & 4 \\end{pmatrix} v",
+        "f(x) = \\begin{cases} x^2 & x > 0 \\\\ 0 & \\text{otherwise} \\end{cases}", "\\underbrace{a + b}_{\\text{noise}} + \\overline{x + y}", "\\textcolor{red}{a + b} + c",
+        "{\\color{red} a + b} + \\color{blue} c + d", "\\int_0^\\infty e^{-x^2} dx = \\frac{\\sqrt{\\pi}}{2}", "a \\over b + c", "\\hat{\\epsilon}_\\theta(x_t, t) \\approx 10^{-3}",
+        "x &= y + 1 \\\\ z &= 2", "\\frac12 + x^\\alpha_\\beta y_\\mathrm{max}", "\\colorbox{yellow}{x + y} + \\fcolorbox{red}{yellow}{z}", "\\overset{d}{=} \\stackrel{?}{\\to} \\xrightarrow{n \\to \\infty} \\Big\\{ a \\Big\\}",
+        "\\displaystyle \\sum\\limits_{k} a_k, \\quad k \\in \\{1, \\dots, n\\}"};
+    QRandomGenerator random(7);
+    int tried = 0;
+    for (auto& tex : formulas) {
+        CAPTURE(ss(tex));
+        const auto m = renderMath(tex, true, 40, Qt::black, 1);
+        REQUIRE(m.ok);
+        MathParts parts(tex);
+        REQUIRE(parts.locate(true, 40, 1));
+        const auto signs = mathSigns(tex, true, 40, 1).size();
+        const auto whole = parts.between(std::nullopt, std::nullopt);
+        REQUIRE(whole);
+        CHECK(parts.whole(*whole));
+        const auto red = parts.colored(*whole, "red");
+        CHECK(mathSigns(red.latex, true, 40, 1).size() == signs);
+        const auto none = MathParts(red.latex).colored(red.part, "");
+        CHECK_FALSE(none.latex.contains("textcolor"));
+        for (int i = 0; i < 60; ++i) {
+            auto point = [&] { return QPointF(random.bounded(int(m.width) + 20) - 10, random.bounded(int(m.ascent + m.descent) + 10) - 5); };
+            const auto a = point(), b = point();
+            const auto part = parts.between(a, b), back = parts.between(b, a);
+            REQUIRE(part.has_value() == back.has_value());
+            if (!part)
+                continue;
+            ++tried;
+            CHECK(*part == *back);
+            const auto taken = parts.copied(*part), rest = parts.without(*part);
+            INFO("part: ", ss(taken));
+            CHECK(renderMath(taken, true, 40, Qt::black, 1).ok);
+            if (!parts.whole(*part) && !mathSigns(rest, true, 40, 1).empty())
+                CHECK(renderMath(rest, true, 40, Qt::black, 1).ok);
+            const auto blue = parts.colored(*part, "blue");
+            INFO("coloured: ", ss(blue.latex));
+            CHECK(mathSigns(blue.latex, true, 40, 1).size() == signs);
+            CHECK(!parts.rects(*part).empty());
+            const auto again = parts.around(part->from, part->to);
+            REQUIRE(again);
+            CHECK(*again == *part);
+        }
+    }
+    CHECK(tried > 500);
+    // \operatorname*: its name upright, without the star
+    CHECK(mathSigns("\\operatorname*{arg\\,max}_{x} f", true, 40, 1).size() == mathSigns("\\operatorname{arg\\,max}_{x} f", true, 40, 1).size());
+    CHECK(measureMath("\\operatorname*{arg\\,max} f", true, 40, 1).width == doctest::Approx(measureMath("\\operatorname{arg\\,max} f", true, 40, 1).width).epsilon(0.05));
+    // what cannot be read is one thing, or none; nothing goes on for ever
+    for (auto tex : {"", "}", "{", "\\", "\\left(", "\\begin{aligned} a", "a } b", "\\frac", "^", "_{", "\\end{x}", "\\textcolor", "\\textcolor{red}", "&", "\\right)", "x^", "%"}) {
+        CAPTURE(tex);
+        MathParts parts(tex);
+        parts.locate(true, 20, 1);
+        parts.between(QPointF(1, 1), QPointF(30, 5));
+        parts.around(0, 1);
+        parts.colored({0, 1}, "red");
+    }
+    MathParts deep(QString("{").repeated(3000) + "x" + QString("}").repeated(3000));
+    deep.colored({0, 6001}, "red");
+    MathParts long_(QString("\\sqrt").repeated(3000) + "x");
+    long_.around(0, 5);
+}
+
+TEST_CASE("notes: dragging over a formula selects what is passed of it, from either side, and that is copied")
+{
+    FormulaNote note("<p>Mean " + FormulaNote::inLine("\\hat m = \\mathbb{E}[y] + \\frac{u + v}{w}") + " here</p><pre class=\"math\">$$\\begin{aligned} p &amp;= q + r \\\\ &amp;= s \\end{aligned}$$</pre><p>end</p>");
+    auto* edit = note.edit;
+    const auto before = documentToNoteHtml(edit->document());
+    const int f = note.formulas()[0];
+    // to the right, to the left
+    note.drag(note.at("\\mathbb{E}", 0, 0.2), note.at("]", 0, 0.9));
+    CHECK(note.copied() == "$\\mathbb{E}[y]$");
+    CHECK(edit->textCursor().anchor() == f);
+    CHECK(edit->textCursor().position() == f + 1);
+    CHECK(QApplication::clipboard()->mimeData()->html().contains("<span class=\"math\">$\\mathbb{E}[y]$</span>"));
+    note.drag(note.at("]", 0, 0.9), note.at("\\mathbb{E}", 0, 0.2));
+    CHECK(note.copied() == "$\\mathbb{E}[y]$");
+    CHECK(edit->textCursor().position() == f);
+    // in a numerator, and out of it: the fraction
+    note.drag(note.at("v", 0, 0.9), note.at("u", 0, 0.1));
+    CHECK(note.copied() == "$u + v$");
+    note.drag(note.at("v", 0, 0.9), note.at("+", 0, 0.1));
+    CHECK(note.copied() == "$+ \\frac{u + v}{w}$");
+    // from the words after it, and before it
+    note.drag(note.at("w") + QPoint(60, 0), note.at("+", 0, 0.1));
+    CHECK(note.copied().startsWith("$+ \\frac{u + v}{w}$ h"));
+    CHECK(note.copied().size() < 30);
+    note.drag(QPoint(4, note.at("]").y()), note.at("\\hat m", 0, 0.9));
+    CHECK(note.copied() == "Mean $\\hat m$");
+    // from one to another
+    note.drag(note.at("\\frac{u + v}{w}", 0, 0.3), note.at("q", 1, 0.9));
+    CHECK(note.copied() == "$\\frac{u + v}{w}$ here\n$$p = q$$");
+    CHECK(edit->formulaParts().size() == 2);
+    // of several lines
+    note.drag(note.at("s", 1, 0.9), note.at("q", 1, 0.1));
+    CHECK(note.copied() == "$$\\begin{aligned} & q + r \\\\ &= s \\end{aligned}$$");
+    note.drag(note.at("p", 1, 0.1), note.at("r", 1, 0.9));
+    CHECK(note.copied() == "$p = q + r$");
+    // all of it is the formula; with Shift, on from where it began
+    note.drag(note.at("p", 1, 0.1), note.at("s", 1, 0.9));
+    CHECK(edit->formulaParts().empty());
+    CHECK(note.copied() == "$$\\begin{aligned} p &= q + r \\\\ &= s \\end{aligned}$$");
+    note.drag(note.at("\\mathbb{E}", 0, 0.2), note.at("[", 0, 0.9));
+    CHECK(note.copied() == "$\\mathbb{E}[$");
+    QTest::mouseClick(edit->viewport(), Qt::LeftButton, Qt::ShiftModifier, note.at("]", 0, 0.9));
+    CHECK(note.copied() == "$\\mathbb{E}[y]$");
+    CHECK(documentToNoteHtml(edit->document()) == before);
+    CHECK_FALSE(edit->document()->isUndoAvailable());
+    // a key that moves the cursor: nothing is selected in part
+    QTest::keyClick(edit, Qt::Key_Right);
+    CHECK(edit->formulaParts().empty());
+    // pasted, it is a formula
+    auto c = edit->textCursor();
+    note.drag(note.at("v", 0, 0.9), note.at("u", 0, 0.1));
+    edit->copy();
+    c.movePosition(QTextCursor::End);
+    edit->setTextCursor(c);
+    edit->paste();
+    CHECK(note.latex(2) == "u + v");
+    // a click opens it still, also one that slips
+    edit->undo();
+    for (int slip : {0, 2, 5}) {
+        const auto at = note.at("\\mathbb{E}");
+        QTest::mousePress(edit->viewport(), Qt::LeftButton, {}, at);
+        const auto to = at + QPoint(0, slip);
+        QMouseEvent move(QEvent::MouseMove, to, edit->viewport()->mapToGlobal(to), Qt::NoButton, Qt::LeftButton, {});
+        QApplication::sendEvent(edit->viewport(), &move);
+        QTest::mouseRelease(edit->viewport(), Qt::LeftButton, {}, to);
+        CHECK(edit->writesFormula());
+        QTest::keyClick(edit, Qt::Key_Escape);
+        CHECK_FALSE(edit->writesFormula());
+    }
+    CHECK(documentToNoteHtml(edit->document()) == before);
+}
+
+TEST_CASE("notes: some of a formula selected is deleted, cut, typed over, and one step to undo; the rest of it stays")
+{
+    const QString tex = "x = \\alpha a + \\frac{b}{c}";
+    FormulaNote note("<p>So " + FormulaNote::inLine(tex) + " and " + FormulaNote::inLine("u + v") + " it</p>");
+    auto* edit = note.edit;
+    const auto before = documentToNoteHtml(edit->document());
+    auto undone = [&] {
+        edit->undo();
+        CHECK(ss(documentToNoteHtml(edit->document())) == ss(before));
+        CHECK_FALSE(edit->document()->isUndoAvailable());
+    };
+    for (auto key : {Qt::Key_Delete, Qt::Key_Backspace}) {
+        note.drag(note.at("\\frac{b}{c}", 0, 0.9), note.at("+", 0, 0.1));
+        QTest::keyClick(edit, key);
+        CHECK(note.latex() == "x = \\alpha a");
+        CHECK(edit->toPlainText().startsWith("So "));
+        undone();
+    }
+    note.drag(note.at("\\alpha", 0, 0.1), note.at("\\alpha", 0, 0.95));
+    QTest::keyClick(edit, Qt::Key_X, Qt::ControlModifier);
+    CHECK(QApplication::clipboard()->text() == "$\\alpha$");
+    CHECK(note.latex() == "x = a + \\frac{b}{c}");
+    undone();
+    // typed over: in its source
+    note.drag(note.at("\\alpha", 0, 0.1), note.at("\\alpha", 0, 0.95));
+    QTest::keyClicks(edit, "k");
+    CHECK(edit->toPlainText().contains("$x = k a + \\frac{b}{c}$"));
+    QTest::keyClick(edit, Qt::Key_Escape);
+    CHECK(note.latex() == "x = k a + \\frac{b}{c}");
+    undone();
+    // Enter: its source, the same selected; text pasted takes its place
+    note.drag(note.at("\\frac{b}{c}", 0, 0.9), note.at("\\frac{b}{c}", 0, 0.1));
+    QTest::keyClick(edit, Qt::Key_Return);
+    CHECK(edit->textCursor().selectedText() == "\\frac{b}{c}");
+    QTest::keyClick(edit, Qt::Key_Escape);
+    CHECK(documentToNoteHtml(edit->document()) == before);
+    note.drag(note.at("\\frac{b}{c}", 0, 0.9), note.at("\\frac{b}{c}", 0, 0.1));
+    QApplication::clipboard()->setText("$z^2$");
+    edit->paste();
+    QTest::keyClick(edit, Qt::Key_Escape);
+    CHECK(note.latex() == "x = \\alpha a + z^2");
+    undone();
+    // Chinese typed over it
+    note.drag(note.at("\\alpha", 0, 0.1), note.at("\\alpha", 0, 0.95));
+    QInputMethodEvent words;
+    words.setCommitString(QString::fromUtf8("字"));
+    QCoreApplication::sendEvent(edit, &words);
+    CHECK(edit->toPlainText().contains(QString::fromUtf8("$x = 字 a")));
+    QTest::keyClick(edit, Qt::Key_Escape);
+    undone();
+    // the context menu's Cut and Copy LaTeX
+    auto menu = [&](const char* wanted) {
+        bool found = false;
+        QTimer::singleShot(0, edit, [&] {
+            auto* shown = qobject_cast<QMenu*>(QApplication::activePopupWidget());
+            if (!shown)
+                return;
+            for (auto* a : shown->actions())
+                if (a->objectName() == wanted || a->text() == wanted) {
+                    found = true;
+                    a->trigger();
+                }
+            shown->close();
+        });
+        const auto at = note.at("=");
+        QContextMenuEvent e(QContextMenuEvent::Mouse, at, edit->viewport()->mapToGlobal(at));
+        QApplication::sendEvent(edit->viewport(), &e);
+        CHECK(found);
+    };
+    note.drag(note.at("\\frac{b}{c}", 0, 0.9), note.at("+", 0, 0.1));
+    menu("Copy LaTeX");
+    CHECK(QApplication::clipboard()->text() == "+ \\frac{b}{c}");
+    menu("edit-cut");
+    CHECK(QApplication::clipboard()->text() == "$+ \\frac{b}{c}$");
+    CHECK(note.latex() == "x = \\alpha a");
+    undone();
+    // from one to the other: the words between them too
+    note.drag(note.at("v", 1, 0.9), note.at("\\frac{b}{c}", 0, 0.5));
+    CHECK(edit->formulaParts().size() == 1);  // (all of the second)
+    note.drag(note.at("u", 1, 0.9), note.at("\\frac{b}{c}", 0, 0.5));
+    CHECK(edit->formulaParts().size() == 2);
+    QTest::keyClicks(edit, "Q");
+    CHECK(note.latex(0) == "x = \\alpha a +");
+    CHECK(note.latex(1) == "+ v");
+    CHECK(edit->document()->toPlainText() == QString("So ") + QChar(QChar::ObjectReplacementCharacter) + "Q" + QChar(QChar::ObjectReplacementCharacter) + " it");
+    while (edit->document()->isUndoAvailable())
+        edit->undo();
+    CHECK(documentToNoteHtml(edit->document()) == before);
+    // with another formula open: that one done, this selected
+    QTest::mouseClick(edit->viewport(), Qt::LeftButton, {}, note.at("u", 1));
+    REQUIRE(edit->writesFormula());
+    note.drag(note.at("\\alpha", 0, 0.1), note.at("\\frac{b}{c}", 0, 0.9));
+    CHECK_FALSE(edit->writesFormula());
+    CHECK(note.copied() == "$\\alpha a + \\frac{b}{c}$");
+}
+
+TEST_CASE("notes: the colour button colours what is selected of a formula, and its source")
+{
+    FormulaNote note("<p>So " + FormulaNote::inLine("E = m c^2") + " and more</p>");
+    auto* edit = note.edit;
+    const auto before = documentToNoteHtml(edit->document());
+    note.drag(note.at("m", 0, 0.1), note.at("m", 0, 0.9));
+    note.choose("Text: Red");
+    CHECK(note.latex() == "E = \\textcolor{red}{m} c^2");
+    CHECK(note.copied() == "$\\textcolor{red}{m}$");  // (selected still)
+    note.choose("Text: Purple");
+    CHECK(note.latex() == "E = \\textcolor{violet}{m} c^2");
+    note.choose("Highlight: Green");  // (nothing: that is of words)
+    CHECK(note.latex() == "E = \\textcolor{violet}{m} c^2");
+    note.choose("Clear formatting");
+    CHECK(note.latex() == "E = m c^2");
+    while (edit->document()->isUndoAvailable())
+        edit->undo();
+    CHECK(documentToNoteHtml(edit->document()) == before);
+    // of one of its colour, in the middle: the rest keeps it
+    note.drag(note.at("E", 0, 0.1), note.at("m", 0, 0.9));
+    note.choose("Text: Blue");
+    CHECK(note.latex() == "\\textcolor{blue}{E = m} c^2");
+    note.drag(note.at("=", 0, 0.1), note.at("=", 0, 0.9));
+    note.choose("Clear formatting");
+    CHECK(note.latex() == "\\textcolor{blue}{E }=\\textcolor{blue}{ m} c^2");
+    while (edit->document()->isUndoAvailable())
+        edit->undo();
+    // words with it: both, in one step
+    note.drag(note.at("c^2") + QPoint(50, 0), note.at("m", 0, 0.1));
+    note.choose("Text: Red");
+    CHECK(note.latex() == "E = \\textcolor{red}{m c^2}");
+    CHECK(documentToNoteHtml(edit->document()).contains("<span style=\"color: #ff6666\"> a"));
+    edit->undo();
+    CHECK(documentToNoteHtml(edit->document()) == before);
+    // the source: what is selected as it is LaTeX, or what is typed next
+    QTest::mouseClick(edit->viewport(), Qt::LeftButton, {}, note.at("m"));
+    REQUIRE(edit->writesFormula());
+    auto c = edit->textCursor();
+    const int start = int(edit->toPlainText().indexOf('$')) + 1;
+    c.setPosition(start + 6);
+    c.setPosition(start + 8, QTextCursor::KeepAnchor);  // ("c^": with its 2)
+    edit->setTextCursor(c);
+    note.choose("Text: Green");
+    CHECK(edit->toPlainText().contains("$E = m \\textcolor{green}{c^2}$"));
+    CHECK(edit->textCursor().selectedText() == "\\textcolor{green}{c^2}");
+    note.choose("Clear formatting");
+    CHECK(edit->toPlainText().contains("$E = m c^2$"));
+    c = edit->textCursor();
+    c.setPosition(start + 1);
+    edit->setTextCursor(c);
+    note.choose("Text: Orange");
+    QTest::keyClicks(edit, "_0");
+    CHECK(edit->toPlainText().contains("$E\\textcolor{orange}{_0} = m c^2$"));
+    QTest::keyClick(edit, Qt::Key_Escape);
+    CHECK(note.latex() == "E\\textcolor{orange}{_0} = m c^2");
+    // the format of words and formulas cleared: a formula stays one
+    edit->selectAll();
+    note.choose("Text: Red");
+    note.choose("Clear formatting");
+    CHECK(note.formulas().size() == 1);
+    CHECK(edit->toPlainText().startsWith("So "));
+}
+
+TEST_CASE("notes: only what is selected of a formula is shown so, all of one as clearly")
+{
+    FormulaNote note("<p>So " + FormulaNote::inLine("a + b + c + d + e + f") + " and</p>");
+    auto* edit = note.edit;
+    const auto ground = edit->palette().color(QPalette::Active, QPalette::Highlight);
+    auto shown = [&](QPoint at) {
+        const auto image = edit->viewport()->grab().toImage();
+        return image.pixelColor(QPoint(int(at.x() * image.devicePixelRatio()), int(at.y() * image.devicePixelRatio())));
+    };
+    // (above the signs, in their line)
+    auto over = [&](const char* sign) { return QPoint(note.at(sign).x(), note.at("a").y() - 8); };
+    CHECK(shown(over("c")) != ground);
+    note.drag(note.at("d", 0, 0.9), note.at("b", 0, 0.1));
+    REQUIRE(note.copied() == "$b + c + d$");
+    CHECK(shown(over("b")) == ground);
+    CHECK(shown(over("c")) == ground);
+    CHECK(shown(over("d")) == ground);
+    CHECK(shown(over("a")) != ground);
+    CHECK(shown(over("f")) != ground);
+    edit->selectAll();
+    CHECK(shown(over("f")) == ground);
+    // its signs in the colour of words selected
+    const auto image = edit->viewport()->grab().toImage();
+    const auto ink = edit->palette().color(QPalette::Active, QPalette::HighlightedText);
+    int clear = 0;
+    for (int x = int(note.at("a", 0, 0).x() * image.devicePixelRatio()); x < int(note.at("f", 0, 1).x() * image.devicePixelRatio()); ++x)
+        for (int y = 0; y < int((note.at("a").y() + 12) * image.devicePixelRatio()); ++y) {
+            const auto p = image.pixelColor(x, y);
+            clear += std::abs(p.red() - ink.red()) + std::abs(p.green() - ink.green()) + std::abs(p.blue() - ink.blue()) < 60;
+        }
+    CHECK(clear > 10);
+}
+
+TEST_CASE("formulas: LaTeX's colours, by any of their names, and none that cannot be read")
+{
+    app();
+    auto name = [](const QString& written, const QString& model = {}) {
+        const auto c = latexColor(written, model);
+        return c ? ss(c->name()) : std::string("none");
+    };
+    CHECK(name("red") == "#ff0000");
+    CHECK(name("teal") == "#008080");
+    CHECK(name("ForestGreen") == "#009b55");
+    CHECK(name("forestgreen") == "#228b22");
+    CHECK(name("red!50!blue") == "#800080");
+    CHECK(name("red!20") == "#ffcccc");
+    CHECK(name("#f80") == "#ff8800");
+    CHECK(name("FF8800", "HTML") == "#ff8800");
+    CHECK(name("255, 136, 0", "RGB") == "#ff8800");
+    CHECK(name("1,0.5,0", "rgb") == "#ff8000");
+    CHECK(name("0.5", "gray") == "#808080");
+    CHECK(name("0,1,1,0", "cmyk") == "#ff0000");
+    for (auto none : {"nosuch", "", "red!x", "1,2", "#12", "red!50!nosuch"})
+        CHECK(name(none) == "none");
+
+    const QColor pale("#eceef3"), dark("#15171c");
+    CHECK(drawnColors("a + b", pale) == "a + b");
+    CHECK(drawnColors("\\textcolor{red}{x} y", pale) == "\\textcolor{#ff0000}{x} y");
+    CHECK(drawnColors("\\textcolor[HTML]{FF8800}{x}", pale) == "\\textcolor{#ff8800}{x}");
+    CHECK(drawnColors("{\\color{red} a} b", pale) == "{\\textcolor{#ff0000}{ a}} b");
+    CHECK(drawnColors("a \\color{red} b & c \\\\ d", pale) == "a \\textcolor{#ff0000}{ b }& c \\\\ d");
+    CHECK(drawnColors("\\left( \\color{red} a \\right) b", pale) == "\\left( \\textcolor{#ff0000}{ a }\\right) b");
+    CHECK(drawnColors("\\textcolor{red}{a &= b}", pale) == "\\textcolor{#ff0000}{a }&\\textcolor{#ff0000}{= b}");
+    CHECK(drawnColors("\\definecolor{mine}{HTML}{22AA88}\\textcolor{mine}{x}", pale) == "\\textcolor{#22aa88}{x}");
+    // no such colour, or black on dark: as the words
+    CHECK(drawnColors("\\textcolor{nosuch}{x}", pale) == "\\textcolor{#eceef3}{x}");
+    CHECK(drawnColors("\\textcolor{black}{x}", pale) == "\\textcolor{#eceef3}{x}");
+    CHECK(drawnColors("\\textcolor{white}{x}", dark) == "\\textcolor{#15171c}{x}");
+    // too dark on dark, too pale on white: of the same hue, lighter or darker
+    auto shown = [&](const char* tex, const QColor& words) { return QColor(drawnColors(tex, words).mid(11, 7)); };
+    CHECK(shown("\\textcolor{blue}{x}", pale).lightness() > 160);
+    CHECK(shown("\\textcolor{blue}{x}", pale).hslHue() == 240);
+    CHECK(shown("\\textcolor{blue}{x}", dark) == QColor("#0000ff"));
+    CHECK(shown("\\textcolor{yellow}{x}", dark).lightness() < 90);
+    CHECK(shown("\\textcolor{yellow}{x}", pale) == QColor("#ffff00"));
+    // on a box: words that are read on it
+    CHECK(drawnColors("\\colorbox{yellow}{x}", pale) == "\\colorbox{#ffff00}{\\textcolor{#15171c}{x}}");
+    CHECK(drawnColors("\\colorbox{yellow}{x}", dark) == "\\colorbox{#ffff00}{x}");
+    // all of it is drawn, as wide as without its colours
+    for (auto tex : {"\\textcolor{red}{a &= b} \\\\ c &= d", "E = {\\color{red} m} c^2", "\\frac{\\color{teal} a}{b}"}) {
+        QString plain(tex);
+        plain.replace("\\textcolor{red}{a &= b}", "a &= b").replace("\\color{red}", "").replace("\\color{teal}", "");
+        CHECK(renderMath(tex, true, 24, pale, 1).ok);
+        CHECK(measureMath(tex, true, 24, 1).width == doctest::Approx(measureMath(plain, true, 24, 1).width).epsilon(0.03));
+    }
+}
+
+TEST_CASE("notes: a formula higher than the window stays where it is while it is selected from")
+{
+    QString rows;
+    for (int i = 0; i < 9; ++i)
+        rows += QString("a_%1 &amp;= \\frac{b}{c} + \\frac{d}{e} \\\\ ").arg(i);
+    FormulaNote note("<p>w</p><pre class=\"math\">$$\\begin{aligned} " + rows + " z &amp;= 0 \\end{aligned}$$</pre><p>end</p>");
+    auto* edit = note.edit;
+    note.editor.resize(700, 230);
+    QApplication::processEvents();
+    auto* bar = edit->verticalScrollBar();
+    REQUIRE(edit->document()->size().height() > 1.5 * edit->viewport()->height());
+    int selected = 0;
+    for (int at = 30; at < bar->maximum() - 30; at += 25) {
+        edit->setTextCursor(QTextCursor(edit->document()));
+        bar->setValue(at);
+        const int middle = edit->viewport()->width() / 2;
+        for (int side : {-1, 1}) {
+            note.drag(QPoint(middle + 22 * side, 20), QPoint(middle - 22 * side, edit->viewport()->height() - 15));
+            CHECK(bar->value() == at);
+            selected += int(edit->formulaParts().size());
+        }
+    }
+    CHECK(selected > 6);
 }

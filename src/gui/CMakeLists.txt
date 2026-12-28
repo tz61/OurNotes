@@ -22,13 +22,16 @@ set(OURNOTES_GUI_SOURCES
     link_handler.cpp
     look.cpp
     main_window.cpp
+    math_colors.cpp
     math_dialog.cpp
+    math_parts.cpp
     math_render.cpp
     math_text.cpp
     memory.cpp
     metadata_progress.cpp
     new_items.cpp
     note_editor.cpp
+    note_formula_parts.cpp
     note_html.cpp
     note_layout.cpp
     note_marks.cpp

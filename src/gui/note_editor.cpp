@@ -108,7 +108,7 @@ NoteTextEdit::NoteTextEdit(QWidget* parent) : QTextEdit(parent)
     connect(doc, &QTextDocument::contentsChange, this, [this](int from, int, int added) {
         const int steps = document()->availableUndoSteps();
         undoing_ = steps < std::exchange(steps_, steps) && !committing_;
-        if (committing_ || session_.undoSteps < 0)
+        if (committing_ || session_.undoSteps < 0 || composingMath_)
             return;
         const auto runs = mathRuns();
         if (runs.size() == 1 && (from < runs.front().start || from + added > runs.front().end))
@@ -1380,7 +1380,7 @@ void NoteTextEdit::keyPressEvent(QKeyEvent* e)
     bool swallow = std::exchange(swallowDollar_, false);
     if (swallow && e->text() == "$")
         return;  // the second $ of a $$ that one $ already closed
-    if (resizeKey(e) || pictureKey(e) || rowKey(e) || captionKey(e))
+    if (resizeKey(e) || partsKey(e) || pictureKey(e) || rowKey(e) || captionKey(e))
         return;
     if (markdown_ && !isReadOnly() && e->key() == Qt::Key_Backspace && e->modifiers() == Qt::NoModifier) {
         auto cursor = textCursor();
@@ -1606,9 +1606,12 @@ void NoteTextEdit::focusOutEvent(QFocusEvent* e)
 void NoteTextEdit::mousePressEvent(QMouseEvent* e)
 {
     pressPos_ = e->position().toPoint();
+    selecting_ = false;
     if (pictureMousePress(e))
         return;
+    pressAtFormula(e);
     pressAtMath(e, [&] { QTextEdit::mousePressEvent(e); });
+    pressedAtFormula(e);
 }
 
 // --- the mouse while a formula's source is open ----------------------------------------------
@@ -1743,11 +1746,25 @@ void NoteTextEdit::contextMenuEvent(QContextMenuEvent* e)
             });
         }
     }
+    const auto parts = formulaParts();
+    if (!parts.empty() && !isReadOnly())
+        for (auto* a : menu->actions())  // (Qt's would take the whole formulas)
+            if (const bool cut = a->objectName() == "edit-cut"; cut || a->objectName() == "edit-delete") {
+                a->disconnect(SIGNAL(triggered(bool)));
+                connect(a, &QAction::triggered, this, [this, cut] {
+                    if (cut)
+                        copy();
+                    removeFormulaParts();
+                });
+            }
     auto math = mathAt(e->pos());
     auto* first = menu->actions().isEmpty() ? nullptr : menu->actions().first();
     if (!math.isNull()) {
         QString latex;
         parseMathResourceName(math.charFormat().toImageFormat().name(), &latex, nullptr);
+        for (auto& one : parts)
+            if (one.at == math.selectionStart())
+                latex = MathParts(latex).copied(one.part);  // (what is selected of it)
         auto* editAct = new QAction(tr("Edit Formula"), menu.get());
         connect(editAct, &QAction::triggered, this, [this, math] { editMathInPlace(math); });
         auto* dialogAct = new QAction(tr("Formula Editor…"), menu.get());
@@ -1818,6 +1835,23 @@ QMimeData* NoteTextEdit::createMimeDataFromSelection() const
     }
     QTextDocument copy;
     QTextCursor(&copy).insertFragment(cursor.selection());
+    // of a formula selected in part, that part: in the line, unless it is lines itself
+    const auto parts = formulaParts();
+    const bool alone = cursor.selectionEnd() - cursor.selectionStart() == 1;
+    for (auto& part : parts) {
+        QTextCursor sign(&copy);
+        sign.setPosition(part.at == cursor.selectionStart() ? 0 : std::max(0, copy.characterCount() - 2));
+        sign.movePosition(QTextCursor::NextCharacter, QTextCursor::KeepAnchor);
+        QString latex;
+        bool display = false;
+        if (!sign.charFormat().isImageFormat() || !parseMathResourceName(sign.charFormat().toImageFormat().name(), &latex, &display))
+            continue;
+        bool lines = false;
+        const auto copied = MathParts(latex).copied(part.part, &lines);
+        sign.insertImage(mathFormat(copied, lines || (display && !alone), sign.charFormat()));
+    }
+    if (alone && !parts.empty())  // (not in the middle of a line, as a formula by itself is)
+        QTextCursor(copy.begin()).setBlockFormat(QTextBlockFormat());
     markForCopy(&copy);
     data->setData(kNoteFragmentMime, QTextDocumentFragment(&copy).toHtml().toUtf8());
     if (cursor.hasComplexSelection() && cursor.currentTable()) {
@@ -1915,6 +1949,12 @@ bool NoteTextEdit::canInsertFromMimeData(const QMimeData* source) const
 
 void NoteTextEdit::insertFromMimeData(const QMimeData* source)
 {
+    if (!isReadOnly() && !formulaParts().empty()) {  // (in place of what is selected of them)
+        if (insideFormula() && source->hasText())
+            openFormulaPart();
+        else
+            removeFormulaParts();
+    }
     // Into a formula being typed, text is its LaTeX (without $ signs of its own); into an
     // empty one, just opened with $$, the formula is done at once. Pictures are not: put after
     // it (placePictures), with what came with them.
@@ -2167,11 +2207,18 @@ void NoteTextEdit::mouseReleaseEvent(QMouseEvent* e)
     }
     // a click (not a drag) on a formula opens it for editing right here: on one that was there
     // when the button went down, not on the one that this click has just closed
-    const bool click = e->button() == Qt::LeftButton && mathPress_ != MathPress::Source &&
-                       (e->position().toPoint() - pressPos_).manhattanLength() < 4;
+    selectTo(e->position().toPoint());
+    const bool dragged = std::exchange(selecting_, false) && selectedFar_ && e->button() == Qt::LeftButton;
+    // (in one formula, passing nothing of it: a click whose hand slipped)
+    const bool slipped = dragged && partsFrom_ && partsTo_ && partsFrom_->position() == partsTo_->position();
+    const bool click = e->button() == Qt::LeftButton && mathPress_ != MathPress::Source && !(dragged && textCursor().hasSelection()) &&
+                       (slipped || (e->position().toPoint() - pressPos_).manhattanLength() < 4);
     auto math = click ? mathAt(e->position().toPoint()) : QTextCursor();
     QTextEdit::mouseReleaseEvent(e);
+    const bool another = mathPress_ == MathPress::Beside;
     releaseAtMath();
+    if (another && dragged && textCursor().hasSelection())
+        selectParts();  // (what was before them may be longer or shorter now)
     if (click) {
         if (!math.isNull())
             editMathInPlace(math);
@@ -2206,10 +2253,11 @@ void NoteTextEdit::mouseMoveEvent(QMouseEvent* e)
     bool reference = href.startsWith(kItemLinkPrefix.data(), Qt::CaseInsensitive);
     bool overLink = !href.isEmpty() && (e->modifiers() & Qt::ControlModifier || reference);
     const bool overPreview = preview_->isVisible() && preview_->geometry().contains(e->position().toPoint());
-    bool overMath = !isReadOnly() && !overPreview && mathPress_ == MathPress::None && !mathAt(e->pos()).isNull();
+    bool overMath = !isReadOnly() && !overPreview && mathPress_ == MathPress::None && !(e->buttons() & Qt::LeftButton) &&
+                    !mathAt(e->pos()).isNull();
     viewport()->setCursor(overLink || overMath ? Qt::PointingHandCursor : Qt::IBeamCursor);
     if (overMath) {
-        viewport()->setToolTip(tr("Click to edit the formula"));
+        viewport()->setToolTip(tr("Click to edit the formula, drag to select some of it"));
     } else if (reference) {
         auto opens = describeLink ? describeLink(href).second : QString();
         viewport()->setToolTip(opens.isEmpty() ? tr("Not in your libraries") : asPlainText(tr("Click to open %1").arg(opens)));
@@ -2217,6 +2265,8 @@ void NoteTextEdit::mouseMoveEvent(QMouseEvent* e)
         viewport()->setToolTip({});
     }
     QTextEdit::mouseMoveEvent(e);
+    if (e->buttons() & Qt::LeftButton)
+        selectTo(e->position().toPoint());
 }
 
 // --- NoteEditor ---------------------------------------------------------------------------
@@ -2490,15 +2540,17 @@ void NoteEditor::buildToolbar()
     for (auto& c : schema::kAnnotationColors)
         colorMenu->addAction(colorIcon(c.hex), tr("Text: %1").arg(c.name), this, [this, hex = QString(c.hex)] { setTextColor(QColor(hex), false); });
     colorMenu->addSeparator();
+    std::vector<QAction*> marks;
     for (auto& c : schema::kAnnotationColors)
-        colorMenu->addAction(colorIcon(c.hex, 14, false), tr("Highlight: %1").arg(c.name), this,
-                             [this, hex = QString(c.hex)] { setTextColor(QColor(hex), true); });
-    colorMenu->addSeparator();
-    colorMenu->addAction(tr("Clear formatting"), this, [this] {
-        auto cursor = edit_->textCursor();
-        cursor.setCharFormat(QTextCharFormat());
-        edit_->setTextCursor(cursor);
+        marks.push_back(colorMenu->addAction(colorIcon(c.hex, 14, false), tr("Highlight: %1").arg(c.name), this,
+                                             [this, hex = QString(c.hex)] { setTextColor(QColor(hex), true); }));
+    connect(colorMenu, &QMenu::aboutToShow, this, [this, marks] {  // (some of a formula has no such)
+        const bool inside = edit_->insideFormula();
+        for (auto* a : marks)
+            a->setEnabled(!inside);
     });
+    colorMenu->addSeparator();
+    colorMenu->addAction(tr("Clear formatting"), this, &NoteEditor::clearFormatting);
     menuButton("colour", tr("Text and highlight colour"), colorMenu)->setObjectName("noteColour");
 
     toolbar_->addSeparator();
@@ -3074,10 +3126,28 @@ void NoteEditor::insertLink()
     }
 }
 
+// The LaTeX name of one of the colours words have here (its purple is a red: violet)
+static QString latexColorName(const QColor& c)
+{
+    for (auto& known : schema::kAnnotationColors)
+        if (QColor(QString(known.hex)) == c) {
+            const auto name = QString(known.name).toLower();
+            return name == "purple" ? QString("violet") : name;
+        }
+    return c.name();
+}
+
 void NoteEditor::setTextColor(const QColor& c, bool background)
 {
     if (edit_->isReadOnly())
         return;
+    // some of a formula, or of its source: in LaTeX's own colours
+    const int steps = edit_->document()->availableUndoSteps();
+    if (!background)
+        edit_->colorFormula(latexColorName(c));
+    if (edit_->insideFormula())
+        return;
+    const auto parts = edit_->formulaParts();
     const auto base = edit_->palette().color(QPalette::Base);
     auto coloured = [&](QTextCharFormat f) {
         if (background) {
@@ -3097,9 +3167,10 @@ void NoteEditor::setTextColor(const QColor& c, bool background)
         edit_->setCurrentCharFormat(coloured(edit_->currentCharFormat()));
         return;
     }
-    // each piece with what it is otherwise
+    // each piece with what it is otherwise (formulas selected in part are done, or left as they are)
     std::vector<std::tuple<int, int, QTextCharFormat>> pieces;
-    const int from = cursor.selectionStart(), to = cursor.selectionEnd();
+    const int first = cursor.selectionStart(), end = cursor.selectionEnd();
+    const int from = first + (!parts.empty() && parts.front().at == first ? 1 : 0), to = end - (!parts.empty() && parts.back().at == end - 1 ? 1 : 0);
     for (auto block = edit_->document()->findBlock(from); block.isValid() && block.position() < to; block = block.next())
         for (auto it = block.begin(); !it.atEnd(); ++it) {
             const auto piece = it.fragment();
@@ -3107,14 +3178,56 @@ void NoteEditor::setTextColor(const QColor& c, bool background)
             if (a < b)
                 pieces.emplace_back(a, b, coloured(piece.charFormat()));
         }
+    format(pieces, parts, edit_->document()->availableUndoSteps() != steps);
+}
+
+void NoteEditor::format(const std::vector<std::tuple<int, int, QTextCharFormat>>& pieces, const std::vector<NoteTextEdit::FormulaPart>& parts, bool join)
+{
     QTextCursor edit(edit_->document());
-    edit.beginEditBlock();
+    if (join && !parts.empty())
+        edit.joinPreviousEditBlock();  // (one step with them)
+    else
+        edit.beginEditBlock();
     for (auto& [a, b, format] : pieces) {
         edit.setPosition(a);
         edit.setPosition(b, QTextCursor::KeepAnchor);
         edit.setCharFormat(format);
     }
     edit.endEditBlock();
+    edit_->setFormulaParts(parts);  // (selected still)
+}
+
+// (a formula is one still, and a picture)
+void NoteEditor::clearFormatting()
+{
+    if (edit_->isReadOnly())
+        return;
+    const int steps = edit_->document()->availableUndoSteps();
+    edit_->colorFormula({});
+    if (edit_->insideFormula())
+        return;
+    const auto parts = edit_->formulaParts();
+    auto cursor = edit_->textCursor();
+    if (!cursor.hasSelection()) {
+        edit_->setCurrentCharFormat(QTextCharFormat());
+        return;
+    }
+    std::vector<std::tuple<int, int, QTextCharFormat>> pieces;
+    const int from = cursor.selectionStart(), to = cursor.selectionEnd();
+    for (auto block = edit_->document()->findBlock(from); block.isValid() && block.position() < to; block = block.next())
+        for (auto it = block.begin(); !it.atEnd(); ++it) {
+            const auto piece = it.fragment();
+            const int a = std::max(from, piece.position()), b = std::min(to, piece.position() + piece.length());
+            if (a >= b || std::any_of(parts.begin(), parts.end(), [&](auto& part) { return part.at >= a && part.at < b; }))
+                continue;
+            QTextCharFormat plain;
+            QString latex;
+            bool display = false;
+            if (const auto f = piece.charFormat(); f.isImageFormat())
+                plain = parseMathResourceName(f.toImageFormat().name(), &latex, &display) ? mathFormat(latex, display, {}) : f;
+            pieces.emplace_back(a, b, plain);
+        }
+    format(pieces, parts, edit_->document()->availableUndoSteps() != steps);
 }
 
 void NoteEditor::updateToolbar()

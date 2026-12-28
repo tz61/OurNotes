@@ -1,14 +1,18 @@
 #pragma once
 
+#include <QHash>
 #include <QTextEdit>
 #include <QTimer>
 #include <QWidget>
 
 #include <functional>
+#include <memory>
 #include <optional>
+#include <tuple>
 #include <vector>
 
 #include "core/json.h"
+#include "gui/math_parts.h"
 
 class QComboBox;
 class QFrame;
@@ -85,6 +89,23 @@ public:
     // A picture of another note, pasted from it, by its resource name ("attachment:KEY"):
     // this note keeps a copy of its own (storeImage).
     std::function<QImage(const QString& name)> loadPicture;
+    // Parts of formulas (note_formula_parts.cpp): a selection begun or ended in a formula, by the
+    // mouse, takes of it the signs passed, as LaTeX is made of them (see math_parts.h): one term of
+    // it, a numerator, a row. Copied, cut, deleted, coloured it is that part, in the note's text a
+    // whole formula always. The formulas selected in part: at the start or the end, or one alone.
+    struct FormulaPart {
+        int at = 0;  // where the formula is
+        MathParts::Range part;
+        bool operator==(const FormulaPart& o) const { return at == o.at && part == o.part; }
+    };
+    std::vector<FormulaPart> formulaParts() const;
+    void setFormulaParts(std::vector<FormulaPart> parts);
+    // Selected: a part of one formula, or something in a formula's source, and nothing else
+    bool insideFormula() const;
+    // What is selected of formulas in a colour LaTeX has a name for ("": in none), also in one's
+    // source; there with nothing selected, what is typed next. False: nothing of a formula is selected.
+    bool colorFormula(const QString& name);
+    void removeFormulaParts();  // with what is selected between them
     int pickedPicture() const;  // where the picture picked is, or -1
     bool caretHidden() const { return caretHidden_; }  // (see updateCaret)
     void pickPicture(int pos);
@@ -160,6 +181,30 @@ private:
     void updateMathPreview(bool mayScroll = true);
     void cursorMoved();
     // a press, and its release, while a formula's source is open
+    // a point in a formula: where it is, and the point in its image
+    struct FormulaPoint {
+        QTextCursor at;
+        QPointF point;
+        int position() const { return at.isNull() ? -1 : at.selectionStart(); }
+    };
+    std::shared_ptr<const MathParts> partsAt(int pos, qreal* scale = nullptr, QRectF* rect = nullptr) const;  // (rect: in the viewport)
+    std::optional<FormulaPoint> formulaPoint(const QPoint& viewportPos);
+    void pressAtFormula(QMouseEvent* e);  // before the press, and
+    void pressedAtFormula(QMouseEvent* e);  // after it
+    void selectTo(const QPoint& viewportPos);
+    void selectParts();
+    void openFormulaPart();
+    bool partsKey(QKeyEvent* e);  // a key for parts of formulas selected (true: used)
+    void drawSelectedFormulas(QPainter& p, const QHash<int, QRectF>& drawn) const;  // (drawn: where each is)
+    struct {
+        std::vector<FormulaPart> of;
+        int anchor = 0, position = 0, revision = -1;  // the selection they are of, and the text
+    } parts_;
+    std::optional<FormulaPoint> partsFrom_, partsTo_;
+    int partsAnchor_ = -1;    // (partsFrom_ is that of the selection from there)
+    bool selecting_ = false;  // the button is down, and what it passes is selected
+    bool selectedFar_ = false;
+    int pressScroll_ = 0;
     void pressAtMath(QMouseEvent* e, const std::function<void()>& press);
     void releaseAtMath();
     bool onMathSource(const MathRun& run, const QPoint& viewportPos) const;
@@ -250,6 +295,7 @@ private:
     bool undoing_ = false;   // that change was one undone
     bool committing_ = false;
     bool editingMath_ = false;  // the cursor was inside a formula's source
+    bool composingMath_ = false;  // an input method writes in it: told as a change of all its paragraph
     bool pairTyped_ = false;    // the formula being typed was opened with "$$" in a line
     bool swallowDollar_ = false;  // a formula was just closed with "$": a second one is not text
     QTextCursor revealed_;      // the heading shown as "## …" (see revealHeading)
@@ -321,6 +367,9 @@ private:
     void toggleQuote();
     void insertLink();
     void setTextColor(const QColor& c, bool background);
+    void clearFormatting();
+    // join: with the change to `parts`, the formulas selected in part, just made
+    void format(const std::vector<std::tuple<int, int, QTextCharFormat>>& pieces, const std::vector<NoteTextEdit::FormulaPart>& parts, bool join);
     void toggleCode();
     void choosePictures();
     void buildToolbar();

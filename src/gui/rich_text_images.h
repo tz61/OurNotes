@@ -3,6 +3,7 @@
 #include <QColor>
 #include <QObject>
 #include <QSizeF>
+#include <QTextFormat>
 #include <QTextObjectInterface>
 
 #include <functional>
@@ -10,9 +11,7 @@
 #include <vector>
 
 class QTextBlock;
-class QTextCharFormat;
 class QTextDocument;
-class QTextImageFormat;
 
 namespace on::gui {
 
@@ -78,6 +77,20 @@ public:
     };
     std::optional<OnLine> formulaOnLine(QTextDocument* doc, int pos, const QTextFormat& format);
 
+    // A formula and where it is drawn, in the document's coordinates; `scale`: how much smaller it is
+    // than its image (one wider than the text).
+    struct Formula {
+        QString latex;
+        bool display = false;
+        qreal pixelSize = 0, scale = 1;
+        QRectF rect;
+        QTextCharFormat format;
+    };
+    std::optional<Formula> formulaAt(QTextDocument* doc, int pos, qreal dpr);
+    // Told by each formula as it is drawn, to the pixel: its place in the note, and its rectangle on
+    // what is painted on. (formulaAt has it within a pixel or two.) Null: nobody listens.
+    void setDrawn(std::function<void(int, const QRectF&)> drawn) { drawn_ = std::move(drawn); }
+
     // Where the picture at `pos` is drawn, in the document's coordinates (no room around it).
     QRectF pictureRect(QTextDocument* doc, int pos);
     // While the picture at `pos` is being resized: it (and its row) shown that high; 0: as
@@ -103,6 +116,7 @@ private:
     }
     std::function<QColor()> colorSource_;
     std::function<bool(int)> later_;
+    std::function<void(int, const QRectF&)> drawn_;
     bool quick_ = false;
     qreal dpr_ = 0;  // of what it was drawn on last
     struct {

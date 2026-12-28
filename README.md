@@ -138,8 +138,13 @@ Windows, with an app for Android, iPhone and iPad to read, annotate, write notes
   closing `$`) renders it again. A `$` typed after `$$…` or `$…` in the line closes the
   formula; pasting into a formula just opened makes it at once; one left empty keeps its
   `$` signs, and putting the cursor between them opens it again. Rendered with MicroTeX in the text colour (or a colour
-  set in Preferences; `\textcolor{red}{…}` for single formulas) and stored like
-  Zotero's math. Pictures pasted or dropped in are shown small: into text, on a line of
+  set in Preferences) and stored like Zotero's math. Dragging over a formula selects what is
+  passed of it, from either side, as LaTeX is made of it (a term, a numerator, some of its
+  lines), also on from words or from another formula: copied it is that part (`$…$`), Delete
+  takes it out, typing or Enter opens the source with it selected. The colour button colours it
+  (`\textcolor{red}{…}`), or what is selected in the source. Colours are written as in LaTeX:
+  `\textcolor`, `\color`, `\colorbox`, names (`teal`, `ForestGreen`, `red!50!blue`), `[HTML]{FF8800}`;
+  one that could not be read on the note's background is shown lighter or darker. Pictures pasted or dropped in are shown small: into text, on a line of
   their own; into a line of pictures, where the cursor is (a click beside them, between
   them or on a picture's left or right edge puts it there), or right after the one picked.
   A click on a picture picks it (an outline, no text cursor beside it), with buttons to

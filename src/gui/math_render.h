@@ -2,7 +2,11 @@
 
 #include <QColor>
 #include <QImage>
+#include <QRectF>
 #include <QString>
+
+#include <utility>
+#include <vector>
 
 namespace on::gui {
 
@@ -21,6 +25,18 @@ MathImage renderMath(const QString& latex, bool display, qreal pixelSize, const 
 bool mathDrawn(const QString& latex, bool display, qreal pixelSize, const QColor& color, qreal dpr);  // is it cached
 // How large it is, without its image: a fifth of the work, for what is laid out and not seen yet.
 MathImage measureMath(const QString& latex, bool display, qreal pixelSize, qreal dpr);
+
+// Every sign and line of a formula as it is drawn, in that order: where it is in the image, and its
+// colour. asDrawn: with its colours as they are shown (see drawnColors), else as they are written.
+// (For what is where in it: math_parts.h.) None where it cannot be drawn.
+struct MathSign {
+    QRectF rect;
+    QRgb color = 0;
+};
+std::vector<MathSign> mathSigns(const QString& latex, bool display, qreal pixelSize, qreal dpr, bool asDrawn = true);
+// How many arguments a command takes, and where it takes one in [ ]: before the first of them (1),
+// after it (2), nowhere (0). One not known: none.
+std::pair<int, int> mathArguments(const QString& command);
 
 // Notes keep formulas as document images named "math:i:<base64url>" (inline) or
 // "math:d:<base64url>" (display), so the LaTeX travels with the image; its line breaks

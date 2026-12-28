@@ -1,5 +1,7 @@
 #include "gui/math_render.h"
 
+#include "gui/math_colors.h"
+
 #include <QCache>
 #include <QCoreApplication>
 #include <QDir>
@@ -24,6 +26,7 @@
 // gui/common.h there. latex.h, beside MicroTeX's, has it included first.
 #include "latex.h"
 #include "core/formula.h"
+#include "core/macro.h"
 #include "fonts/fonts.h"
 #include "render.h"
 #include "platform/qt/graphic_qt.h"
@@ -127,13 +130,21 @@ class InkEngine : public QPaintEngine {
 public:
     InkEngine() : QPaintEngine(AllFeatures) {}
     QRectF ink;  // in the device's pixels
+    std::vector<MathSign>* signs = nullptr;  // (each by itself as well, in the colour told)
+    QRgb color = 0;
 
+    void put(const QRectF& r)
+    {
+        ink |= r;
+        if (signs)
+            signs->push_back({r, color});
+    }
     void add(const QRectF& rect, bool stroked = true)
     {
         const auto pen = painter()->pen();
         const qreal line = stroked && pen.style() != Qt::NoPen ? std::max<qreal>(pen.widthF(), 0) / 2 : 0;
         const qreal room = stroked ? 1 : 0;  // (a line is put on whole pixels)
-        ink |= painter()->combinedTransform().mapRect(rect.normalized().adjusted(-line, -line, line, line)).adjusted(-room, -room, room + 0.01, room + 0.01);
+        put(painter()->combinedTransform().mapRect(rect.normalized().adjusted(-line, -line, line, line)).adjusted(-room, -room, room + 0.01, room + 0.01));
     }
     bool begin(QPaintDevice*) override { return true; }
     bool end() override { return true; }
@@ -165,7 +176,9 @@ public:
     ~InkDevice() override = default;
     QPaintEngine* paintEngine() const override { return &engine_; }
     QRectF ink() const { return engine_.ink; }
-    void add(const QRectF& rect) { engine_.ink |= rect; }
+    void add(const QRectF& rect) { engine_.put(rect); }
+    void tell(std::vector<MathSign>* signs) { engine_.signs = signs; }
+    void setColor(QRgb color) { engine_.color = color; }
 
 protected:
     int metric(PaintDeviceMetric m) const override  // (fonts as large as on an image)
@@ -200,6 +213,12 @@ private:
 class InkGraphics : public tex::Graphics2D_qt {
 public:
     InkGraphics(QPainter* painter, InkDevice* device) : tex::Graphics2D_qt(painter), device_(device) {}
+
+    void setColor(tex::color c) override
+    {
+        tex::Graphics2D_qt::setColor(c);
+        device_->setColor(getColor());
+    }
 
     void drawChar(wchar_t c, float x, float y) override
     {
@@ -351,7 +370,9 @@ static QString plainEnvironments(QString tex)
     static const QRegularExpression star(R"(\\(begin|end)\{(align|gather|multline|eqnarray|alignat)\*\})");
     static const QRegularExpression flush(R"(\\(begin|end)\{flalign\*?\})");
     static const QRegularExpression names(R"(\\label\s*\{[^{}]*\}|\\(?:nonumber|notag)(?![A-Za-z]))");
-    return tex.replace(whole, "").replace(star, "\\\\1{\\2}").replace(flush, "\\\\1{align}").replace(names, "");
+    // (\operatorname*{arg\,max}: MicroTeX took the star for its name)
+    static const QRegularExpression starred(R"(\\operatorname\*\s*(\{(?:[^{}]|\{[^{}]*\})*\}))");
+    return tex.replace(starred, "\\mathop{\\mathrm\\1}").replace(whole, "").replace(star, "\\\\1{\\2}").replace(flush, "\\\\1{align}").replace(names, "");
 }
 
 // An inline formula is one line, as MathJax has it: \\ and \newline outside an environment
@@ -417,14 +438,15 @@ static bool bracesBalanced(const QString& tex)
 
 namespace {
 
-std::unique_ptr<tex::TeXRender> readMath(const QString& latex, bool display, qreal pixelSize, QRgb color)
+std::unique_ptr<tex::TeXRender> readMath(const QString& written, bool display, qreal pixelSize, QRgb color, bool asDrawn = true)
 {
     // as LaTeX::parse, but an inline formula in text style (not with "\textstyle "
     // before it, which made MicroTeX crash on some formulas), and with no width of
     // text (a width of 0): gather, multline and align spread over all of it, 100000
     // pixels then, and were shrunk to a dot to fit in a note
-    if (!bracesBalanced(latex))
+    if (!bracesBalanced(written))
         throw std::runtime_error(QObject::tr("A { is not closed, or a } opens nothing").toStdString());
+    const auto latex = asDrawn ? drawnColors(written, QColor(color)) : written;
     tex::Formula formula;
     const auto whole = alignedLatex(plainEnvironments(latex));
     formula.setLaTeX(guardStyles(display ? whole : oneLine(whole)).toStdWString());
@@ -507,6 +529,33 @@ MathImage measureMath(const QString& source, bool display, qreal pixelSize, qrea
     auto shown = renderMath(source, display, pixelSize, Qt::black, dpr);  // (as its source)
     shown.image = {};
     return shown;
+}
+
+std::vector<MathSign> mathSigns(const QString& source, bool display, qreal pixelSize, qreal dpr, bool asDrawn)
+{
+    std::vector<MathSign> signs;
+    if (!initialise())
+        return signs;
+    try {
+        auto r = readMath(plainLineBreaks(source), display, pixelSize, qRgb(0, 0, 0), asDrawn);
+        const auto size = measure(*r, pixelSize, dpr);
+        InkDevice device(dpr);
+        device.tell(&signs);
+        QPainter p(&device);
+        InkGraphics g(&p, &device);
+        r->draw(g, 0, 0);
+        for (auto& s : signs)
+            s.rect = QRectF((s.rect.topLeft() - size.keep.topLeft()) / dpr, s.rect.size() / dpr);
+    } catch (const std::exception&) {
+        signs.clear();
+    }
+    return signs;
+}
+
+std::pair<int, int> mathArguments(const QString& command)
+{
+    const auto* known = tex::MacroInfo::get(command.toStdWString());
+    return known ? std::pair(known->_argc, known->_posOpts) : std::pair(0, 0);
 }
 
 bool mathDrawn(const QString& source, bool display, qreal pixelSize, const QColor& color, qreal dpr)
