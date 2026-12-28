@@ -207,6 +207,9 @@ private:
     int pressScroll_ = 0;
     void pressAtMath(QMouseEvent* e, const std::function<void()>& press);
     void releaseAtMath();
+    // Renders the formula being edited; `c` is at the same words after it. (By itself a cursor beside
+    // that formula came to hold both: opened then, the one beside it took its place.)
+    QTextCursor committed(QTextCursor c);
     bool onMathSource(const MathRun& run, const QPoint& viewportPos) const;
     void keepInSource();
     enum class MathPress { None, Source, Beside, Preview } mathPress_ = MathPress::None;

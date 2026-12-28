@@ -8,6 +8,7 @@
 #include <QScrollBar>
 #include <QTextBlock>
 #include <QTextLayout>
+#include <QTextTable>
 
 #include <algorithm>
 #include <cmath>
@@ -196,6 +197,16 @@ void NoteTextEdit::selectParts()
         verticalScrollBar()->setValue(scroll);  // (as when Qt selects)
     }
     partsAnchor_ = anchor;
+    // (into a table, or out of a cell of one: whole cells are selected, or all of the table)
+    const auto now = textCursor();
+    auto cell = [&](int pos) {
+        auto* table = qobject_cast<QTextTable*>(document()->frameAt(pos));
+        return std::pair(table, table ? table->cellAt(pos).firstPosition() : -1);
+    };
+    const bool apart = now.hasComplexSelection() || cell(now.selectionStart()) != cell(now.selectionEnd());
+    parts.erase(std::remove_if(parts.begin(), parts.end(), [&](auto& one) {
+        return apart || (one.at != now.selectionStart() && one.at != now.selectionEnd() - 1);
+    }), parts.end());
     std::sort(parts.begin(), parts.end(), [](auto& a, auto& b) { return a.at < b.at; });
     setFormulaParts(std::move(parts));
 }

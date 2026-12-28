@@ -4635,6 +4635,15 @@ TEST_CASE("notes: anything done to a note, in any order: what is saved opens as 
                 QTest::mouseRelease(edit->viewport(), Qt::LeftButton, {}, to);
                 for (auto& one : edit->formulaParts())
                     CHECK(one.part.from < one.part.to);
+                if (auto c = edit->textCursor(); !edit->formulaParts().empty() && !c.hasComplexSelection()) {  // as many copied as are selected
+                    edit->copy();
+                    QTextDocument copied;
+                    copied.setHtml(QString::fromUtf8(QApplication::clipboard()->mimeData()->data("application/x-ournotes-note-fragment")));
+                    int things = 0;
+                    for (int k = 0; k < copied.characterCount(); ++k)
+                        things += copied.characterAt(k) == QChar::ObjectReplacementCharacter;
+                    CHECK(things == c.selectedText().count(QChar::ObjectReplacementCharacter));
+                }
                 break;
             }
             case 36: case 37: {
@@ -17087,4 +17096,113 @@ TEST_CASE("notes: a formula higher than the window stays where it is while it is
         }
     }
     CHECK(selected > 6);
+}
+
+TEST_CASE("notes: what is copied of a line is words of it wherever it is, and of a formula only what is selected")
+{
+    const QString tex = "s(x) = \\nabla_x \\log p(x)", math = FormulaNote::inLine(tex), red = "<span style=\"color: #ff6666\">" + math + "</span>";
+    for (const QString& shown : {math, red})
+        for (const QString& place : {QString("<p>Def: %1 and</p>"), QString("<ul><li>Def: %1 and</li><li>two</li></ul>"), QString("<ul><li>one<ol><li>Def: %1 and</li></ol></li></ul>"),
+                                     QString("<h3>Def: %1 and</h3>"), QString("<blockquote><p>Def: %1 and</p></blockquote>"), QString("<table><tr><td>Def: %1 and</td><td>b</td></tr></table>"),
+                                     QString("<ul><li>%1</li></ul>")}) {
+            CAPTURE(ss(place));
+            FormulaNote note("<h2>Head</h2>" + place.arg(shown) + "<p>tail</p>");
+            auto* edit = note.edit;
+            const auto rest = documentToNoteHtml(edit->document()).section("</h2>", 1);
+            auto paste = [&] {  // at the end of the heading; what is there then
+                QTextCursor c(edit->document());
+                c.movePosition(QTextCursor::EndOfBlock);
+                edit->setTextCursor(c);
+                edit->paste();
+                const auto html = documentToNoteHtml(edit->document());
+                CHECK(ss(html.section("</h2>", 1)) == ss(rest));  // (nothing else changed, no item of a list made)
+                edit->undo();
+                static const QRegularExpression styles("</?span style[^>]*>|</span>(?=</span>)");
+                return html.section("<h2>", 1).section("</h2>", 0, 0).remove(styles).replace("</span></span>", "</span>");
+            };
+            note.drag(note.at("p(x)", 0, 0.95), note.at("\\nabla_x", 0, 0.1));
+            CHECK(ss(note.copied()) == "$\\nabla_x \\log p(x)$");
+            CHECK(ss(paste()) == ss("Head" + FormulaNote::inLine("\\nabla_x \\log p(x)")));
+            QTextCursor c(edit->document());
+            c.setPosition(note.formulas().front());
+            c.movePosition(QTextCursor::NextCharacter, QTextCursor::KeepAnchor);
+            edit->setTextCursor(c);
+            CHECK(ss(note.copied()) == ss("$" + tex + "$"));
+            CHECK(ss(paste()) == ss("Head" + math));
+            if (place.contains("Def")) {
+                note.drag(note.at("s(x)", 0, 0.1) - QPoint(40, 0), note.at("s(x)", 0, 0.95));
+                CHECK(note.copied().endsWith(": $s(x)$"));
+                CHECK(note.copied().size() < 14);
+                CHECK(paste().endsWith(": " + FormulaNote::inLine("s(x)")));
+            }
+        }
+    // several items are items still, their text without an empty line before it
+    FormulaNote note("<p>w</p><ul><li>one " + math + "</li><li>two</li></ul><p>tail</p>");
+    auto c = note.edit->textCursor();
+    c.setPosition(2);
+    c.setPosition(note.formulas().front() + 5, QTextCursor::KeepAnchor);
+    note.edit->setTextCursor(c);
+    CHECK(ss(note.copied()) == ss("one $" + tex + "$\ntwo"));
+    CHECK(QApplication::clipboard()->mimeData()->html().count("<li>") == 2);
+}
+
+TEST_CASE("notes: of two formulas beside each other, the one clicked on is opened, and the other stays")
+{
+    const QString a = "\\nabla_x \\log p(x)", b = "s(x) = \\nabla_x \\log p(x)", c = "\\frac{k}{m} + n + r + t";
+    FormulaNote note("<h2>1. Score" + FormulaNote::inLine(a) + FormulaNote::inLine(b) + FormulaNote::inLine(c) + "</h2><p>and</p>");
+    auto* edit = note.edit;
+    const auto before = documentToNoteHtml(edit->document());
+    const QStringList all{a, b, c};
+    const QChar sign(QChar::ObjectReplacementCharacter);
+    auto line = [&](int open) {
+        QString out = "1. Score";
+        for (int i = 0; i < 3; ++i)
+            out += i == open ? "$" + all[i] + "$" : QString(sign);
+        return out;
+    };
+    auto middle = [&](int i) {  // of the i-th, one of them being its source
+        QTextCursor c(edit->document());
+        const auto text = edit->document()->begin().text();
+        int from = 8;
+        for (int k = 0; k < i; ++k)
+            from = text[from] == sign ? from + 1 : int(text.indexOf('$', from + 1)) + 1;
+        c.setPosition(from);
+        const auto left = edit->cursorRect(c);
+        c.setPosition(from + 1);
+        return QPoint((left.left() + edit->cursorRect(c).left()) / 2, left.center().y());
+    };
+    for (int first = 0; first < 3; ++first)
+        for (int second = 0; second < 3; ++second) {
+            if (first == second)
+                continue;
+            CAPTURE(first);
+            CAPTURE(second);
+            QTest::mouseClick(edit->viewport(), Qt::LeftButton, {}, middle(first));
+            CHECK(ss(edit->document()->begin().text()) == ss(line(first)));
+            QTest::mouseClick(edit->viewport(), Qt::LeftButton, {}, middle(second));
+            CHECK(ss(edit->document()->begin().text()) == ss(line(second)));
+            QTest::keyClick(edit, Qt::Key_Escape);
+            CHECK(ss(documentToNoteHtml(edit->document())) == ss(before));
+            CHECK_FALSE(edit->document()->isUndoAvailable());
+            // changed before the other is clicked on: kept
+            QTest::mouseClick(edit->viewport(), Qt::LeftButton, {}, middle(first));
+            QTest::keyClicks(edit, "+1");
+            QTest::mouseClick(edit->viewport(), Qt::LeftButton, {}, middle(second));
+            CHECK(ss(edit->document()->begin().text()) == ss(line(second)));
+            QTest::keyClick(edit, Qt::Key_Escape);
+            CHECK(note.formulas().size() == 3);
+            CHECK(note.latex(first) == all[first] + "+1");
+            CHECK(note.latex(second) == all[second]);
+            edit->undo();
+            CHECK(ss(documentToNoteHtml(edit->document())) == ss(before));
+            edit->document()->clearUndoRedoStacks();
+            // some of the second selected while the first is open
+            QTest::mouseClick(edit->viewport(), Qt::LeftButton, {}, middle(first));
+            const auto here = middle(second);
+            note.drag(here - QPoint(10, 0), here + QPoint(25, 0));
+            CHECK(edit->toPlainText().count(sign) == 3);
+            CHECK(ss(documentToNoteHtml(edit->document())) == ss(before));
+            if (!edit->formulaParts().empty())
+                CHECK(edit->formulaParts().front().at == 8 + second);
+        }
 }

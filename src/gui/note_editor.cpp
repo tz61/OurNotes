@@ -298,7 +298,7 @@ void NoteTextEdit::startMathEdit(QTextCursor cursor, const QString& latex, bool 
 {
     if (isReadOnly())
         return;
-    commitMathEdits(true);  // one formula at a time
+    cursor = committed(cursor);  // one formula at a time
     pairTyped_ = false;
     if (document()->isUndoRedoEnabled())
         session_ = {document()->availableUndoSteps(), cursor.selectionStart(),
@@ -357,7 +357,7 @@ bool NoteTextEdit::reopenEmptyMath()
             return false;
     }
     bool display = left == 2;
-    commitMathEdits(true);
+    signs = committed(signs);
     pairTyped_ = false;
     if (document()->isUndoRedoEnabled())
         session_ = {document()->availableUndoSteps(), signs.selectionStart(), 2 * left, display, QString()};
@@ -419,6 +419,20 @@ void NoteTextEdit::editMathInPlace(QTextCursor selection)
         !parseMathResourceName(selection.charFormat().toImageFormat().name(), &latex, &display))
         return;
     startMathEdit(selection, latex, display, latex);
+}
+
+QTextCursor NoteTextEdit::committed(QTextCursor c)
+{
+    const auto runs = mathRuns();
+    const int anchor = c.anchor(), at = c.position(), length = document()->characterCount();
+    commitMathEdits(true);
+    if (runs.size() == 1) {
+        const int now = document()->characterCount();
+        auto moved = [&](int p) { return std::clamp(p <= runs.front().start ? p : p + now - length, 0, now - 1); };
+        c.setPosition(moved(anchor));
+        c.setPosition(moved(at), QTextCursor::KeepAnchor);
+    }
+    return c;
 }
 
 void NoteTextEdit::commitMathEdits(bool all)
@@ -685,6 +699,7 @@ bool NoteTextEdit::editMathInDialog(QTextCursor selection)
         return false;
     if (isReadOnly())
         return true;
+    selection = committed(selection);
     MathDialog dlg(latex, display, this);
     if (dlg.exec() != QDialog::Accepted)
         return true;
@@ -1230,7 +1245,7 @@ void NoteTextEdit::editTable(const QTextCursor& at, TableEdit edit)
 // after the #s deleted). Leaving the line makes it a heading again (finishHeading).
 void NoteTextEdit::revealHeading(QTextCursor cursor, int level)
 {
-    commitMathEdits(true);
+    cursor = committed(cursor);
     cursor.beginEditBlock();
     applyHeading(cursor, 0);
     auto bf = cursor.blockFormat();
@@ -1835,23 +1850,53 @@ QMimeData* NoteTextEdit::createMimeDataFromSelection() const
     }
     QTextDocument copy;
     QTextCursor(&copy).insertFragment(cursor.selection());
+    // Out of a list, Qt puts an empty line before it. What is of one line is words, not an item of a
+    // list: pasted, it stays in the line.
+    QTextCursor from(document()), to(document());
+    from.setPosition(cursor.selectionStart());
+    to.setPosition(cursor.selectionEnd());
+    const bool emptyFirst = !cursor.hasComplexSelection() && copy.blockCount() > 1 && copy.begin().length() <= 1 && !from.atBlockEnd() &&
+                            from.block().textList();
+    if (emptyFirst && from.block() == to.block()) {
+        QTextCursor c(&copy);
+        c.movePosition(QTextCursor::NextBlock, QTextCursor::KeepAnchor);
+        c.removeSelectedText();
+        if (auto* list = c.currentList())
+            list->remove(c.block());
+        c.setBlockFormat(QTextBlockFormat());
+    }
     // of a formula selected in part, that part: in the line, unless it is lines itself
     const auto parts = formulaParts();
     const bool alone = cursor.selectionEnd() - cursor.selectionStart() == 1;
+    // (the first thing there or the last, wherever that is: out of a list, an empty line is before it)
+    std::vector<int> things;
+    if (!parts.empty())
+        for (int i = 0; i < copy.characterCount(); ++i)
+            if (copy.characterAt(i) == QChar::ObjectReplacementCharacter)
+                things.push_back(i);
     for (auto& part : parts) {
+        if (things.empty())
+            break;
         QTextCursor sign(&copy);
-        sign.setPosition(part.at == cursor.selectionStart() ? 0 : std::max(0, copy.characterCount() - 2));
+        sign.setPosition(part.at == cursor.selectionStart() ? things.front() : things.back());
         sign.movePosition(QTextCursor::NextCharacter, QTextCursor::KeepAnchor);
         QString latex;
         bool display = false;
-        if (!sign.charFormat().isImageFormat() || !parseMathResourceName(sign.charFormat().toImageFormat().name(), &latex, &display))
+        QTextCursor there(document());
+        there.setPosition(part.at + 1);
+        if (sign.charFormat().toImageFormat().name() != there.charFormat().toImageFormat().name() ||
+            !parseMathResourceName(sign.charFormat().toImageFormat().name(), &latex, &display))
             continue;
         bool lines = false;
         const auto copied = MathParts(latex).copied(part.part, &lines);
         sign.insertImage(mathFormat(copied, lines || (display && !alone), sign.charFormat()));
     }
-    if (alone && !parts.empty())  // (not in the middle of a line, as a formula by itself is)
-        QTextCursor(copy.begin()).setBlockFormat(QTextBlockFormat());
+    if (alone && !parts.empty() && !things.empty())  // (not in the middle of a line, as a formula by itself is)
+        if (const auto block = copy.findBlock(things.front()); block.blockFormat().alignment() & Qt::AlignHCenter) {
+            auto f = block.blockFormat();
+            f.setAlignment(Qt::AlignLeft);
+            QTextCursor(block).setBlockFormat(f);
+        }
     markForCopy(&copy);
     data->setData(kNoteFragmentMime, QTextDocumentFragment(&copy).toHtml().toUtf8());
     if (cursor.hasComplexSelection() && cursor.currentTable()) {
@@ -1909,13 +1954,15 @@ QMimeData* NoteTextEdit::createMimeDataFromSelection() const
         return rows;
     };
     QStringList lines;
-    bool fromStart = cursor.selectionStart() == document()->findBlock(cursor.selectionStart()).position();
+    bool fromStart = from.atBlockStart();
     for (auto it = copy.rootFrame()->begin(); !it.atEnd(); ++it, fromStart = true) {
         if (auto* table = qobject_cast<QTextTable*>(it.currentFrame()))
             lines << tableLines(table);
         else if (it.currentBlock().isValid())
             lines << lineOf(it.currentBlock(), fromStart).replace(QChar::LineSeparator, '\n');
     }
+    if (emptyFirst && from.block() != to.block() && !lines.isEmpty() && lines.front().isEmpty())
+        lines.removeFirst();
     data->setText(lines.join('\n'));
     // a whole page that says its encoding: macOS (Notes, TextEdit) reads HTML that does not
     // as Latin-1, and Chinese became "ä¸­æ–‡"
@@ -2216,9 +2263,24 @@ void NoteTextEdit::mouseReleaseEvent(QMouseEvent* e)
     auto math = click ? mathAt(e->position().toPoint()) : QTextCursor();
     QTextEdit::mouseReleaseEvent(e);
     const bool another = mathPress_ == MathPress::Beside;
+    // (formulas after the one that is done now are not where they were)
+    std::vector<QTextCursor*> places{&math};
+    for (auto* p : {&partsFrom_, &partsTo_})
+        if (*p)
+            places.push_back(&(*p)->at);
+    std::vector<int> were;
+    for (auto* p : places)
+        were.push_back(p->isNull() ? -1 : p->selectionStart());
+    const int start = pressedRun_.start, length = document()->characterCount();
     releaseAtMath();
+    for (size_t i = 0; another && i < places.size(); ++i)
+        if (were[i] >= 0) {
+            const int at = were[i] < start ? were[i] : were[i] + document()->characterCount() - length;
+            places[i]->setPosition(std::clamp(at, 0, document()->characterCount() - 1));
+            places[i]->movePosition(QTextCursor::NextCharacter, QTextCursor::KeepAnchor);
+        }
     if (another && dragged && textCursor().hasSelection())
-        selectParts();  // (what was before them may be longer or shorter now)
+        selectParts();
     if (click) {
         if (!math.isNull())
             editMathInPlace(math);

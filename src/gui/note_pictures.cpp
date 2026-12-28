@@ -334,6 +334,14 @@ void NoteTextEdit::pickPicture(int pos)
         unpickPicture();
         return;
     }
+    if (!committing_ && !mathRuns().empty()) {  // (a formula being typed beside it is done first)
+        QTextCursor here(document());
+        here.setPosition(pos);
+        here.setPosition(pos + 1, QTextCursor::KeepAnchor);
+        pos = committed(here).selectionStart();
+        if (!isPictureAt(document(), pos))
+            return;
+    }
     picked_ = QTextCursor(document());
     picked_.setPosition(pos);
     picked_.setPosition(pos + 1, QTextCursor::KeepAnchor);
