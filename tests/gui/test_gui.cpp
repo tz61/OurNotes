@@ -9144,6 +9144,249 @@ TEST_CASE("notes: a formula's preview is beside its source, not on it, as large 
             }
 }
 
+namespace {
+
+// A note with a tall formula among words and other formulas, the tall one open in its source
+struct OpenFormula {
+    Env env;
+    NoteTextEdit edit;
+    QString tall = "\\begin{aligned} a_1 &= \\frac{b}{c} + \\frac{d}{e} + \\frac{f}{g} \\\\ &= \\frac{h}{i} + \\frac{j}{k} \\\\ &= \\frac{l}{m} + \\frac{n}{o} \\end{aligned}";
+    explicit OpenFormula(bool display, int lines = 6)
+    {
+        edit.resize(460, 420);
+        edit.show();
+        edit.setFocus();
+        const QString math = display ? "<pre class=\"math\">$$" + tall.toHtmlEscaped() + "$$</pre>"
+                                     : "<p style=\"text-align: center\"><span class=\"math\">$\\displaystyle " + tall.toHtmlEscaped() + "$</span></p>";
+        QString html = "<p>Words before <span class=\"math\">$p$</span> it</p>" + math;
+        for (int i = 0; i < lines; ++i)
+            html += QString("<p>Line %1 has <span class=\"math\">$x_%1 + y_%1 + z_%1$</span> and words</p>").arg(i);
+        edit.setHtml(noteHtmlForEditor(html, env.lib, edit.document()));
+        edit.prepareDocument();
+        QApplication::processEvents();
+        open();
+    }
+    QTextBlock line() { return edit.document()->findBlockByNumber(1); }
+    void open()
+    {
+        const auto place = edit.document()->documentLayout()->blockBoundingRect(line());
+        QTest::mouseClick(edit.viewport(), Qt::LeftButton, {}, QPoint(int(place.center().x()), int(place.center().y()) - edit.verticalScrollBar()->value()));
+        QApplication::processEvents();
+        REQUIRE(source().contains("aligned"));
+    }
+    QString source() { return mathSource(edit.document()); }
+    QRect ground()  // of the source, as it is seen
+    {
+        QRectF all;
+        for (auto& m : noteMarks(edit.document()))
+            if (m.kind == NoteMark::FormulaSource)
+                all |= m.rect;
+        return all.translated(0, -edit.verticalScrollBar()->value()).toRect();
+    }
+    void press(QPoint at) { QTest::mousePress(edit.viewport(), Qt::LeftButton, {}, at); }
+    void drag(QPoint to)
+    {
+        QMouseEvent move(QEvent::MouseMove, to, edit.viewport()->mapToGlobal(to), Qt::NoButton, Qt::LeftButton, {});
+        QApplication::sendEvent(edit.viewport(), &move);
+    }
+    void release(QPoint at) { QTest::mouseRelease(edit.viewport(), Qt::LeftButton, {}, at); }
+};
+
+} // namespace
+
+TEST_CASE("notes: the click that ends a formula's editing opens nothing, and nothing moves under it")
+{
+    app();
+    for (bool display : {false, true}) {
+        OpenFormula note(display);
+        auto& edit = note.edit;
+        const QString before = documentToNoteHtml(edit.document());
+        int closed = 0, others = 0, kept = 0;
+        for (int y = 3; y < edit.viewport()->height(); y += 13)
+            for (int x = 4; x < edit.viewport()->width(); x += 23)
+                for (int slip : {0, 1}) {  // (a hand is not quite still)
+                    if (!note.source().contains("aligned")) {
+                        QTest::keyClick(&edit, Qt::Key_Escape);
+                        edit.verticalScrollBar()->setValue(0);
+                        note.open();
+                    }
+                    edit.verticalScrollBar()->setValue(0);
+                    INFO(display, " ", x, " ", y, " ", slip);
+                    const bool preview = edit.viewport()->findChild<QLabel*>()->geometry().contains(x, y);
+                    const bool on = note.ground().contains(x, y) && !preview;
+                    int changes = 0;
+                    auto counted = QObject::connect(edit.document(), &QTextDocument::contentsChange, [&](int, int, int) { ++changes; });
+                    note.press({x, y});
+                    if (slip)
+                        note.drag({x + 1, y});
+                    CHECK(changes == 0);
+                    note.release({x + slip, y});
+                    QObject::disconnect(counted);
+                    if (changes == 0) {
+                        CHECK(note.source().contains("aligned"));
+                        CHECK(note.ground().adjusted(-6, -2, 6, 2).contains(x, y));
+                        ++kept;
+                    } else {
+                        CHECK_FALSE(note.source().contains("aligned"));  // (not open again)
+                        CHECK(edit.textCursor().selectedText().size() <= 1);
+                        ++(note.source().isEmpty() ? closed : others);
+                    }
+                    if (on && y < note.ground().bottom() - 20)
+                        CHECK(changes == 0);
+                    if (preview)
+                        CHECK(note.source().isEmpty());  // (not a formula hidden under it)
+                }
+        CHECK(kept > 20);
+        CHECK(closed > 100);
+        CHECK(others > 5);  // (one clicked on opens, in the same click)
+        QTest::keyClick(&edit, Qt::Key_Escape);
+        CHECK(documentToNoteHtml(edit.document()) == before);
+        CHECK_FALSE(edit.document()->isUndoAvailable());
+    }
+}
+
+TEST_CASE("notes: a selection begun in a formula's source stays in it, wherever the pointer goes")
+{
+    app();
+    for (bool display : {false, true}) {
+        OpenFormula note(display);
+        auto& edit = note.edit;
+        const QString source = note.source();
+        const int signs = display ? 2 : 1;
+        const QString inside = source.mid(signs, source.size() - 2 * signs);
+        const auto ground = note.ground();
+        const QPoint from(ground.center().x(), ground.top() + 8);
+        for (QPoint to : {QPoint(ground.right() + 5, ground.bottom() - 5), QPoint(ground.center().x(), ground.bottom() + 40),
+                          QPoint(edit.viewport()->width() - 2, edit.viewport()->height() - 2), QPoint(ground.center().x(), -30),
+                          QPoint(1, 1), QPoint(-20, ground.top() + 4)}) {
+            INFO(display, " ", to.x(), " ", to.y());
+            auto c = edit.textCursor();  // (pressed on what is selected, that would be dragged)
+            c.clearSelection();
+            edit.setTextCursor(c);
+            note.press(from);
+            const int anchor = edit.textCursor().position();
+            for (int i = 1; i <= 8; ++i) {
+                note.drag(from + (to - from) * i / 8);
+                REQUIRE(note.source() == source);
+            }
+            note.release(to);
+            CHECK(note.source() == source);
+            CHECK(edit.textCursor().anchor() == anchor);
+            CHECK(edit.textCursor().hasSelection());
+            CHECK(inside.contains(edit.textCursor().selectedText()));
+            CHECK(edit.viewport()->findChild<QLabel*>()->isVisible());
+            if (to.y() > ground.bottom())
+                CHECK(inside.endsWith(edit.textCursor().selectedText()));
+            if (to.y() < ground.top() && to.x() <= ground.left())
+                CHECK(inside.startsWith(edit.textCursor().selectedText()));
+        }
+        // a line pressed three times: all of the source; by words, dragged out of it
+        QTest::mouseDClick(edit.viewport(), Qt::LeftButton, {}, from);
+        CHECK(note.source() == source);
+        QTest::mousePress(edit.viewport(), Qt::LeftButton, {}, from);
+        CHECK(edit.textCursor().selectedText() == inside);
+        note.release(from);
+        CHECK(note.source() == source);
+        // what is selected is typed over; the formula is done as ever
+        QTest::keyClicks(&edit, "x");
+        CHECK(note.source() == source.left(signs) + "x" + source.right(signs));
+        note.press({edit.viewport()->width() - 3, note.ground().center().y()});
+        note.release({edit.viewport()->width() - 3, note.ground().center().y()});
+        CHECK(note.source().isEmpty());
+        QStringList latex;
+        countMath(edit.document(), &latex);
+        CHECK(latex.value(1) == "x");
+        edit.undo();
+        latex.clear();
+        countMath(edit.document(), &latex);
+        CHECK(latex.value(1).contains("aligned"));  // (one step)
+    }
+}
+
+TEST_CASE("notes: words selected with a formula open: those dragged over, and the formula done")
+{
+    app();
+    for (bool display : {false, true}) {
+        OpenFormula note(display);
+        auto& edit = note.edit;
+        const int last = edit.document()->findBlockByNumber(4).position() + 4;
+        auto at = [&](int position) {
+            QTextCursor c(edit.document());
+            c.setPosition(position);
+            return edit.cursorRect(c).center();
+        };
+        auto picked = [&] { return edit.textCursor().selectedText(); };
+        SUBCASE("under it")
+        {
+            const auto a = at(edit.document()->findBlockByNumber(3).position() + 2), b = at(last);
+            note.press(a);
+            note.drag((a + b) / 2);
+            note.drag(b);
+            const auto words = picked();
+            CHECK(words.startsWith("ne 1 has"));
+            note.release(b);
+            CHECK(picked() == words);
+            CHECK(note.source().isEmpty());
+        }
+        SUBCASE("from over it to under it")
+        {
+            const auto a = at(2), b = at(edit.document()->findBlockByNumber(2).position() + 4);
+            note.press(a);
+            note.drag((a + b) / 2);
+            note.drag(b);
+            note.release(b);
+            CHECK(picked().startsWith("rds before"));
+            CHECK(picked().endsWith("Line"));
+            CHECK(picked().count(QChar::ObjectReplacementCharacter) == 2);
+            CHECK(note.source().isEmpty());
+        }
+        SUBCASE("ending in it: all of it")
+        {
+            const auto a = at(2), b = note.ground().center();
+            note.press(a);
+            note.drag((a + b) / 2);
+            note.drag(b);
+            note.release(b);
+            CHECK(picked().startsWith("rds before"));
+            CHECK(picked().endsWith(QChar::ObjectReplacementCharacter));
+            CHECK(picked().count(QChar::ObjectReplacementCharacter) == 2);
+            CHECK(note.source().isEmpty());
+        }
+    }
+}
+
+TEST_CASE("notes: with a formula open the note scrolls as it is scrolled, and a change undone leaves it to be closed")
+{
+    app();
+    for (int high : {150, 200, 260, 420}) {
+        OpenFormula note(true, 60);
+        auto& edit = note.edit;
+        edit.resize(460, high);
+        QApplication::processEvents();
+        auto* bar = edit.verticalScrollBar();
+        for (int to = 0; to < 500; to += 7) {
+            bar->setValue(to);
+            INFO(high, " ", to);
+            CHECK(bar->value() == to);  // (not back, to make room for the preview)
+        }
+        bar->setValue(0);
+        // a change undone that leaves the cursor where it is: the next step out of it still ends it
+        const QString source = note.source();
+        const int in = note.line().position() + 6;
+        auto c = edit.textCursor();
+        c.setPosition(in);
+        c.setPosition(in + 3, QTextCursor::KeepAnchor);
+        edit.setTextCursor(c);
+        QTextCharFormat bold;
+        bold.setFontWeight(QFont::Bold);
+        edit.mergeCurrentCharFormat(bold);
+        edit.undo();
+        CHECK(note.source() == source);
+        QTest::keyClick(&edit, Qt::Key_Home, Qt::ControlModifier);
+        CHECK(note.source().isEmpty());
+    }
+}
+
 TEST_CASE("notes: clicking a formula edits it in place with a live preview")
 {
     app();

@@ -827,7 +827,8 @@ void NoteTextEdit::mouseDoubleClickEvent(QMouseEvent* e)
     // beside pictures, in their line: the cursor stays there (a picture is no word to select)
     if (!pictureRow(cursorForPosition(e->position().toPoint()).block()).empty())
         return;
-    QTextEdit::mouseDoubleClickEvent(e);
+    pressPos_ = QPoint(-1000, -1000);  // (its first click has opened a formula or closed one: this one does not)
+    pressAtMath(e, [&] { QTextEdit::mouseDoubleClickEvent(e); });
 }
 
 // Dragged within the note: moved there (beside another picture, it joins its row);
@@ -868,6 +869,7 @@ void NoteTextEdit::startPictureDrag()
 
 void NoteTextEdit::dragEnterEvent(QDragEnterEvent* e)
 {
+    releaseAtMath();  // (what was selected in a formula's source is dragged: it is not let go here)
     dropPictures_ = picturesOnly(e->mimeData());  // (once: a note's copy is read to know)
     QTextEdit::dragEnterEvent(e);
 }

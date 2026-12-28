@@ -158,6 +158,14 @@ private:
     std::vector<MathRun> mathRuns(const QTextBlock& block) const;  // (those in one block)
     std::optional<MathRun> runAtCursor() const;
     void updateMathPreview(bool mayScroll = true);
+    void cursorMoved();
+    // a press, and its release, while a formula's source is open
+    void pressAtMath(QMouseEvent* e, const std::function<void()>& press);
+    void releaseAtMath();
+    bool onMathSource(const MathRun& run, const QPoint& viewportPos) const;
+    void keepInSource();
+    enum class MathPress { None, Source, Beside, Preview } mathPress_ = MathPress::None;
+    MathRun pressedRun_;
     void leaveMath(const MathRun& run, bool nextLine);
     QTextCharFormat outerFormat(const QTextBlock& block, int formulaPosInBlock) const;
     void adaptColors();

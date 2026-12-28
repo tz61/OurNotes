@@ -89,26 +89,7 @@ NoteTextEdit::NoteTextEdit(QWidget* parent) : QTextEdit(parent)
         if (editingMath_ && !committing_ && !placingPreview_)
             updateMathPreview(false);
     });
-    connect(this, &QTextEdit::cursorPositionChanged, this, [this] {
-        if (committing_)
-            return;
-        if (textCursor().block().blockFormat().hasProperty(kHeadingMarkersProperty))
-            revealed_ = QTextCursor(textCursor().block());  // (back in it after an undo, say)
-        else if (!revealed_.isNull())
-            finishHeading();
-        // An undo that put the cursor outside the source it brought back: not rendered, which was
-        // a step more to undo each time, and no going back past it.
-        if (std::exchange(undoing_, false)) {
-            editingMath_ = runAtCursor().has_value();
-            updateMathPreview();
-            return;
-        }
-        // only leaving a formula renders it, so undo can bring back the source text
-        if (editingMath_)
-            commitMathEdits(false);
-        editingMath_ = runAtCursor().has_value();
-        updateMathPreview();
-    });
+    connect(this, &QTextEdit::cursorPositionChanged, this, &NoteTextEdit::cursorMoved);
     // at the end of a link (a reference pasted, say), what is typed is not more of it
     connect(this, &QTextEdit::cursorPositionChanged, this, [this] {
         auto c = textCursor();
@@ -136,10 +117,35 @@ NoteTextEdit::NoteTextEdit(QWidget* parent) : QTextEdit(parent)
     tablesTimer_.setSingleShot(true);
     connect(&tablesTimer_, &QTimer::timeout, this, &NoteTextEdit::fitTables);
     connect(doc, &QTextDocument::contentsChanged, &tablesTimer_, qOverload<>(&QTimer::start));
-    connect(verticalScrollBar(), &QScrollBar::valueChanged, this, &NoteTextEdit::updateMathPreview);
     setUpPictures();
     if (auto* ctx = AppContext::tryGet())
         connect(ctx, &AppContext::appearanceChanged, this, [this] { viewport()->update(); });
+}
+
+void NoteTextEdit::cursorMoved()
+{
+    if (committing_)
+        return;
+    if (mathPress_ == MathPress::Source)
+        keepInSource();
+    if (mathPress_ != MathPress::None)
+        return;  // (when the button is let go: releaseAtMath)
+    if (textCursor().block().blockFormat().hasProperty(kHeadingMarkersProperty))
+        revealed_ = QTextCursor(textCursor().block());  // (back in it after an undo, say)
+    else if (!revealed_.isNull())
+        finishHeading();
+    // An undo that put the cursor outside the source it brought back: not rendered, which was
+    // a step more to undo each time, and no going back past it.
+    if (std::exchange(undoing_, false)) {
+        editingMath_ = runAtCursor().has_value();
+        updateMathPreview();
+        return;
+    }
+    // only leaving a formula renders it, so undo can bring back the source text
+    if (editingMath_)
+        commitMathEdits(false);
+    editingMath_ = runAtCursor().has_value();
+    updateMathPreview();
 }
 
 void NoteTextEdit::changeEvent(QEvent* e)
@@ -692,6 +698,7 @@ bool NoteTextEdit::editMathInDialog(QTextCursor selection)
 void NoteTextEdit::prepareDocument()
 {
     editingMath_ = false;
+    mathPress_ = MathPress::None;
     preview_->hide();
     ++internal_;
     prepareNote(document());
@@ -1360,6 +1367,7 @@ void NoteTextEdit::keyPressEvent(QKeyEvent* e)
             edit->ensureCursorVisible();  // (laid out only now)
         }
     } endStep{this};
+    undoing_ = false;  // (of one before, that left the cursor where it was)
     if (bool undo = e->matches(QKeySequence::Undo); undo || e->matches(QKeySequence::Redo)) {
         if (!isReadOnly() && !(undo ? document()->isUndoAvailable() : document()->isRedoAvailable()) && stepBeyond &&
             stepBeyond(undo))
@@ -1589,8 +1597,10 @@ void NoteTextEdit::focusOutEvent(QFocusEvent* e)
     QTextEdit::focusOutEvent(e);
     viewport()->update();  // (no picture shown picked)
     pictureBarTimer_.start();
-    if (e->reason() != Qt::PopupFocusReason)
+    if (e->reason() != Qt::PopupFocusReason) {
+        mathPress_ = MathPress::None;
         commitMathEdits(true);
+    }
 }
 
 void NoteTextEdit::mousePressEvent(QMouseEvent* e)
@@ -1598,7 +1608,125 @@ void NoteTextEdit::mousePressEvent(QMouseEvent* e)
     pressPos_ = e->position().toPoint();
     if (pictureMousePress(e))
         return;
-    QTextEdit::mousePressEvent(e);
+    pressAtMath(e, [&] { QTextEdit::mousePressEvent(e); });
+}
+
+// --- the mouse while a formula's source is open ----------------------------------------------
+//
+// Nothing moves under the pointer while the button is down: the formula is drawn again when it is
+// let go. Drawn at the press, it moved what is under it, and the same click then ended on
+// something else: on the formula, which opened again, or at words up to which all was selected.
+// And a selection begun in the source ends in it, wherever the pointer is taken.
+
+// Its lines as they are seen, and what is beside those shorter than others: a click there puts
+// the cursor at the line's end. Beside its last line is after the formula.
+bool NoteTextEdit::onMathSource(const MathRun& run, const QPoint& pos) const
+{
+    const auto place = document()->documentLayout()->blockBoundingRect(document()->findBlock(run.start));
+    const QPointF at = QPointF(pos) + QPointF(horizontalScrollBar()->value(), verticalScrollBar()->value());
+    QRectF all;
+    for (auto& mark : noteMarks(document(), place.top(), place.bottom())) {
+        if (mark.kind != NoteMark::FormulaSource)
+            continue;
+        if (mark.rect.adjusted(0, -2, 0, 2).contains(at))
+            return true;
+        all |= mark.rect;
+    }
+    const int hit = cursorForPosition(pos).position();
+    return hit > run.start && hit < run.end && all.adjusted(-6, -2, 6, 2).contains(at);
+}
+
+void NoteTextEdit::pressAtMath(QMouseEvent* e, const std::function<void()>& press)
+{
+    releaseAtMath();  // (one not let go here: what was selected was dragged away)
+    undoing_ = false;
+    const auto run = e->button() == Qt::LeftButton && !isReadOnly() ? runAtCursor() : std::nullopt;
+    if (!run) {
+        press();
+        return;
+    }
+    const auto pos = e->position().toPoint();
+    pressedRun_ = *run;
+    if (preview_->isVisible() && preview_->geometry().contains(pos)) {
+        mathPress_ = MathPress::Preview;  // (not on what it hides)
+        return;
+    }
+    mathPress_ = MathPress::Beside;
+    press();
+    for (auto& r : mathRuns(document()->findBlock(run->start)))
+        if (r.start == run->start)
+            pressedRun_ = r;  // (an input method's text was written at the press)
+    const int anchor = textCursor().anchor();
+    const bool extended = e->modifiers() & Qt::ShiftModifier && anchor > pressedRun_.start && anchor < pressedRun_.end;
+    if (extended || onMathSource(pressedRun_, pos)) {
+        mathPress_ = MathPress::Source;
+        keepInSource();
+    }
+}
+
+// The cursor, and what is selected, between the signs of the source pressed on
+void NoteTextEdit::keepInSource()
+{
+    const auto run = pressedRun_;
+    QTextCursor source(document());
+    source.setPosition(run.start);
+    source.setPosition(run.end, QTextCursor::KeepAnchor);
+    const QString text = source.selectedText();
+    const int signs = run.display ? 2 : 1;
+    int before = 0, after = 0;
+    while (before < signs && before < text.size() && text[before] == '$')
+        ++before;
+    while (after < signs && after < text.size() - before && text[text.size() - 1 - after] == '$')
+        ++after;
+    const int from = run.start + std::max(1, before), to = std::max(from, run.end - std::max(1, after));
+    auto cursor = textCursor();
+    const int anchor = std::clamp(cursor.anchor(), from, to), at = std::clamp(cursor.position(), from, to);
+    if (anchor == cursor.anchor() && at == cursor.position())
+        return;
+    cursor.setPosition(anchor);
+    cursor.setPosition(at, QTextCursor::KeepAnchor);
+    setTextCursor(cursor);
+}
+
+void NoteTextEdit::releaseAtMath()
+{
+    if (mathPress_ == MathPress::None)
+        return;
+    if (mathPress_ == MathPress::Source) {
+        mathPress_ = MathPress::None;
+        if (runAtCursor())
+            updateMathPreview();
+        else
+            cursorMoved();
+        return;
+    }
+    // Done with the formula: what is selected goes from where it was pressed to where it was let
+    // go; ending in the source, with all of the formula
+    const int start = pressedRun_.start, end = pressedRun_.end;
+    auto cursor = textCursor();
+    int anchor = cursor.anchor(), at = cursor.position();
+    if (mathPress_ == MathPress::Preview)
+        anchor = at = end;
+    auto within = [&](int p) { return p > start && p < end; };
+    if (within(at))
+        at = anchor >= end ? start : end;
+    if (within(anchor))
+        anchor = at <= start ? start : end;
+    cursor.setPosition(at);
+    setTextCursor(cursor);
+    mathPress_ = MathPress::None;
+    const bool one = mathRuns().size() == 1;
+    const int length = document()->characterCount();
+    commitMathEdits(true);
+    if (anchor != at && one) {
+        const int now = document()->characterCount();
+        auto moved = [&](int p) { return std::clamp(p <= start ? p : p + now - length, 0, now - 1); };
+        cursor = textCursor();
+        cursor.setPosition(moved(anchor));
+        cursor.setPosition(moved(at), QTextCursor::KeepAnchor);
+        setTextCursor(cursor);
+    }
+    cursorMoved();
 }
 
 void NoteTextEdit::contextMenuEvent(QContextMenuEvent* e)
@@ -2015,10 +2143,17 @@ void NoteTextEdit::insertFromMimeData(const QMimeData* source)
 
 void NoteTextEdit::mouseReleaseEvent(QMouseEvent* e)
 {
-    if (pictureMouseRelease(e))
+    if (pictureMouseRelease(e)) {
+        releaseAtMath();
         return;
+    }
+    if (mathPress_ == MathPress::Preview) {
+        releaseAtMath();
+        return;
+    }
     auto href = anchorAt(e->pos());
     if (!href.isEmpty() && (e->modifiers() & Qt::ControlModifier || isReadOnly())) {
+        releaseAtMath();
         QDesktopServices::openUrl(QUrl(href));
         return;
     }
@@ -2026,13 +2161,18 @@ void NoteTextEdit::mouseReleaseEvent(QMouseEvent* e)
     if (href.startsWith(kItemLinkPrefix.data(), Qt::CaseInsensitive) && e->button() == Qt::LeftButton &&
         !(e->modifiers() & Qt::ShiftModifier) && (e->position().toPoint() - pressPos_).manhattanLength() < 4) {
         QTextEdit::mouseReleaseEvent(e);
+        releaseAtMath();
         QTimer::singleShot(0, this, [href] { QDesktopServices::openUrl(QUrl(href)); });  // (once this click is done)
         return;
     }
+    // a click (not a drag) on a formula opens it for editing right here: on one that was there
+    // when the button went down, not on the one that this click has just closed
+    const bool click = e->button() == Qt::LeftButton && mathPress_ != MathPress::Source &&
+                       (e->position().toPoint() - pressPos_).manhattanLength() < 4;
+    auto math = click ? mathAt(e->position().toPoint()) : QTextCursor();
     QTextEdit::mouseReleaseEvent(e);
-    // a click (not a drag) on a formula opens it for editing right here
-    if (e->button() == Qt::LeftButton && (e->position().toPoint() - pressPos_).manhattanLength() < 4) {
-        auto math = mathAt(e->position().toPoint());
+    releaseAtMath();
+    if (click) {
         if (!math.isNull())
             editMathInPlace(math);
         else
@@ -2058,10 +2198,15 @@ void NoteTextEdit::mouseMoveEvent(QMouseEvent* e)
 {
     if (pictureMouseMove(e))
         return;
+    if (!(e->buttons() & Qt::LeftButton))
+        releaseAtMath();  // (let go elsewhere)
+    if (mathPress_ == MathPress::Preview)
+        return;
     auto href = anchorAt(e->pos());
     bool reference = href.startsWith(kItemLinkPrefix.data(), Qt::CaseInsensitive);
     bool overLink = !href.isEmpty() && (e->modifiers() & Qt::ControlModifier || reference);
-    bool overMath = !isReadOnly() && !mathAt(e->pos()).isNull();
+    const bool overPreview = preview_->isVisible() && preview_->geometry().contains(e->position().toPoint());
+    bool overMath = !isReadOnly() && !overPreview && mathPress_ == MathPress::None && !mathAt(e->pos()).isNull();
     viewport()->setCursor(overLink || overMath ? Qt::PointingHandCursor : Qt::IBeamCursor);
     if (overMath) {
         viewport()->setToolTip(tr("Click to edit the formula"));
