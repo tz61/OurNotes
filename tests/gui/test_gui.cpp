@@ -107,6 +107,7 @@
 #include "gui/math_render.h"
 #include "gui/math_text.h"
 #include "gui/note_editor.h"
+#include "gui/note_marks.h"
 #include "gui/note_tab.h"
 #include "gui/note_text.h"
 #include "gui/note_html.h"
@@ -4393,6 +4394,173 @@ TEST_CASE("notes: a list's bullets stand beside the middle of the small letters,
     }
 }
 
+TEST_CASE("notes: what is done to a note while a formula in it is typed stays when the formula is done")
+{
+    app();
+    Env env;
+    auto key = jstr(env.library.createNote(env.lib, "<p>one</p><p>two</p><p>three</p>"), "key");
+    for (int what = 0; what < 5; ++what) {
+        CAPTURE(what);
+        NoteEditor editor;
+        editor.resize(700, 500);
+        editor.show();
+        editor.setNote(env.lib, qs(key));
+        auto* edit = editor.findChild<NoteTextEdit*>();
+        edit->setFocus();
+        const auto before = documentToNoteHtml(edit->document());
+        QTextCursor formula(edit->document());
+        formula.setPosition(7);  // (after "one" and "two")
+        edit->setTextCursor(formula);
+        QTest::keyClicks(edit, " ");
+        edit->insertMath(false);
+        QTest::keyClicks(edit, "a+b");
+        auto act = [&](const char* name) {
+            for (auto* a : editor.actions())
+                if (a->text() == name)
+                    a->trigger();
+        };
+        QTextCursor first(edit->document());
+        switch (what) {
+        case 0: act("Bulleted list"); break;
+        case 1: act("Block quote"); break;
+        case 2: edit->insertTable(edit->textCursor(), 2, 3); break;
+        case 3: first.insertText("zero "); break;
+        case 4: break;
+        }
+        auto c = edit->textCursor();
+        c.setPosition(0);
+        edit->setTextCursor(c);
+        const auto html = documentToNoteHtml(edit->document());
+        INFO(ss(html));
+        CHECK(html.contains("$a+b$"));
+        CHECK(html.contains("<ul>") == (what == 0));
+        CHECK(html.contains("<blockquote>") == (what == 1));
+        CHECK(html.contains("<table>") == (what == 2));
+        CHECK(html.contains("zero one") == (what == 3));
+        for (int i = 0; i < 100 && edit->document()->isUndoAvailable(); ++i)
+            edit->undo();
+        edit->commitMathEdits(true);
+        CHECK(ss(documentToNoteHtml(edit->document())) == ss(before));
+    }
+}
+
+TEST_CASE("notes: anything done to a note, in any order: what is saved opens as it was, and undone it is as at first")
+{
+    // (OURNOTES_NOTE_SEEDS: how many, from which on: "2000 1"; some steps told with OURNOTES_NOTE_STEPS)
+    app();
+    const auto asked = qEnvironmentVariable("OURNOTES_NOTE_SEEDS", "24 1").split(' ');
+    const int seeds = asked[0].toInt(), from = asked.value(1, "1").toInt();
+    const bool tell = qEnvironmentVariableIsSet("OURNOTES_NOTE_STEPS");
+    const QStringList words{"word", " ", "two words ", "# ", "## ", "- ", "1. ", "> ", "**bold** ", "`code` ", "$x^2$ ", "$$y$$", "a_b", "*", "$", "|", "\\", "&", "<b>", "https://a.org ", "x = "};
+    const QStringList chinese{QString::fromUtf8("中文"), QString::fromUtf8("，"), QString::fromUtf8("公式"), QString::fromUtf8("。"), QString::fromUtf8("（见下）")};
+    const QStringList htmls{"<p>one</p><p><b>two</b> <i>x</i></p>", "<ul><li>a</li><li>b<ul><li>c</li></ul></li></ul>", "<h2>Head</h2><p>text</p>",
+                            "<table><tr><th>h</th><th>i</th></tr><tr><td>1</td><td>$z$</td></tr></table>", "<blockquote><p>said</p></blockquote>", "<pre>a = 1\nb = 2</pre>",
+                            "<p style=\"background-color:#fff;color:#111\">page <span style=\"color:#ff6666\">red</span></p>"};
+    const QStringList markdowns{"# T\n\n- a\n- b\n\ntext `c`", "| a | b |\n|---|---|\n| 1 | 2 |", "> quote\n\n1. x\n2. y", "$$\\begin{aligned} a &= b \\\\ &= c \\end{aligned}$$"};
+    int looked = 0;
+    for (int seed = from; seed < from + seeds; ++seed) {
+        CAPTURE(seed);
+        QRandomGenerator random(seed);
+        auto pick = [&](int n) { return int(random.bounded(n)); };
+        Env env;
+        const std::string first = seed % 3 ? "<div data-schema-version=\"9\"><h1>Title</h1><p>Some <strong>words</strong> and <span class=\"math\">$a$</span></p><ul><li>x</li><li>y</li></ul><p>end</p></div>" : "";
+        auto key = jstr(env.library.createNote(env.lib, first), "key"), other = jstr(env.library.createNote(env.lib, "<p>other</p>"), "key");
+        NoteEditor editor;
+        editor.resize(300 + pick(900), 500);
+        editor.show();
+        editor.setNote(env.lib, qs(key));
+        auto* edit = editor.findChild<NoteTextEdit*>();
+        edit->setFocus();
+        const auto start = documentToNoteHtml(edit->document());
+        bool reopened = false;
+        QStringList steps;
+        auto act = [&](const char* name) {
+            for (auto* a : editor.actions())
+                if (a->text() == name)
+                    a->trigger();
+        };
+        const int count = 25 + pick(50);
+        for (int i = 0; i < count; ++i) {
+            const int what = pick(34);
+            steps << QString::number(what);
+            if (tell)
+                qInfo() << seed << i << what;
+            switch (what) {
+            case 0: case 1: case 2: case 3: case 4: QTest::keyClicks(edit, words[pick(int(words.size()))]); break;
+            case 5: case 6: {
+                QInputMethodEvent e;
+                e.setCommitString(chinese[pick(int(chinese.size()))]);
+                QCoreApplication::sendEvent(edit, &e);
+                break;
+            }
+            case 7: case 8: case 9: QTest::keyClick(edit, Qt::Key_Return); break;
+            case 10: case 11: QTest::keyClick(edit, Qt::Key_Backspace); break;
+            case 12: QTest::keyClick(edit, Qt::Key_Delete); break;
+            case 13: QTest::keyClick(edit, std::array{Qt::Key_Left, Qt::Key_Right, Qt::Key_Up, Qt::Key_Down, Qt::Key_Home, Qt::Key_End}[pick(6)]); break;
+            case 14: case 15: QTest::keyClick(edit, std::array{Qt::Key_Left, Qt::Key_Right, Qt::Key_Up, Qt::Key_Down}[pick(4)], Qt::ShiftModifier); break;
+            case 16: { auto c = edit->textCursor(); c.setPosition(pick(edit->document()->characterCount())); edit->setTextCursor(c); break; }
+            case 17: act(std::array{"Bold", "Italic", "Underline", "Strikethrough"}[pick(4)]); break;
+            case 18: act("Code"); break;
+            case 19: act("Bulleted list"); break;
+            case 20: act("Numbered list"); break;
+            case 21: act("Block quote"); break;
+            case 22: { auto* box = editor.findChild<QComboBox*>(); box->setCurrentIndex(pick(4)); emit box->activated(box->currentIndex()); break; }
+            case 23: edit->insertMath(pick(2)); break;
+            case 24: edit->nextAlignedLine(); break;
+            case 25: QTest::keyClick(edit, Qt::Key_Escape); break;
+            case 26: edit->insertTable(edit->textCursor(), 1 + pick(3), 2 + pick(2)); break;
+            case 27: if (edit->textCursor().currentTable()) edit->editTable(edit->textCursor(), NoteTextEdit::TableEdit(pick(7))); break;
+            case 28: QTest::keyClick(edit, Qt::Key_Tab); break;
+            case 29: { auto* m = new QMimeData; m->setHtml(htmls[pick(int(htmls.size()))]); QApplication::clipboard()->setMimeData(m); edit->paste(); break; }
+            case 30: { auto* m = new QMimeData; m->setText(markdowns[pick(int(markdowns.size()))]); QApplication::clipboard()->setMimeData(m); edit->paste(); break; }
+            case 31: { const int n = 1 + pick(4); for (int k = 0; k < n; ++k) edit->undo(); if (pick(2)) edit->redo(); break; }
+            case 32: if (pick(2)) edit->copy(); else edit->cut(); edit->paste(); break;
+            case 33:
+                if (pick(3)) {
+                    editor.resize(300 + pick(900), 500);
+                } else {  // another note and back
+                    editor.setNote(env.lib, qs(other));
+                    editor.setNote(env.lib, qs(key));
+                    reopened = true;
+                }
+                break;
+            }
+            CHECK(edit->textCursor().position() < edit->document()->characterCount());
+            QStringList unseen;
+            for (auto block = edit->document()->begin(); block.isValid(); block = block.next())
+                if (!block.layout()->lineCount())
+                    unseen << block.text();
+            CHECK(ss(unseen.join(" | ")) == "");
+            if (i % 12 == 11 || i == count - 1) {
+                INFO("steps: ", ss(steps.join(' ')));
+                edit->commitMathEdits(true);
+                QApplication::processEvents();
+                const auto saved = documentToNoteHtml(edit->document());
+                noteMarks(edit->document());
+                noteHeadings(edit->document());
+                // opened again
+                QTextDocument again;
+                again.setDefaultStyleSheet(noteStyleSheet());
+                again.setHtml(noteHtmlForEditor(saved, env.lib, &again));
+                prepareNote(&again);
+                const auto same = documentToNoteHtml(&again);
+                ++looked;
+                CHECK(ss(same) == ss(saved));
+                if (same != saved)
+                    break;
+            }
+        }
+        if (!reopened) {
+            INFO("steps: ", ss(steps.join(' ')));
+            for (int i = 0; i < 2000 && edit->document()->isUndoAvailable(); ++i)
+                edit->undo();
+            edit->commitMathEdits(true);
+            CHECK(ss(documentToNoteHtml(edit->document())) == ss(start));
+        }
+    }
+    CHECK(looked > seeds);
+}
+
 TEST_CASE("notes: a tab is as wide as four spaces, at any text size")
 {
     app();
@@ -6485,7 +6653,7 @@ TEST_CASE("notes: a caption keeps its words' colours and its formulas; Enter and
     CHECK(!tail.blockFormat().hasProperty(kCaptionProperty));
     CHECK(!tail.begin().fragment().charFormat().hasProperty(QTextFormat::FontSizeAdjustment));
     CHECK(tail.begin().fragment().charFormat().foreground().color() != QColor(gray));
-    CHECK(documentToNoteHtml(note.doc()).contains("<p class=\"caption\">Fig</p><p> <span style=\"color: #ff2020\">red</span>"));
+    CHECK(documentToNoteHtml(note.doc()).contains("<p class=\"caption\">Fig</p><p>&nbsp;<span style=\"color: #ff2020\">red</span>"));
     CHECK(!documentToNoteHtml(note.doc()).contains(gray));  // (the formulas' neither)
     edit.undo();
 

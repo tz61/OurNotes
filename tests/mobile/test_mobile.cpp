@@ -13,6 +13,7 @@
 #include <QInputMethod>
 #include <QInputMethodEvent>
 #include <QMimeData>
+#include <QRandomGenerator>
 #include <QPainter>
 #include <QPointingDevice>
 #include <QQmlApplicationEngine>
@@ -5974,6 +5975,97 @@ TEST_CASE("tools: the time read, by day and by paper")
     tapItem(1);
     CHECK(QTest::qWaitFor([&] { return rig.find("readerPage") != nullptr; }));
     QTest::qWait(500);
+}
+
+TEST_CASE("notes: anything done to a note, in any order: what is saved opens as it was, and undone it is as at first")
+{
+    // (OURNOTES_NOTE_SEEDS: how many, from which on: "400 1"; the steps told with OURNOTES_NOTE_STEPS)
+    const auto asked = qEnvironmentVariable("OURNOTES_NOTE_SEEDS", "12 1").split(' ');
+    const int seeds = asked[0].toInt(), from = asked.value(1, "1").toInt();
+    const bool tell = qEnvironmentVariableIsSet("OURNOTES_NOTE_STEPS");
+    Rig rig;
+    const std::string firsts[] = {
+        "<div data-schema-version=\"9\"><p>one</p></div>",
+        "<div data-schema-version=\"9\"><h1>Title</h1><p>Some <strong>words</strong> and <span class=\"math\">$a$</span></p><ul><li>x</li><li>y</li></ul><p>end</p></div>",
+        "<div data-schema-version=\"9\"><p>Before</p><table><tr><th align=\"left\">a</th><th align=\"left\">b</th></tr><tr><td>1</td><td></td></tr></table><p>after</p><pre>x = 1\ny</pre></div>"};
+    const QStringList words{"word", " ", "two words ", "# ", "## ", "- ", "1. ", "> ", "**bold** ", "`code` ", "$x^2$ ", "$$y$$", "a_b", "*", "$", "|", "&", "<b>", "https://a.org ", "x = ",
+                            QString::fromUtf8("中文"), QString::fromUtf8("，"), QString::fromUtf8("公式"), QString::fromUtf8("（见下）")};
+    const QStringList htmls{"<p>one</p><p><b>two</b> <i>x</i></p>", "<ul><li>a</li><li>b<ul><li>c</li></ul></li></ul>", "<h2>Head</h2><p>text</p>",
+                            "<table><tr><th>h</th><th>i</th></tr><tr><td>1</td><td>$z$</td></tr></table>", "<blockquote><p>said</p></blockquote>", "<pre>a = 1\nb = 2</pre>"};
+    const QStringList markdowns{"# T\n\n- a\n- b\n\ntext `c`", "| a | b |\n|---|---|\n| 1 | 2 |", "> quote\n\n1. x\n2. y"};
+    auto created = [&](const std::string& html) { return jstr(rig.lib.createItem(rig.library, Json{{"itemType", "note"}, {"note", html}}), "key"); };
+    QMetaObject::invokeMethod(rig.window, "openNote", Q_ARG(QVariant, qs(created(firsts[0]))));
+    REQUIRE(QTest::qWaitFor([&] { return rig.find("noteText") != nullptr; }));
+    QTest::qWait(500);
+    auto* text = rig.find("noteText");
+    auto* note = rig.find("notePage")->findChild<NoteEditing*>("noteEditing");
+    auto* doc = text->property("textDocument").value<QQuickTextDocument*>()->textDocument();
+    for (int seed = from; seed < from + seeds; ++seed) {
+        CAPTURE(seed);
+        QRandomGenerator random(seed);
+        auto pick = [&](int n) { return int(random.bounded(n)); };
+        note->setProperty("active", false);
+        note->setKey(qs(created(firsts[seed % 3])));
+        note->setProperty("active", true);
+        text->forceActiveFocus();
+        QCoreApplication::processEvents();
+        REQUIRE(text->hasActiveFocus());
+        const auto start = ss(gui::documentToNoteHtml(doc));
+        CHECK(start == firsts[seed % 3]);
+        auto place = [&] { return pick(doc->characterCount()); };
+        QStringList steps;
+        const int count = 25 + pick(50);
+        for (int i = 0; i < count; ++i) {
+            const int what = pick(26);
+            steps << QString::number(what);
+            if (tell)
+                qInfo().noquote() << seed << i << what << "at" << text->property("cursorPosition").toInt() << gui::documentToNoteHtml(doc);
+            switch (what) {
+            case 0: case 1: case 2: case 3: commit(rig, words[pick(int(words.size()))]); break;
+            case 4: compose(rig, "", "letters"); break;
+            case 5: take(rig, "word"); give(rig, "word"); break;  // (whatever is there: a keyboard that is wrong about it)
+            case 6: case 7: case 8: enter(rig); break;
+            case 9: case 10: QTest::keyClick(rig.window, Qt::Key_Backspace); break;
+            case 11: { QInputMethodEvent e; e.setCommitString({}, -1, 1); QCoreApplication::sendEvent(text, &e); break; }
+            case 12: QTest::keyClick(rig.window, Qt::Key_Delete); break;
+            case 13: case 14: text->setProperty("cursorPosition", place()); break;
+            case 15: QMetaObject::invokeMethod(text, "select", Q_ARG(int, place()), Q_ARG(int, place())); break;
+            case 16: note->toggle(QStringList{"bold", "italic", "underline", "strike"}[pick(4)]); break;
+            case 17: note->setHeading(pick(4)); break;
+            case 18: note->toggleList(1 + pick(2)); break;
+            case 19: note->toggleQuote(); break;
+            case 20: note->putFormula(pick(2) ? "x^2" : "\\frac{a}{b}", pick(3) == 0); break;
+            case 21: note->setLink(pick(4) ? "https://example.org/" : ""); break;
+            case 22: { auto* m = new QMimeData; m->setHtml(htmls[pick(int(htmls.size()))]); QGuiApplication::clipboard()->setMimeData(m); note->paste(); break; }
+            case 23: { auto* m = new QMimeData; m->setText(markdowns[pick(int(markdowns.size()))]); QGuiApplication::clipboard()->setMimeData(m); note->paste(); break; }
+            case 24: { const int n = 1 + pick(4); for (int k = 0; k < n; ++k) note->undo(); if (pick(2)) note->redo(); break; }
+            case 25: note->save(); break;
+            }
+            QCoreApplication::processEvents();
+            CHECK(text->property("cursorPosition").toInt() < doc->characterCount());
+            QStringList unseen;
+            for (auto block = doc->begin(); block.isValid(); block = block.next())
+                if (!block.layout()->lineCount())
+                    unseen << block.text();
+            CHECK(ss(unseen.join(" | ")) == "");
+            if (i % 12 == 11 || i == count - 1) {
+                INFO("steps: ", ss(steps.join(' ')));
+                const auto saved = gui::documentToNoteHtml(doc);
+                QTextDocument again;
+                again.setDefaultStyleSheet(gui::noteStyleSheet());
+                again.setHtml(gui::noteHtmlForEditor(saved, rig.library, &again));
+                gui::prepareNote(&again);
+                const auto same = gui::documentToNoteHtml(&again);
+                CHECK(ss(same) == ss(saved));
+                if (same != saved)
+                    break;
+            }
+        }
+        INFO("steps: ", ss(steps.join(' ')));
+        for (int i = 0; i < 2000 && note->canUndo(); ++i)
+            note->undo();
+        CHECK(ss(gui::documentToNoteHtml(doc)) == start);
+    }
 }
 
 TEST_CASE("notes: pictures of those named in OURNOTES_NOTES, read and written in, light and dark, on a phone and a tablet")

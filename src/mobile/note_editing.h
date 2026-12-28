@@ -18,6 +18,7 @@
 #include "core/json.h"
 #include "gui/reader/picture_source.h"
 
+class QKeyEvent;
 class QInputMethodEvent;
 class QQuickItem;
 class QTextBlock;
@@ -124,6 +125,8 @@ private slots:
 
 private:
     QTextDocument* document() const;
+    void drawAll();
+    bool deletedAtTable(const QKeyEvent* key);  // (see gui::deleteAtTable)
     QTextCursor cursor() const;  // the TextEdit's, with its selection
     void setCursor(const QTextCursor& c);
     void edit(const std::function<void(QTextCursor&)>& change, bool join = false);

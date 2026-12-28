@@ -111,6 +111,15 @@ NoteTextEdit::NoteTextEdit(QWidget* parent) : QTextEdit(parent)
         }
         setCurrentCharFormat(withoutLink(c.charFormat()));
     });
+    // the paragraph of a formula being typed made a list's, a table put after it: a formula done is
+    // then not the note as it was and the formula (finishMathSession), or that would be gone
+    connect(doc, &QTextDocument::contentsChange, this, [this](int from, int, int added) {
+        if (committing_ || session_.undoSteps < 0)
+            return;
+        const auto runs = mathRuns();
+        if (runs.size() == 1 && (from < runs.front().start || from + added > runs.front().end))
+            session_.undoSteps = -1;
+    });
     connect(verticalScrollBar(), &QScrollBar::valueChanged, this, &NoteTextEdit::updateMathPreview);
     setUpPictures();
     if (auto* ctx = AppContext::tryGet())
@@ -1424,6 +1433,10 @@ void NoteTextEdit::keyPressEvent(QKeyEvent* e)
         return;
     }
     if (!isReadOnly() && !runAtCursor()) {
+        if (auto c = textCursor(); deleteAtTable(c, e)) {
+            setTextCursor(c);
+            return;
+        }
         if (tableKey(e))
             return;
         if (markdown_ && (e->key() == Qt::Key_Return || e->key() == Qt::Key_Enter) && e->modifiers() == Qt::NoModifier &&

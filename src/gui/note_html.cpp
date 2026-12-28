@@ -116,6 +116,36 @@ std::optional<Row> rowAt(const QString& html, qsizetype at)
 
 } // namespace
 
+// The cells of a table that stands in a header cell: not bold for that
+static QString plainCellsInHeaders(const QString& html)
+{
+    static const QRegularExpression tag(R"re(<(/?table|t[dh])\b[^>]*>)re", QRegularExpression::CaseInsensitiveOption);
+    static const QRegularExpression style(R"re(\bstyle\s*=\s*["'])re", QRegularExpression::CaseInsensitiveOption);
+    QString out;
+    qsizetype last = 0;
+    std::vector<bool> header;  // of each table open: is its cell a header's
+    for (auto it = tag.globalMatch(html); it.hasNext();) {
+        const auto t = it.next();
+        const auto name = t.capturedView(1);
+        if (name.compare(u"table", Qt::CaseInsensitive) == 0) {
+            header.push_back(false);
+        } else if (name.startsWith('/')) {
+            if (!header.empty())
+                header.pop_back();
+        } else if (!header.empty()) {
+            header.back() = name.compare(u"th", Qt::CaseInsensitive) == 0;
+            if (header.back() || std::find(header.begin(), header.end(), true) == header.end())
+                continue;
+            const auto has = style.match(html, t.capturedStart());
+            const bool styled = has.hasMatch() && has.capturedEnd() < t.capturedEnd();
+            const auto at = styled ? has.capturedEnd() : t.capturedEnd(1);
+            out += html.mid(last, at - last) + (styled ? "font-weight: normal; " : " style=\"font-weight: normal\"");
+            last = at;
+        }
+    }
+    return out + html.mid(last);
+}
+
 QString tableHeadersForEditor(const QString& html)
 {
     constexpr auto ci = QRegularExpression::CaseInsensitiveOption;
@@ -514,12 +544,70 @@ QString noteHtmlForEditor(const QString& rawHtml, int64_t libraryId, QTextDocume
         last = m.capturedEnd();
     }
     out += html.mid(last);
+    out = plainCellsInHeaders(out);
+    // an empty paragraph, heading or list item: Qt leaves it out, so there is something in it
+    // until it is read (settleEmptyBlocks)
+    static const QRegularExpression empty(R"re(<(p|h[1-6]|li)\b((?:(?!caption|-qt-user-state)[^>])*)>\s*(?=</\1\s*>|<(?:ul|ol)\b))re", ci);
+    out.replace(empty, "<\\1\\2>" + QString(kEmptyBlock));
+    static const QRegularExpression emptyCell(R"re((<t[dh]\b[^>]*>)\s*(?=</t[dh]\s*>))re", ci);  // (it would not be centred)
+    out.replace(emptyCell, "\\1" + QString(kEmptyBlock));
+    // code's empty lines at its start (after the line break that is not read) and its end
+    static const QRegularExpression first(R"re((<pre\b[^>]*>)\n)re", ci), firstEmpty(R"re((<pre\b[^>]*>)(?=\n|</pre>))re", ci),
+        lastEmpty(R"re(\n(?=</pre>))re", ci);
+    out.replace(first, "\\1");
+    out.replace(firstEmpty, "\\1" + QString(kEmptyBlock));
+    out.replace(lastEmpty, "\n" + QString(kEmptyBlock));
     return out;
+}
+
+void settleEmptyBlocks(QTextDocument* doc)
+{
+    QTextCursor all(doc);
+    all.beginEditBlock();  // (Qt lays out half a table otherwise, after the first of the changes, and crashes)
+    for (auto block = doc->lastBlock(); block.isValid();) {
+        const auto before = block.previous();
+        const auto text = block.text();
+        if (text.size() == 1 && text[0] == kEmptyBlock) {
+            QTextCursor c(block);
+            c.deleteChar();
+        } else if (text.isEmpty() && block.next().isValid() && sameCell(doc, block.position(), block.next().position()) && !block.blockFormat().nonBreakableLines() &&
+                   !block.blockFormat().hasProperty(QTextFormat::BlockTrailingHorizontalRulerWidth)) {
+            removeEmptyBlock(block);  // one that Qt made, after a table say, and not the note's
+        } else if (text.startsWith(kEmptyBlock)) {  // (a list item with a list under it, as others write it)
+            QTextCursor c(block);
+            c.deleteChar();
+        }
+        block = before;
+    }
+    all.endEditBlock();
 }
 
 namespace {
 
 QString esc(const QString& s) { return s.toHtmlEscaped(); }
+
+// Text as it is seen: HTML has a space at a line's start, a second one and a tab as nothing. `open`:
+// at a line's start, or after a space, before the text; and after it.
+QString shownText(const QString& s, bool& open)
+{
+    QString out;
+    for (const QChar c : s) {
+        if (c == ' ') {
+            out += open ? "&nbsp;" : " ";
+            open = !open;  // (every other: a long gap can still be a line's end)
+        } else if (c == '\t') {
+            out += "&nbsp;&nbsp;&nbsp;&nbsp;";
+            open = false;
+        } else if (c == QChar::LineSeparator) {
+            out += "<br>";
+            open = true;
+        } else {
+            out += c == QChar::Nbsp ? QStringLiteral("&nbsp;") : esc(c);
+            open = false;
+        }
+    }
+    return out;
+}
 
 bool isMonospace(const QTextCharFormat& f)
 {
@@ -551,8 +639,10 @@ QColor ownFormulaColor(const QTextCharFormat& f)
 }
 
 // An inline formula with a colour of its own is in a coloured span, as Zotero colours text.
-QString inlineFormula(const QTextCharFormat& f, const QString& latex)
+QString inlineFormula(const QTextCharFormat& f, QString latex)
 {
+    static const QRegularExpression gaps(QStringLiteral("[ \\t\\x{a0}]+"));  // (one space in LaTeX, and in HTML)
+    latex = latex.replace(gaps, " ").trimmed();
     QString html = "<span class=\"math\">$" + esc(latex) + "$</span>";
     QColor colour = ownFormulaColor(f);
     return colour.isValid() ? "<span style=\"color: " + colour.name() + "\">" + html + "</span>" : html;
@@ -567,7 +657,11 @@ QString displayFormula(const QTextCharFormat& f, const QString& latex)
 
 // caption: the fragment is in a caption, whose gray (the text's unless it has a colour of its
 // own) is not saved, hidden as too near the background to read (adaptColors) or not.
-QString fragmentHtml(const QTextFragment& frag, const QTextCharFormat& blockDefault, QSizeF size = {}, bool caption = false)
+struct Piece {
+    QString open, text, close;  // its tags around it
+};
+
+Piece fragmentHtml(const QTextFragment& frag, const QTextCharFormat& blockDefault, bool& spaceOpen, QSizeF size = {}, bool caption = false)
 {
     auto f = frag.charFormat();
     auto gray = captionCharFormat().foreground().color();
@@ -577,10 +671,12 @@ QString fragmentHtml(const QTextFragment& frag, const QTextCharFormat& blockDefa
         f.clearProperty(kOriginalForegroundProperty);
         f.clearProperty(QTextFormat::ForegroundBrush);
     }
+    if (f.property(kMathSourceProperty).toInt() || f.isImageFormat())
+        spaceOpen = false;
     if (int kind = f.property(kMathSourceProperty).toInt()) {
         auto latex = mathSourceLatex(frag.text(), kind == 2);
         // an empty one is its signs, as text: what stays when it is left so
-        return latex.isEmpty() ? esc(kind == 2 ? "$$$$" : "$$") : inlineFormula(f, latex);
+        return {{}, latex.isEmpty() ? esc(kind == 2 ? "$$$$" : "$$") : inlineFormula(f, latex), {}};
     }
     if (f.isImageFormat()) {
         auto img = f.toImageFormat();
@@ -593,14 +689,12 @@ QString fragmentHtml(const QTextFragment& frag, const QTextCharFormat& blockDefa
         auto name = img.name();
         QString latex;
         if (parseMathResourceName(name, &latex, nullptr))
-            return inlineFormula(f, latex);
+            return {{}, inlineFormula(f, latex), {}};
         if (name.startsWith("attachment:"))
-            return "<img data-attachment-key=\"" + esc(name.mid(11)) + "\"" + attrs + ">";
-        return "<img src=\"" + esc(name) + "\"" + attrs + ">";
+            return {{}, "<img data-attachment-key=\"" + esc(name.mid(11)) + "\"" + attrs + ">", {}};
+        return {{}, "<img src=\"" + esc(name) + "\"" + attrs + ">", {}};
     }
-    QString text = esc(frag.text());
-    text.replace(QChar::LineSeparator, "<br>");
-    text.replace(QChar::Nbsp, "&nbsp;");
+    const QString text = shownText(frag.text(), spaceOpen);
     QString open, close;
     auto wrap = [&](const QString& tag, const QString& attrs = {}) {
         open += "<" + tag + attrs + ">";
@@ -633,7 +727,7 @@ QString fragmentHtml(const QTextFragment& frag, const QTextCharFormat& blockDefa
     }
     if (!style.isEmpty())
         wrap("span", " style=\"" + style.join("; ") + "\"");
-    return open + text + close;
+    return {open, text, close};
 }
 
 // Where a block is, for the weight its text has unless it is marked bold: a heading's and a
@@ -643,7 +737,16 @@ enum class Cell { None, Header, Body };
 
 QString blockContent(const QTextBlock& block, Cell cell = Cell::None)
 {
-    QString out;
+    QString out, open, close;
+    // (pieces side by side in the same tags are one: they differ in what is not saved)
+    auto add = [&](const Piece& piece) {
+        if (piece.open != open) {
+            out += close + piece.open;
+            open = piece.open;
+            close = piece.close;
+        }
+        out += piece.text;
+    };
     auto def = block.charFormat();
     if (cell == Cell::Body)
         def.setFontWeight(QFont::Normal);
@@ -657,12 +760,13 @@ QString blockContent(const QTextBlock& block, Cell cell = Cell::None)
     for (auto it = block.begin(); height > 0 && !it.atEnd(); ++it)
         if (!pictureKnown(block.document(), it.fragment().charFormat().toImageFormat()))
             height = 0;
+    bool spaceOpen = true;
     for (auto it = block.begin(); !it.atEnd(); ++it) {
         auto frag = it.fragment();
         if (!frag.isValid())
             continue;
         if (!isPicture(frag.charFormat())) {
-            out += fragmentHtml(frag, def, {}, caption);
+            add(fragmentHtml(frag, def, spaceOpen, {}, caption));
             continue;
         }
         QSizeF size;  // (as stored)
@@ -671,9 +775,9 @@ QString blockContent(const QTextBlock& block, Cell cell = Cell::None)
             size = QSizeF(height * own.width() / std::max<qreal>(1, own.height()), height);
         }
         for (int i = 0; i < frag.length(); ++i)  // (the same picture twice is one fragment)
-            out += fragmentHtml(frag, def, size);
+            add(fragmentHtml(frag, def, spaceOpen, size));
     }
-    return out;
+    return out + close;
 }
 
 // A paragraph holding only a display formula (rendered, or being edited): as Zotero keeps it.
@@ -733,8 +837,8 @@ void serializeTable(QTextTable* table, QString& out)
                 attrs += QString(" colspan=\"%1\"").arg(cell.columnSpan());
             bool plain = plainCell(cell);
             auto align = cell.firstCursorPosition().blockFormat().alignment();
-            if (!plain)
-                ;  // each of its paragraphs says how it is aligned (on the cell, all would take it)
+            if (!plain)  // each of its paragraphs says how it is aligned (in a header cell, where it is not to the left)
+                attrs += header ? " align=\"left\"" : "";
             else if (align & Qt::AlignHCenter)
                 attrs += " align=\"center\"";
             else if (align & Qt::AlignRight)
@@ -752,7 +856,11 @@ void serializeTable(QTextTable* table, QString& out)
                     } else if (it.currentBlock().isValid()) {
                         if (afterText)
                             out += "<br>";
-                        out += blockContent(it.currentBlock(), kind);
+                        auto content = blockContent(it.currentBlock(), kind);
+                        static const QRegularExpression room("^(?:&nbsp;| )+(?=<|$)");
+                        if (!afterText && out.endsWith("</table>"))
+                            content.remove(room);  // (not read again after a table)
+                        out += content;
                         afterText = true;
                     }
                 }
@@ -764,6 +872,14 @@ void serializeTable(QTextTable* table, QString& out)
         out += "</tr>";
     }
     out += "</table>";
+}
+
+bool hasPicture(const QTextBlock& block)
+{
+    for (auto it = block.begin(); !it.atEnd(); ++it)
+        if (isPicture(it.fragment().charFormat()))
+            return true;
+    return false;
 }
 
 void serializeBlocks(QTextFrame::iterator it, QString& out, Cell cell)
@@ -786,6 +902,10 @@ void serializeBlocks(QTextFrame::iterator it, QString& out, Cell cell)
     for (; !it.atEnd(); ++it) {
         if (auto* child = it.currentFrame()) {
             closeLists(0);
+            if (inPre) {
+                out += "</pre>";
+                inPre = false;
+            }
             if (inQuote) {
                 out += "</blockquote>";
                 inQuote = false;
@@ -801,7 +921,8 @@ void serializeBlocks(QTextFrame::iterator it, QString& out, Cell cell)
             continue;
         auto bf = block.blockFormat();
         auto* list = block.textList();
-        bool pre = bf.nonBreakableLines();
+        // (code that was made a heading or a list's is that; a picture is not in code)
+        bool pre = bf.nonBreakableLines() && !list && bf.headingLevel() == 0 && !hasPicture(block);
         bool quote = !list && !pre && bf.leftMargin() >= 20 && bf.headingLevel() == 0;
         if (!pre && inPre) {
             out += "</pre>";
@@ -835,7 +956,7 @@ void serializeBlocks(QTextFrame::iterator it, QString& out, Cell cell)
         closeLists(0);
         openList = nullptr;
         // (a caption that is only a formula: a caption still, the formula in its line)
-        if (auto formula = displayFormulaHtml(block); formula && !block.blockFormat().hasProperty(kCaptionProperty)) {
+        if (auto formula = pre ? std::nullopt : displayFormulaHtml(block); formula && !block.blockFormat().hasProperty(kCaptionProperty)) {
             out += *formula;
             continue;
         }
@@ -846,11 +967,22 @@ void serializeBlocks(QTextFrame::iterator it, QString& out, Cell cell)
         } else if (pre) {
             if (!inPre) {
                 out += "<pre>";
+                if (block.text().isEmpty())
+                    out += "\n";  // (the first line break in it is not read)
                 inPre = true;
             } else {
                 out += "\n";
             }
-            out += esc(block.text());
+            for (auto part = block.begin(); !part.atEnd(); ++part) {
+                QString latex;
+                bool display = false;
+                const auto f = part.fragment().charFormat();
+                if (!f.isImageFormat())
+                    out += esc(part.fragment().text()).replace(QChar(QChar::LineSeparator), "\n");
+                else if (parseMathResourceName(f.toImageFormat().name(), &latex, &display))  // (code has a formula as it is written)
+                    for (int i = 0; i < part.fragment().length(); ++i)
+                        out += esc(display ? "$$" + latex + "$$" : "$" + latex + "$");
+            }
         } else if (bf.hasProperty(QTextFormat::BlockTrailingHorizontalRulerWidth)) {
             out += "<hr>";
         } else {
@@ -878,7 +1010,11 @@ void serializeBlocks(QTextFrame::iterator it, QString& out, Cell cell)
 QString documentToNoteHtml(const QTextDocument* doc)
 {
     QString body;
-    serializeBlocks(doc->rootFrame()->begin(), body);
+    auto first = doc->rootFrame()->begin();
+    // (Qt has an empty line before a table that a note begins with)
+    if (doc->begin().length() <= 1 && doc->begin().next().isValid() && doc->frameAt(doc->begin().next().position()) != doc->rootFrame())
+        ++first;
+    serializeBlocks(first, body);
     // drop trailing empty paragraphs
     while (body.endsWith("<p></p>"))
         body.chop(7);

@@ -1,6 +1,7 @@
 #include "gui/note_layout.h"
 
 #include <QPointer>
+#include <QTextBlock>
 #include <QTextDocument>
 
 #ifdef OURNOTES_QT_PRIVATE
@@ -26,6 +27,23 @@ protected:
             item.setWidth(line->width);
             item.setAscent(line->ascent);
             item.setDescent(line->descent);
+        }
+    }
+
+    // Undoing several changes in one, Qt can tell of fewer than there were (-6 letters taken, say):
+    // a paragraph past those is left without lines, is not seen, and drawing it can crash
+    void documentChanged(int from, int removed, int added) override
+    {
+        QTextDocumentLayout::documentChanged(from, removed, added);
+        if (layoutStatus() < 100)
+            return;  // (a long note just opened: the rest of it follows)
+        for (auto block = document()->begin(); block.isValid(); block = block.next()) {
+            const auto* text = block.layout();
+            const auto last = text->lineCount() ? text->lineAt(text->lineCount() - 1) : QTextLine();
+            if (block.isVisible() && (!last.isValid() || last.textStart() + last.textLength() < block.length() - 1)) {
+                const int all = document()->characterCount();
+                return QTextDocumentLayout::documentChanged(0, all, all);
+            }
         }
     }
 

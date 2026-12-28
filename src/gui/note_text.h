@@ -9,6 +9,9 @@
 class QRegularExpression;
 class QTextDocument;
 
+class QKeyEvent;
+class QTextBlock;
+
 // What a note's text looks like and how text comes into it, for the note editor (Widgets)
 // and the phone's (Qt Quick).
 namespace on::gui {
@@ -73,6 +76,14 @@ void showReadable(QTextCharFormat& f, const QColor& base);
 // Text to be pasted, with a note's fonts and spacing; foreign: from another program (see
 // asNoteText), else copied in a note. base, link: the note's background and its links' colour.
 void asNote(QTextDocument* doc, bool foreign, const QColor& base, const QColor& link);
+// In the same table's cell, or both in none
+bool sameCell(const QTextDocument* doc, int position, int other);
+// An empty paragraph taken out: the next one, in the same cell, takes its place
+void removeEmptyBlock(const QTextBlock& block);
+// Delete, Backspace, and those of a word, where they would reach over the edge of a table or of
+// one of its cells: Qt then empties cells, takes the whole table, or (Delete at a table's end)
+// crashes. They stop at it; an empty line beside a table goes. True: done.
+bool deleteAtTable(QTextCursor& cursor, const QKeyEvent* key);
 // A note just opened (noteHtmlForEditor): formulas on their lines, tables, captions.
 void prepareNote(QTextDocument* doc);
 // Text colours that are unreadable on the current background (black text from a

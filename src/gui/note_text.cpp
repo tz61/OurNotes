@@ -2,9 +2,12 @@
 
 #include <QFontDatabase>
 #include <QFontMetricsF>
+#include <QKeyEvent>
 #include <QRegularExpression>
 #include <QTextBlock>
 #include <QTextDocument>
+#include <QTextList>
+#include <QTextTable>
 
 #include <algorithm>
 #include <cmath>
@@ -293,8 +296,75 @@ void asNote(QTextDocument* doc, bool foreign, const QColor& base, const QColor& 
     }
 }
 
+bool sameCell(const QTextDocument* doc, int position, int other)
+{
+    auto* frame = doc->frameAt(position);
+    if (frame != doc->frameAt(other))
+        return false;
+    auto* table = qobject_cast<QTextTable*>(frame);
+    return !table || table->cellAt(position) == table->cellAt(other);
+}
+
+void removeEmptyBlock(const QTextBlock& block)
+{
+    const auto next = block.next();
+    const auto chars = next.charFormat();
+    const int state = next.userState();
+    auto* list = next.textList();
+    QTextCursor c(block);
+    auto format = next.blockFormat();
+    format.setObjectIndex(-1);
+    c.beginEditBlock();
+    c.setBlockFormat(format);
+    c.setBlockCharFormat(chars);
+    if (list)
+        list->add(c.block());  // (before the next goes: a list left by its last item is no more)
+    c.deleteChar();
+    c.block().setUserState(state);
+    c.endEditBlock();
+}
+
+bool deleteAtTable(QTextCursor& cursor, const QKeyEvent* key)
+{
+    const bool wordOn = key->matches(QKeySequence::DeleteEndOfWord), wordBack = key->matches(QKeySequence::DeleteStartOfWord);
+    const bool on = wordOn || key->matches(QKeySequence::Delete);
+    const bool back = wordBack || (key->key() == Qt::Key_Backspace && !(key->modifiers() & ~Qt::ShiftModifier));
+    if (on == back || cursor.hasSelection())
+        return false;
+    auto* doc = cursor.document();
+    QTextCursor to(cursor);
+    if (!to.movePosition(on ? (wordOn ? QTextCursor::NextWord : QTextCursor::NextCharacter)
+                            : (wordBack ? QTextCursor::PreviousWord : QTextCursor::PreviousCharacter)) ||
+        sameCell(doc, cursor.position(), to.position()))
+        return false;
+    const auto block = cursor.block();
+    if (!(on ? cursor.atBlockEnd() : cursor.atBlockStart())) {  // (a cell's last word)
+        cursor.movePosition(on ? QTextCursor::EndOfBlock : QTextCursor::StartOfBlock, QTextCursor::KeepAnchor);
+        cursor.removeSelectedText();
+        return true;
+    }
+    const auto beside = on ? block.next() : block.previous();
+    auto* frame = doc->frameAt(beside.position());
+    if (block.length() > 1 || frame->parentFrame() != doc->frameAt(block.position()))
+        return true;  // (out of a cell)
+    const auto other = on ? block.previous() : block.next();
+    if (!other.isValid() || !sameCell(doc, block.position(), other.position()))
+        return true;  // (Qt has a line at a table's side where there is nothing else)
+    if (on) {
+        cursor.deletePreviousChar();
+        cursor.setPosition(frame->firstPosition());
+    } else {
+        QTextCursor end(doc);
+        end.setPosition(frame->lastPosition());
+        removeEmptyBlock(block);
+        cursor = end;
+    }
+    return true;
+}
+
 void prepareNote(QTextDocument* doc)
 {
+    settleEmptyBlocks(doc);
     for (auto block = doc->begin(); block.isValid(); block = block.next())
         for (auto it = block.begin(); !it.atEnd(); ++it) {
             auto frag = it.fragment();

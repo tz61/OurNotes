@@ -24,6 +24,10 @@ constexpr int kCaptionProperty = QTextFormat::UserProperty + 14;
 // Prepare stored note HTML for a QTextDocument: embedded images
 // (<img data-attachment-key="KEY">) become "attachment:KEY" resources.
 QString noteHtmlForEditor(const QString& html, int64_t libraryId, QTextDocument* doc);
+// After that is read into a document (prepareNote does it): the empty paragraphs that are the note's
+// are there, and those Qt made of itself, after a table, are not.
+void settleEmptyBlocks(QTextDocument* doc);
+constexpr QChar kEmptyBlock(0xe0f1);  // (private use: what stands in an empty one meanwhile)
 // Zotero's formulas (<span class="math">$…$</span>, <pre class="math">$$…$$</pre>) as
 // "math:" images, which the note editor renders: for notes, and for HTML pasted in.
 QString mathMarkupToImages(const QString& html);

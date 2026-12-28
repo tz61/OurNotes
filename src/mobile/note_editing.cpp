@@ -753,6 +753,23 @@ void NoteEditing::insertFormula(QTextCursor& c, const QString& latex, bool displ
     }
 }
 
+bool NoteEditing::deletedAtTable(const QKeyEvent* key)
+{
+    auto c = cursor();
+    ++busy_;
+    const bool done = gui::deleteAtTable(c, key);
+    --busy_;
+    if (!done)
+        return false;
+    count();
+    setCursor(c);
+    if (document()->isModified())
+        saving_.start();
+    emit moved();
+    emit undoable();
+    return true;
+}
+
 bool NoteEditing::eventFilter(QObject* o, QEvent* e)
 {
     if (e->type() == QEvent::KeyPress && active_ && static_cast<QKeyEvent*>(e)->matches(QKeySequence::Paste)) {
@@ -766,6 +783,19 @@ bool NoteEditing::eventFilter(QObject* o, QEvent* e)
     if (e->type() == QEvent::KeyPress && active_ && static_cast<QKeyEvent*>(e)->matches(QKeySequence::Redo)) {
         redo();
         return true;
+    }
+    if (e->type() == QEvent::KeyPress && active_ && document() && deletedAtTable(static_cast<QKeyEvent*>(e)))
+        return true;
+    if (e->type() == QEvent::InputMethod && active_ && !sending_ && document()) {
+        // (some keyboards take the letter before the cursor away themselves, also out of the cell before)
+        auto* im = static_cast<QInputMethodEvent*>(e);
+        const int at = cursor().position(), from = at + im->replacementStart();
+        if (im->replacementLength() > 0 && im->commitString().isEmpty() && im->preeditString().isEmpty() && from >= 0 && from < at &&
+            !gui::sameCell(document(), from, at)) {
+            QKeyEvent back(QEvent::KeyPress, Qt::Key_Backspace, Qt::NoModifier);
+            deletedAtTable(&back);
+            return true;
+        }
     }
     if (e->type() == QEvent::InputMethod && (active_ || held_) && !sending_ && document()) {
         input(static_cast<QInputMethodEvent*>(e));
@@ -937,6 +967,15 @@ bool NoteEditing::canUndo() const
              target_->property("preeditText").toString() == held_->text);
 }
 
+// (Qt can tell of less than an undo changed, see NoteLayout, and the TextEdit draws only that anew)
+void NoteEditing::drawAll()
+{
+    auto* doc = document();
+    ++busy_;
+    doc->markContentsDirty(0, doc->characterCount());
+    --busy_;
+}
+
 void NoteEditing::undo()
 {
     auto* doc = document();
@@ -952,6 +991,7 @@ void NoteEditing::undo()
     do
         QMetaObject::invokeMethod(target_, "undo");
     while (doc->isUndoAvailable() && inner_.count(doc->availableUndoSteps()));
+    drawAll();
     undoneTo_ = doc->availableUndoSteps();
     typedSteps_ = -1;
     emit undoable();
@@ -974,6 +1014,7 @@ void NoteEditing::redo()
         do
             QMetaObject::invokeMethod(target_, "redo");
         while (doc->isRedoAvailable() && inner_.count(doc->availableUndoSteps()));
+        drawAll();
         // after what came back (Qt: at the top, if its looks were set as well)
         if (const QString now = doc->toRawText(); now != before) {
             const auto least = std::min(before.size(), now.size());
