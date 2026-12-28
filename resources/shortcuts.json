@@ -57,6 +57,7 @@
         ["Ctrl+B / Ctrl+I / Ctrl+U", "Bold, italic, underline"],
         ["Ctrl+K", "Link"],
         ["Ctrl+M / Ctrl+Shift+M", "Inline / display formula (or $…$, $$…$$)"],
+        ["Ctrl+Enter", "In a formula: the next line, aligned at ="],
         ["# / - / 1. / >", "Line start, then space: heading, lists, quote"],
         ["Backspace", "At a heading's start: its #s, to edit"],
         ["Ctrl+= / Ctrl+- / Ctrl+0", "Text size (also Ctrl+wheel)"],

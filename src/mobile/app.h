@@ -146,6 +146,8 @@ public:
     Q_INVOKABLE QString newCollection(const QString& name);  // its key; empty: not made
     Q_INVOKABLE void fetchFile(const QString& key);  // then fileReady or fileFailed
     Q_INVOKABLE QString noteTitle(const QString& key) const;
+    // A formula's next line, aligned at its =: {mark, text} (see gui::alignedLine)
+    Q_INVOKABLE QVariantMap alignedLine(const QString& latex, int at) const;
     Q_INVOKABLE QString pdfTitle(const QString& key) const;  // of what it is a file of
 
     bool signedIn() const { return sync_.hasTarget(); }

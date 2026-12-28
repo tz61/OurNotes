@@ -34,6 +34,7 @@
 #include "formats/citation.h"
 #include "gui/app_context.h"
 #include "gui/common.h"
+#include "gui/math_render.h"
 #include "gui/note_html.h"
 #include "gui/read_aloud.h"
 #include "gui/rich_text_images.h"
@@ -807,6 +808,12 @@ QString App::pdfTitle(const QString& key) const
     auto pdf = lib.item(libraryId_, ss(key));
     auto parent = pdf ? lib.item(libraryId_, jstr(*pdf, "parentItem")) : std::nullopt;
     return parent ? jqs(*parent, "title") : pdf ? jqs(*pdf, "title") : QString();
+}
+
+QVariantMap App::alignedLine(const QString& latex, int at) const
+{
+    const auto line = gui::alignedLine(latex, at);
+    return {{"mark", line.mark}, {"text", line.text}};
 }
 
 QString App::noteTitle(const QString& key) const

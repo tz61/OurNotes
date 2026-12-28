@@ -342,6 +342,32 @@ void NoteTextEdit::insertMath(bool display)
         session_.joinLine = made;  // (the line and the formula: one step to undo)
 }
 
+bool NoteTextEdit::nextAlignedLine()
+{
+    const auto run = isReadOnly() ? std::nullopt : runAtCursor();
+    if (!run)
+        return false;
+    const int signs = run->display ? 2 : 1, from = run->start + signs, to = run->end - signs;
+    QTextCursor source(document());
+    source.setPosition(from);
+    source.setPosition(std::max(from, to), QTextCursor::KeepAnchor);
+    auto cursor = textCursor();
+    cursor.setPosition(std::clamp(cursor.position(), from, std::max(from, to)));
+    const auto line = alignedLine(source.selectedText(), cursor.position() - from);
+    cursor.beginEditBlock();
+    const auto format = sourceFormat(run->display, cursor.charFormat());
+    cursor.insertText(line.text, format);
+    if (line.mark >= 0) {
+        QTextCursor mark(document());
+        mark.setPosition(from + line.mark);
+        mark.insertText("&", format);
+    }
+    cursor.endEditBlock();
+    setTextCursor(cursor);
+    updateMathPreview();
+    return true;
+}
+
 void NoteTextEdit::editMathInPlace(QTextCursor selection)
 {
     QString latex;
@@ -1329,6 +1355,9 @@ void NoteTextEdit::keyPressEvent(QKeyEvent* e)
     }
     if (!isReadOnly()) {
         if (auto run = runAtCursor()) {
+            if ((e->key() == Qt::Key_Return || e->key() == Qt::Key_Enter) && (e->modifiers() & Qt::ControlModifier) &&
+                nextAlignedLine())
+                return;
             auto cursor = textCursor();
             int closing = run->end - (run->display ? 2 : 1);
             bool leave = e->key() == Qt::Key_Escape ||
@@ -2102,6 +2131,9 @@ NoteEditor::NoteEditor(QWidget* parent) : QWidget(parent)
     auto* mathMenu = new QMenu(mathBtn);
     mathMenu->addAction(tr("Inline Formula ($…$)"), this, [this] { edit_->insertMath(false); });
     mathMenu->addAction(tr("Display Formula ($$…$$)"), this, [this] { edit_->insertMath(true); });
+    auto* nextLine = mathMenu->addAction(tr("Next Line of the Formula, Aligned at = (Ctrl+Enter)"), this,
+                                         [this] { edit_->nextAlignedLine(); });
+    connect(mathMenu, &QMenu::aboutToShow, this, [this, nextLine] { nextLine->setEnabled(edit_->writesFormula()); });
     mathBtn->setMenu(mathMenu);
     toolbar_->addWidget(mathBtn);
     for (auto [key, display] : {std::pair{"Ctrl+M", false}, std::pair{"Ctrl+Shift+M", true}}) {

@@ -38,6 +38,20 @@ AskDialog {
         area.cursorPosition = at + text.length - (chosen === "" ? back : 0)
     }
 
+    // The next line, its = under the one above
+    function nextLine() {
+        Qt.inputMethod.commit()
+        area.deselect()
+        const line = App.alignedLine(area.text, area.cursorPosition)
+        const at = area.cursorPosition
+        area.insert(at, line.text)
+        if (line.mark >= 0)
+            area.insert(line.mark, "&")
+        area.cursorPosition = at + line.text.length + (line.mark >= 0 ? 1 : 0)
+        if (!own)
+            display = true  // (several lines: hardly in a line of text)
+    }
+
     Column {
         width: parent.width
         spacing: 12
@@ -140,7 +154,7 @@ AskDialog {
             spacing: 6
             clip: true
             model: [
-                ["\\", "\\", 0], ["x²", "^{}", 1], ["x₁", "_{}", 1], ["{ }", "{}", 1], ["a/b", "\\frac{}{}", 3], ["√", "\\sqrt{}", 1],
+                ["\\", "\\", 0], ["\\\\ &=", qsTr("Next line, aligned at ="), -1], ["x²", "^{}", 1], ["x₁", "_{}", 1], ["{ }", "{}", 1], ["a/b", "\\frac{}{}", 3], ["√", "\\sqrt{}", 1],
                 ["∑", "\\sum_{}^{}", 4], ["∫", "\\int_{}^{}", 4], ["∂", "\\partial ", 0], ["∇", "\\nabla ", 0], ["α", "\\alpha ", 0],
                 ["β", "\\beta ", 0], ["θ", "\\theta ", 0], ["λ", "\\lambda ", 0], ["μ", "\\mu ", 0], ["π", "\\pi ", 0], ["σ", "\\sigma ", 0],
                 ["ω", "\\omega ", 0], ["≤", "\\le ", 0], ["≥", "\\ge ", 0], ["≠", "\\ne ", 0], ["≈", "\\approx ", 0], ["·", "\\cdot ", 0],
@@ -153,7 +167,8 @@ AskDialog {
                 implicitHeight: 40
                 focusPolicy: Qt.NoFocus
                 Accessible.name: modelData[1]
-                onClicked: dialog.put(modelData[1], modelData[2])
+                objectName: modelData[2] < 0 ? "formulaNextLine" : ""
+                onClicked: modelData[2] < 0 ? dialog.nextLine() : dialog.put(modelData[1], modelData[2])
                 background: Rectangle { radius: 11; color: Theme.fill; opacity: sign.down ? 0.6 : 1 }
                 contentItem: Item {
                     Text { id: words; anchors.centerIn: parent; text: sign.modelData[0]; textFormat: Text.PlainText; color: Theme.ink; font.pixelSize: 17 }

@@ -126,7 +126,8 @@ Windows, with an app for Android, iPhone and iPad to read, annotate, write notes
   library by an ID that is the same on every computer it syncs to; `ournotes-cli link`
   makes them for agents.
   LaTeX math: type `$…$`, or `$$` to start a formula (on an empty line: a display
-  formula) and type its LaTeX in place with a live preview; Ctrl+M / Ctrl+Shift+M do the
+  formula) and type its LaTeX in place with a live preview (lines aligned at their `&=` need no
+  environment around them: Ctrl+Enter begins the next one); Ctrl+M / Ctrl+Shift+M do the
   same. Click a formula to edit it in the note; leaving it (arrow keys, Enter, Esc, the
   closing `$`) renders it again. A `$` typed after `$$…` or `$…` in the line closes the
   formula; pasting into a formula just opened makes it at once; one left empty keeps its

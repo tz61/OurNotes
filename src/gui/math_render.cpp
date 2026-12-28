@@ -11,6 +11,7 @@
 
 #include <algorithm>
 #include <cmath>
+#include <functional>
 #include <memory>
 #include <stdexcept>
 
@@ -146,6 +147,74 @@ static QString guardStyles(QString tex)
     return tex.replace(re, "\\1{}\\2");
 }
 
+// The places in LaTeX that are in no group and no environment: `at` is given each, with the
+// character there (a command's or an escaped one's is its \\); true ends it.
+static void atTop(const QString& tex, const std::function<bool(qsizetype, QChar)>& at)
+{
+    int groups = 0, environments = 0;
+    for (qsizetype i = 0; i < tex.size(); ++i) {
+        const auto rest = QStringView(tex).mid(i);
+        if (rest.startsWith(u"\\begin{"))
+            ++environments;
+        else if (rest.startsWith(u"\\end{"))
+            environments = std::max(0, environments - 1);
+        else if (tex[i] == '}')
+            groups = std::max(0, groups - 1);
+        else if (groups == 0 && environments == 0 && at(i, tex[i]))
+            return;
+        if (tex[i] == '{')
+            ++groups;
+        else if (tex[i] == '\\')
+            ++i;
+    }
+}
+
+QString alignedLatex(const QString& latex)
+{
+    bool marked = false;
+    atTop(latex, [&](qsizetype, QChar c) { return marked = c == '&'; });
+    return marked ? "\\begin{aligned} " + latex.trimmed() + " \\end{aligned}" : latex;
+}
+
+AlignedLine alignedLine(const QString& latex, int at)
+{
+    AlignedLine out;
+    at = std::clamp(at, 0, int(latex.size()));
+    static const QRegularExpression marks(R"((?<!\\)&|\\begin\{)");
+    if (!latex.contains(marks)) {
+        // before its first relation (none: at its start, so that the lines begin under each other)
+        static const QRegularExpression relation(
+            R"([=<>]|\\(?:leq?|geq?|neq?|approx|equiv|simeq|sim|cong|propto|to|coloneqq|triangleq|ll|gg|leqslant|geqslant|Rightarrow|iff)(?![A-Za-z]))");
+        int inside = 0;
+        out.mark = 0;
+        atTop(latex, [&](qsizetype i, QChar c) {
+            if (i >= at)
+                return true;
+            inside = std::max(0, inside + (c == '(' || c == '[' ? 1 : c == ')' || c == ']' ? -1 : 0));
+            if (inside || !relation.matchView(QStringView(latex).mid(i), 0, QRegularExpression::NormalMatch,
+                                              QRegularExpression::AnchorAtOffsetMatchOption).hasMatch())
+                return false;
+            out.mark = int(i);
+            return true;
+        });
+    }
+    out.text = QString(at > 0 && !latex[at - 1].isSpace() ? " " : "") + "\\\\ &= ";
+    return out;
+}
+
+// What LaTeX as papers have it needs before it is drawn: environments with a star are those
+// without numbers (none is drawn), an equation is the formula itself, and a label names it.
+static QString plainEnvironments(QString tex)
+{
+    if (!tex.contains('\\'))
+        return tex;
+    static const QRegularExpression whole(R"(\\(?:begin|end)\{(?:equation|displaymath|math)\*?\})");
+    static const QRegularExpression star(R"(\\(begin|end)\{(align|gather|multline|eqnarray|alignat)\*\})");
+    static const QRegularExpression flush(R"(\\(begin|end)\{flalign\*?\})");
+    static const QRegularExpression names(R"(\\label\s*\{[^{}]*\}|\\(?:nonumber|notag)(?![A-Za-z]))");
+    return tex.replace(whole, "").replace(star, "\\\\1{\\2}").replace(flush, "\\\\1{align}").replace(names, "");
+}
+
 // An inline formula is one line, as MathJax has it: \\ and \newline outside an environment
 // (matrix, cases...) and a group are a space in it. MicroTeX stacked what came after them
 // under the rest, and the formula stood below the text of its line.
@@ -226,7 +295,8 @@ MathImage renderMath(const QString& source, bool display, qreal pixelSize, const
             if (!bracesBalanced(latex))
                 throw std::runtime_error(QObject::tr("A { is not closed, or a } opens nothing").toStdString());
             tex::Formula formula;
-            formula.setLaTeX(guardStyles(display ? latex : oneLine(latex)).toStdWString());
+            const auto whole = alignedLatex(plainEnvironments(latex));
+            formula.setLaTeX(guardStyles(display ? whole : oneLine(whole)).toStdWString());
             tex::TeXRenderBuilder builder;
             std::unique_ptr<tex::TeXRender> r(builder.setStyle(display ? tex::TexStyle::display : tex::TexStyle::text)
                                                   .setTextSize(float(pixelSize))

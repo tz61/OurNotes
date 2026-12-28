@@ -217,7 +217,7 @@ QTextImageFormat mathFormat(const QString& latex, bool display, const QTextCharF
 {
     QTextImageFormat f;
     copyTextColor(text, f);
-    f.setName(mathResourceName(latex, display));
+    f.setName(mathResourceName(alignedLatex(latex), display));  // (whole LaTeX in the note, for other programs too)
     f.setVerticalAlignment(QTextCharFormat::AlignMiddle);
     f.setToolTip(latex);
     return f;

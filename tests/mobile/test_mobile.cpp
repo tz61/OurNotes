@@ -2404,6 +2404,37 @@ TEST_CASE("a note of the desktop's changed on the phone: what is not touched sta
     CHECK(QTest::qWaitFor([&] { return rig.app->items()->rowCount() == 1; }));
 }
 
+TEST_CASE("a formula's next line: a key puts its = under the one above; the note has whole LaTeX")
+{
+    Rig rig;
+    auto key = jstr(rig.lib.createItem(rig.library, Json{{"itemType", "note"}, {"note", "<p>Text</p>"}}), "key");
+    rig.call("openNote", key);
+    REQUIRE(QTest::qWaitFor([&] { return rig.find("noteText") != nullptr; }));
+    QTest::qWait(500);
+    auto* text = rig.find("noteText");
+    auto* note = rig.find("notePage")->findChild<NoteEditing*>("noteEditing");
+    rig.touch("noteEdit");
+    REQUIRE(QTest::qWaitFor([&] { return text->hasActiveFocus(); }));
+    text->setProperty("cursorPosition", 4);
+    enter(rig);
+    rig.touch("noteFormula");
+    auto* source = rig.find("formulaText");
+    REQUIRE(QTest::qWaitFor([&] { return source->hasActiveFocus(); }));
+    source->setProperty("text", "x = a");
+    source->setProperty("cursorPosition", 5);
+    rig.touch("formulaNextLine");
+    CHECK(QTest::qWaitFor([&] { return source->property("text") == "x &= a \\\\ &= "; }));
+    CHECK(source->property("cursorPosition").toInt() == 13);
+    QMetaObject::invokeMethod(source, "insert", Q_ARG(int, 13), Q_ARG(QString, "b"));
+    CHECK(rig.find("formulaLook")->property("error").toString().isEmpty());
+    CHECK(rig.find<QObject>("formulaDialog")->property("display").toBool());  // (a new one of several lines: on lines of its own)
+    QTest::qWait(300);
+    rig.shot("formula-aligned");
+    rig.accept();
+    note->save();
+    CHECK(noteOf(rig, key) == "<div data-schema-version=\"9\"><p>Text</p><pre class=\"math\">$$\\begin{aligned} x &amp;= a \\\\ &amp;= b \\end{aligned}$$</pre></div>");
+}
+
 TEST_CASE("a note: formulas by the dialog, what is pasted, pictures, links")
 {
     Rig rig;

@@ -833,8 +833,7 @@ std::string problemOf(const std::string& tex)
     // (what papers' sources have, and the app has by another name)
     static const std::pair<const char*, const char*> others[] = {
         {"bm", "\\boldsymbol"},      {"mathbbm", "\\mathbb"},        {"coloneqq", ":="},          {"argmax", "\\operatorname{arg\\,max}"},
-        {"argmin", "\\operatorname{arg\\,min}"}, {"label", "leave it out"}, {"tag", "leave it out"}, {"nonumber", "leave it out"},
-        {"notag", "leave it out"},   {"norm", "\\lVert x \\rVert"}, {"abs", "\\lvert x \\rvert"}, {"eqref", "leave it out"},
+        {"argmin", "\\operatorname{arg\\,min}"}, {"tag", "leave it out"},     {"norm", "\\lVert x \\rVert"}, {"abs", "\\lvert x \\rvert"}, {"eqref", "leave it out"},
         {"ensuremath", "leave it out"}, {"mathds", "\\mathbb"}};
     int open = 0;
     std::vector<std::string> environments;
@@ -852,6 +851,13 @@ std::string problemOf(const std::string& tex)
                 ++j;
             if (j == i + 1) {
                 ++i;  // \{ or \\ or \,
+                // \\[6pt], \\*[\jot]: a length, whose name is no command to be drawn
+                if (i < tex.size() && tex[i] == '\\') {
+                    auto from = tex.find_first_not_of("* \n", i + 1);
+                    auto to = from != std::string::npos && tex[from] == '[' ? tex.find(']', from) : std::string::npos;
+                    if (to != std::string::npos && tex.substr(from, to - from).find_first_of("{}&^_=(,") == std::string::npos)
+                        i = to;
+                }
                 continue;
             }
             auto name = tex.substr(i + 1, j - i - 1);

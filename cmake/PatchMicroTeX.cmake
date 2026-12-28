@@ -645,6 +645,144 @@ void Graphics2D_qt::drawChar(wchar_t c, float x, float y) {
   }
 ]=])
 
+# ---- \\[6pt] and \\*: how much further down the next line is. MicroTeX showed the brackets.
+ournotes_microtex_fix(src/core/parser.h [=[
+  void addRow() const;
+]=] [=[
+  void addRow() const;
+
+  // OurNotes: what may follow a \\, a star and a length in brackets: kept for the row it ends
+  void readRowSpace();
+  mutable sptr<SpaceAtom> _rowSpace;
+]=])
+ournotes_microtex_fix(src/core/parser.h [=[
+class TeXParser {]=] [=[
+class SpaceAtom;  // OurNotes
+
+class TeXParser {]=])
+ournotes_microtex_fix(src/core/parser.cpp [=[
+  ((ArrayFormula*) _formula)->addRow();
+}
+
+wstring TeXParser::getDollarGroup(]=] [=[
+  if (_rowSpace != nullptr) ((ArrayFormula*) _formula)->addRowSpace(_rowSpace);  // OurNotes
+  _rowSpace = nullptr;
+  ((ArrayFormula*) _formula)->addRow();
+}
+
+void TeXParser::readRowSpace() {
+  _rowSpace = nullptr;
+  if (_pos < _len && _latex[_pos] == '*') _pos++;
+  int at = _pos;
+  while (at < _len && iswspace(_latex[at])) at++;
+  if (at >= _len || _latex[at] != '[') return;
+  const auto close = _latex.find(L']', at);
+  if (close == wstring::npos) return;
+  // a length and nothing else: the next line may begin with a [ of its own
+  string in;
+  for (auto i = (size_t) at + 1; i < close; i++) {
+    if (_latex[i] > 126) return;
+    if (!iswspace(_latex[i])) in += (char) _latex[i];
+  }
+  size_t digits = 0;
+  while (digits < in.size() && (isdigit((unsigned char) in[digits]) || strchr("+-.", in[digits]) != nullptr)) digits++;
+  float number = 1;
+  if (digits > 0) valueof(in.substr(0, digits), number);
+  if (in.substr(0, digits) == "-") number = -1;
+  const string unit = in.substr(digits);
+  // (what is absolute, by a text of 10 points, as LaTeX's own is)
+  static const std::map<string, float> points{
+    {"pt", 1.f}, {"bp", 1.004f}, {"pc", 12.f}, {"in", 72.27f}, {"cm", 28.45f}, {"mm", 2.845f}, {"\\jot", 3.f},
+    {"\\baselineskip", 12.f}, {"\\normalbaselineskip", 12.f}, {"\\smallskipamount", 3.f}, {"\\medskipamount", 6.f},
+    {"\\bigskipamount", 12.f}};
+  auto known = points.find(unit);
+  if (known != points.end() && (digits > 0 || unit[0] == '\\')) {
+    _rowSpace = sptrOf<SpaceAtom>(UnitType::em, 0.f, number * known->second / 10, 0.f);
+  } else if (digits > 0 && (unit == "em" || unit == "ex" || unit == "mu")) {
+    _rowSpace = sptrOf<SpaceAtom>(unit == "em" ? UnitType::em : unit == "ex" ? UnitType::ex : UnitType::mu, 0.f, number, 0.f);
+  } else {
+    return;
+  }
+  _pos = (int) close + 1;
+}
+
+wstring TeXParser::getDollarGroup(]=])
+ournotes_microtex_fix(src/core/parser.cpp [=[
+#include "core/parser.h"
+]=] [=[
+#include "core/parser.h"
+
+#include <cstring>  // OurNotes
+#include <cwctype>
+#include <map>
+]=])
+ournotes_microtex_fix(src/core/formula.h [=[
+  void addRowSpecifier(const sptr<CellSpecifier>& spe);
+]=] [=[
+  void addRowSpecifier(const sptr<CellSpecifier>& spe);
+
+  // OurNotes: more room under the row being filled
+  void addRowSpace(const sptr<SpaceAtom>& space) { _rowSpaces[(int) _row] = space; }
+  std::map<int, sptr<SpaceAtom>> _rowSpaces;
+]=])
+ournotes_microtex_fix(src/core/formula.cpp [=[
+  for (auto& c : _array) {
+    for (auto& j : c) vr->append(j);
+  }
+]=] [=[
+  for (size_t i = 0; i < _array.size(); i++) {  // OurNotes
+    auto space = _rowSpaces.find((int) i);
+    for (size_t j = 0; j < _array[i].size(); j++) {
+      auto atom = _array[i][j];
+      if (space != _rowSpaces.end() && j + 1 == _array[i].size() && atom != nullptr) {
+        auto more = sptrOf<VRowAtom>(atom);
+        more->append(space->second);
+        atom = more;
+      }
+      vr->append(atom);
+    }
+  }
+]=])
+ournotes_microtex_fix(src/core/macro_impl.h [=[
+    arr.add(tp._formula->_root);
+    arr.addRow();
+    TeXParser parser(]=] [=[
+    arr.add(tp._formula->_root);
+    if (tp._rowSpace != nullptr) arr.addRowSpace(tp._rowSpace);  // OurNotes
+    tp._rowSpace = nullptr;
+    arr.addRow();
+    TeXParser parser(]=])
+ournotes_microtex_fix(src/core/macro_impl.h [=[
+inline macro(backslashcr) {
+]=] [=[
+inline macro(backslashcr) {
+  tp.readRowSpace();  // OurNotes
+]=])
+ournotes_microtex_fix(src/atom/atom_matrix.cpp [=[
+  // Recalculate the height of the row
+  recalculateLine(rows,]=] [=[
+  for (auto& [row, space] : _matrix->_rowSpaces)  // OurNotes
+    if (row < rows) lineDepth[row] += space->createBox(env)->_height;
+  // Recalculate the height of the row
+  recalculateLine(rows,]=])
+ournotes_microtex_fix(src/atom/atom_matrix.cpp [=[
+    if (atom->_alignment != Alignment::none) alignment = atom->_alignment;
+    vb->add(Vsep);
+    vb->add(sptrOf<HBox>(atom->createBox(env), tw, alignment));
+  }
+
+  if (_column->rows() > 1) {]=] [=[
+    if (atom->_alignment != Alignment::none) alignment = atom->_alignment;
+    vb->add(Vsep);
+    if (auto more = _column->_rowSpaces.find((int) i - 1); more != _column->_rowSpaces.end())  // OurNotes
+      vb->add(more->second->createBox(env));
+    vb->add(sptrOf<HBox>(atom->createBox(env), tw, alignment));
+  }
+
+  if (_column->rows() > 1) {
+    if (auto more = _column->_rowSpaces.find(_column->rows() - 2); more != _column->_rowSpaces.end())
+      vb->add(more->second->createBox(env));]=])
+
 # ---- Android: a font of 1 point drawn enlarged, as every letter of a formula is, comes out
 # as nothing there (its outlines at that size are). One of 32 points drawn smaller is right.
 ournotes_microtex_fix(src/platform/qt/graphic_qt.cpp [=[

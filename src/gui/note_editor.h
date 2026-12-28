@@ -51,6 +51,9 @@ public:
 
     // Starts an empty formula (or one made of the selected text) at the cursor, in place.
     void insertMath(bool display);
+    // In a formula being written: its next line, the = under the one above (see alignedLine).
+    bool nextAlignedLine();
+    bool writesFormula() const { return !isReadOnly() && runAtCursor().has_value(); }
     // After loading HTML: formulas on the text baseline, readable text colours.
     void prepareDocument();
     // Renders formulas whose source is being edited (all of them, or those the

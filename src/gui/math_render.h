@@ -29,4 +29,15 @@ QString mathResourceName(const QString& latex, bool display);
 QString plainLineBreaks(QString latex);
 bool parseMathResourceName(const QString& name, QString* latex, bool* display);
 
+// Lines aligned at their &: a &= b \\ &= c, which LaTeX has only in an environment, in one
+// (aligned). Any other formula as it is.
+QString alignedLatex(const QString& latex);
+// A next line, its = under the one of the line before: what is put in at a place of the LaTeX,
+// and where an & goes first, the formula having none yet (-1: nowhere).
+struct AlignedLine {
+    int mark = -1;
+    QString text;
+};
+AlignedLine alignedLine(const QString& latex, int at);
+
 } // namespace on::gui

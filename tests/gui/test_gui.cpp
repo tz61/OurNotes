@@ -3999,6 +3999,81 @@ TEST_CASE("formulas: signs at codes that are no letters are drawn; one a style's
         CHECK(ink(sign).height() > 24);
 }
 
+TEST_CASE("formulas: a length after \\\\ is room under the line, not shown; lines aligned at & need no environment")
+{
+    app();
+    auto size = [](const char* latex) {
+        const auto m = renderMath(latex, true, 20, Qt::black, 1);
+        INFO(latex);
+        INFO(ss(m.error));
+        CHECK(m.ok);
+        return QSizeF(m.width, m.ascent + m.descent);
+    };
+    const auto plain = size("\\begin{aligned} a &= b \\\\ &= c \\end{aligned}");
+    // (6 points of a text of 10)
+    for (auto* latex : {"\\begin{aligned} a &= b \\\\[6pt] &= c \\end{aligned}", "\\begin{aligned} a &= b \\\\*[0.6em] &= c \\end{aligned}",
+                        "\\begin{aligned} a &= b \\\\\n [ 6 pt ] &= c \\end{aligned}", "\\begin{align*} a &= b \\\\[2\\jot] &= c \\end{align*}"}) {
+        const auto wider = size(latex);
+        INFO(latex);
+        CHECK(std::abs(wider.width() - plain.width()) <= 1);
+        CHECK(std::abs(wider.height() - plain.height() - 12) <= 2);
+    }
+    CHECK(std::abs(size("\\begin{aligned} a &= b \\\\* &= c \\end{aligned}").height() - plain.height()) <= 1);
+    CHECK(size("\\begin{aligned} a &= b \\\\[-3pt] &= c \\end{aligned}").height() < plain.height() - 3);
+    CHECK(size("a = b \\\\[1em] c = d").height() > size("a = b \\\\ c = d").height() + 15);
+    CHECK(size("\\begin{pmatrix} 1 \\\\[1em] 2 \\end{pmatrix}").height() > size("\\begin{pmatrix} 1 \\\\ 2 \\end{pmatrix}").height() + 8);  // (brackets grow in steps)
+    CHECK(size("\\begin{gather*} a \\\\[1em] b \\end{gather*}").height() > size("\\begin{gather*} a \\\\ b \\end{gather*}").height() + 15);
+    // what is no length is the next line's own
+    CHECK(size("\\begin{aligned} a &= b \\\\ [x] &= c \\end{aligned}").width() > plain.width() + 5);
+    // no environment, or one with a star, or an equation with its label
+    CHECK(size("a &= b \\\\ &= c") == plain);
+    CHECK(size("\\begin{align*} a &= b \\nonumber \\\\ &= c \\label{x} \\end{align*}").width() == plain.width());
+    CHECK(size("\\begin{equation} a = b \\label{eq:1} \\end{equation}") == size("a = b"));
+
+    CHECK(alignedLatex("a &= b") == "\\begin{aligned} a &= b \\end{aligned}");
+    for (auto* same : {"a = b", "a \\& b", "\\begin{cases} x & y \\end{cases}", "\\substack{a & b}"})
+        CHECK(alignedLatex(same) == same);
+    // the next line: its & and that of the first
+    auto next = [](QString latex, int at = -1) {
+        const auto line = alignedLine(latex, at < 0 ? int(latex.size()) : at);
+        latex.insert(at < 0 ? int(latex.size()) : at, line.text);
+        return line.mark < 0 ? latex : latex.insert(line.mark, '&');
+    };
+    CHECK(next("a = b") == "a &= b \\\\ &= ");
+    CHECK(next("a &= b \\\\ &= c") == "a &= b \\\\ &= c \\\\ &= ");
+    CHECK(next("p(x=1) \\le b") == "p(x=1) &\\le b \\\\ &= ");
+    CHECK(next("\\sum_{i=1}^n i = b") == "\\sum_{i=1}^n i &= b \\\\ &= ");
+    CHECK(next("f(x)") == "&f(x) \\\\ &= ");
+    CHECK(next("\\begin{aligned} a = b \\end{aligned}", 21) == "\\begin{aligned} a = b \\\\ &=  \\end{aligned}");
+}
+
+TEST_CASE("formulas: Ctrl+Enter begins the next line, aligned at the = of the first; the note has whole LaTeX")
+{
+    app();
+    Env env;
+    auto key = jstr(env.library.createNote(env.lib, "<p></p>"), "key");
+    NoteEditor editor;
+    editor.resize(700, 400);
+    editor.show();
+    editor.setNote(env.lib, qs(key));
+    auto* edit = editor.findChild<NoteTextEdit*>();
+    edit->setFocus();
+    CHECK_FALSE(edit->nextAlignedLine());  // (no formula)
+    edit->insertMath(true);
+    CHECK(edit->writesFormula());
+    QTest::keyClicks(edit, "a = b");
+    QTest::keyClick(edit, Qt::Key_Return, Qt::ControlModifier);
+    CHECK(edit->toPlainText().trimmed() == "$$a &= b \\\\ &= $$");
+    QTest::keyClicks(edit, "c");
+    QTest::keyClick(edit, Qt::Key_Return, Qt::ControlModifier);
+    QTest::keyClicks(edit, "d");
+    CHECK(edit->toPlainText().trimmed() == "$$a &= b \\\\ &= c \\\\ &= d$$");
+    QTest::keyClick(edit, Qt::Key_Return);  // done
+    editor.flush();
+    CHECK(jstr(*env.library.item(env.lib, key), "note").find("$$\\begin{aligned} a &amp;= b \\\\ &amp;= c \\\\ &amp;= d \\end{aligned}$$") !=
+          std::string::npos);
+}
+
 TEST_CASE("notes: LaTeX pasted from other programs becomes formulas; prices stay text")
 {
     app();
@@ -15668,13 +15743,15 @@ TEST_CASE("formulas: what the check without drawing knows is what is drawn")
     };
     for (auto tex : {"x^2", "\\frac{a}{b}", "\\begin{aligned} a &= b \\\\ c &= d \\end{aligned}", "\\begin{cases} a & b \\\\ c & d \\end{cases}",
                      "\\left( \\frac{a}{b} \\right)", "\\mathbb{E}_{x \\sim p}[f(x)]", "\\operatorname{softmax}(z)", "\\lVert x \\rVert_2", "\\boldsymbol{x}",
-                     "\\underbrace{a}_{b}", "\\text{if } x", "\\begin{bmatrix} 1 & 2 \\end{bmatrix}"}) {
+                     "\\underbrace{a}_{b}", "\\text{if } x", "\\begin{bmatrix} 1 & 2 \\end{bmatrix}", "a &= b \\\\ &= c",
+                     "\\begin{align*} a &= b \\nonumber \\\\[6pt] &= c \\\\[2\\jot] &= d \\end{align*}", "\\begin{equation} a \\label{x} \\end{equation}",
+                     "\\begin{gather*} a \\\\ b \\end{gather*}", "\\begin{flalign*} a &= b \\end{flalign*}"}) {
         CAPTURE(tex);
         CHECK(check(tex).empty());
         CHECK(drawn(tex).ok);
         CHECK_FALSE(red(drawn(tex)));
     }
-    for (auto tex : {"\\bm{x}", "\\nosuchthing", "\\begin{align*} a \\end{align*}", "\\mathbbm{1}", "a \\coloneqq b", "\\frac{a}{b", "\\label{x} a"}) {
+    for (auto tex : {"\\bm{x}", "\\nosuchthing", "\\begin{nosuch*} a \\end{nosuch*}", "\\mathbbm{1}", "a \\coloneqq b", "\\frac{a}{b"}) {
         CAPTURE(tex);
         CHECK_FALSE(check(tex).empty());
         CHECK((!drawn(tex).ok || red(drawn(tex))));
