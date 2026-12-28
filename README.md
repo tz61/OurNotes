@@ -142,7 +142,7 @@ Windows, with an app for Android, iPhone and iPad to read, annotate, write notes
   passed of it, from either side, as LaTeX is made of it (a term, a numerator, some of its
   lines), also on from words or from another formula: copied it is that part (`$…$`), Delete
   takes it out, typing or Enter opens the source with it selected. The colour button colours it
-  (`\textcolor{red}{…}`), or what is selected in the source. Colours are written as in LaTeX:
+  (`\textcolor{red}{…}`, shown in the red that words have here), or what is selected in the source. Colours are written as in LaTeX:
   `\textcolor`, `\color`, `\colorbox`, names (`teal`, `ForestGreen`, `red!50!blue`), `[HTML]{FF8800}`;
   one that could not be read on the note's background is shown lighter or darker. Pictures pasted or dropped in are shown small: into text, on a line of
   their own; into a line of pictures, where the cursor is (a click beside them, between

@@ -426,10 +426,12 @@ TEST_CASE("mcp over http: notes, fields and annotations are changed, and what wa
     s.refused("edit_note", {{"note_key", "ZZZZZZZZ"}, {"text", "x"}});
     s.refused("edit_annotation", {{"key", mark}});
     CHECK(Json::parse(s.ok("list_changes", {{"limit", 200}})).size() == count);
-    // a note too long to be read whole is not replaced, but added to
+    // a long note is read in parts, and not replaced by some of it, but added to
     s.computer.updateItem(lib, note, [](Json& d) { d["note"] = "<p>" + std::string(130000, 'x') + "</p>"; });
     s.sync();
-    CHECK(has(s.refused("edit_note", {{"note_key", note}, {"text", "short"}}), "too long"));
+    CHECK(has(s.ok("read_text", {{"key", note}}), "it goes on; next_offset: 60000"));
+    CHECK(has(s.ok("read_text", {{"key", note}, {"offset", 120000}}), "(characters 120000-130000 of the note's 130000: its end)"));
+    CHECK(has(s.refused("edit_note", {{"note_key", note}, {"text", "short"}}), "leaves out 1 of the note's 1 paragraphs (100% of its 130000 bytes)"));
     s.ok("edit_note", {{"note_key", note}, {"text", "the end"}, {"append", true}});
     CHECK(noteNow().size() > 130000);
     CHECK(has(noteNow(), "the end"));

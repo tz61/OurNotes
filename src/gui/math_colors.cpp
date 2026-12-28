@@ -8,6 +8,8 @@
 #include <cmath>
 #include <vector>
 
+#include "core/schema.h"
+
 namespace on::gui {
 
 namespace {
@@ -192,11 +194,22 @@ struct Drawing {
 
     std::optional<QColor> color(const QString& written, const QString& model) const
     {
-        if (model.isEmpty())
+        if (model.isEmpty()) {
             if (auto it = own.constFind(written.trimmed()); it != own.constEnd())
                 return *it;
+            if (auto c = ownColorNamed(written.trimmed()))
+                return c;
+        }
         return latexColor(written, model);
     }
+    // A colour of signs, as it can be read; ours, as in words: as they are
+    QColor shown(const std::optional<QColor>& c, const QString& written, const QString& model, const QColor& ground, const QColor& text) const
+    {
+        if (c && ground == page && model.isEmpty() && !own.contains(written.trimmed()) && ownColorNamed(written.trimmed()))
+            return *c;
+        return readable(c.value_or(text), ground, text);
+    }
+    QColor page;  // (what the formula is on)
 
     // The words of a colour: where they have cells and rows, those of each
     QString inColor(const QString& words, const QColor& c, const QColor& ground, const QColor& text) const
@@ -252,15 +265,15 @@ struct Drawing {
                 const auto to = groupEnd(s, j);
                 const auto rest = s.mid(j, to - j);
                 if (rest.trimmed().isEmpty()) {  // (of a column, in what an array begins with)
-                    out += "\\color{" + readable(c.value_or(text), ground, text).name() + "}" + rest;
+                    out += "\\color{" + shown(c, *written, model, ground, text).name() + "}" + rest;
                 } else {
-                    out += c ? "\\textcolor{" + readable(*c, ground, text).name() + "}{" + draw(rest, ground, text) + "}"
+                    out += c ? "\\textcolor{" + shown(c, *written, model, ground, text).name() + "}{" + draw(rest, ground, text) + "}"
                              : draw(rest, ground, text);
                 }
                 j = to;
             } else if (words) {
                 const auto of = argument(s, j);
-                out += inColor(of.value_or(QString()), readable(c.value_or(text), ground, text), ground, text);
+                out += inColor(of.value_or(QString()), shown(c, *written, model, ground, text), ground, text);
             } else if (cells) {
                 out += "\\" + name + "{" + c.value_or(ground).name() + "}";
             } else {
@@ -279,6 +292,24 @@ struct Drawing {
 };
 
 } // namespace
+
+QString latexNameOf(const QColor& color)
+{
+    for (auto& known : schema::kAnnotationColors)
+        if (QColor(QString(known.hex)).rgb() == color.rgb()) {
+            const auto name = QString(known.name).toLower();
+            return name == "purple" ? QString("violet") : name;  // (LaTeX's purple is a red)
+        }
+    return {};
+}
+
+std::optional<QColor> ownColorNamed(const QString& name)
+{
+    for (auto& known : schema::kAnnotationColors)
+        if (const QString own = QString(known.name).toLower(); own == name || (own == "purple" && name == "violet"))
+            return QColor(QString(known.hex));
+    return std::nullopt;
+}
 
 std::optional<QColor> latexColor(const QString& written, const QString& model)
 {
@@ -349,7 +380,8 @@ QString drawnColors(const QString& latex, const QColor& text)
     }
     tex.remove(define);
     const QColor ink(text.rgb());
-    return drawing.draw(tex, light(ink) > 0.18 ? QColor("#202227") : QColor(Qt::white), ink);
+    drawing.page = light(ink) > 0.18 ? QColor("#202227") : QColor(Qt::white);
+    return drawing.draw(tex, drawing.page, ink);
 }
 
 } // namespace on::gui

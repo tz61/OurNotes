@@ -126,6 +126,9 @@ void requireYes(const Args& args, const std::string& what);
 // A colour by its name (yellow, red, green, blue, purple, magenta, orange, gray) or as #rrggbb.
 std::string annotationColorValue(const std::string& spec);
 
+// Of a text, from --offset on, --most bytes at most: in whole paragraphs where there are such
+std::pair<size_t, size_t> partOfText(const std::string& text, Args& args);
+
 // Set while the commands run for a chat at another computer (`mcp --http`): what they are given
 // names no file of this one and no address for it to fetch, and they tell no paths of its files.
 bool confined();

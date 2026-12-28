@@ -17043,12 +17043,13 @@ TEST_CASE("formulas: LaTeX's colours, by any of their names, and none that canno
 
     const QColor pale("#eceef3"), dark("#15171c");
     CHECK(drawnColors("a + b", pale) == "a + b");
-    CHECK(drawnColors("\\textcolor{red}{x} y", pale) == "\\textcolor{#ff0000}{x} y");
+    CHECK(drawnColors("\\textcolor{red}{x} y", pale) == "\\textcolor{#ff6666}{x} y");  // (as words are red here)
+    CHECK(drawnColors("\\textcolor{#ff0000}{x} y", pale) == "\\textcolor{#ff0000}{x} y");
     CHECK(drawnColors("\\textcolor[HTML]{FF8800}{x}", pale) == "\\textcolor{#ff8800}{x}");
-    CHECK(drawnColors("{\\color{red} a} b", pale) == "{\\textcolor{#ff0000}{ a}} b");
-    CHECK(drawnColors("a \\color{red} b & c \\\\ d", pale) == "a \\textcolor{#ff0000}{ b }& c \\\\ d");
-    CHECK(drawnColors("\\left( \\color{red} a \\right) b", pale) == "\\left( \\textcolor{#ff0000}{ a }\\right) b");
-    CHECK(drawnColors("\\textcolor{red}{a &= b}", pale) == "\\textcolor{#ff0000}{a }&\\textcolor{#ff0000}{= b}");
+    CHECK(drawnColors("{\\color{red} a} b", pale) == "{\\textcolor{#ff6666}{ a}} b");
+    CHECK(drawnColors("a \\color{red} b & c \\\\ d", pale) == "a \\textcolor{#ff6666}{ b }& c \\\\ d");
+    CHECK(drawnColors("\\left( \\color{red} a \\right) b", pale) == "\\left( \\textcolor{#ff6666}{ a }\\right) b");
+    CHECK(drawnColors("\\textcolor{red}{a &= b}", pale) == "\\textcolor{#ff6666}{a }&\\textcolor{#ff6666}{= b}");
     CHECK(drawnColors("\\definecolor{mine}{HTML}{22AA88}\\textcolor{mine}{x}", pale) == "\\textcolor{#22aa88}{x}");
     // no such colour, or black on dark: as the words
     CHECK(drawnColors("\\textcolor{nosuch}{x}", pale) == "\\textcolor{#eceef3}{x}");
@@ -17056,14 +17057,23 @@ TEST_CASE("formulas: LaTeX's colours, by any of their names, and none that canno
     CHECK(drawnColors("\\textcolor{white}{x}", dark) == "\\textcolor{#15171c}{x}");
     // too dark on dark, too pale on white: of the same hue, lighter or darker
     auto shown = [&](const char* tex, const QColor& words) { return QColor(drawnColors(tex, words).mid(11, 7)); };
-    CHECK(shown("\\textcolor{blue}{x}", pale).lightness() > 160);
-    CHECK(shown("\\textcolor{blue}{x}", pale).hslHue() == 240);
-    CHECK(shown("\\textcolor{blue}{x}", dark) == QColor("#0000ff"));
-    CHECK(shown("\\textcolor{yellow}{x}", dark).lightness() < 90);
-    CHECK(shown("\\textcolor{yellow}{x}", pale) == QColor("#ffff00"));
+    CHECK(shown("\\textcolor{#0000ff}{x}", pale).lightness() > 160);
+    CHECK(shown("\\textcolor{#0000ff}{x}", pale).hslHue() == 240);
+    CHECK(shown("\\textcolor{#0000ff}{x}", dark) == QColor("#0000ff"));
+    CHECK(shown("\\textcolor{#ffff00}{x}", dark).lightness() < 90);
+    CHECK(shown("\\textcolor{#ffff00}{x}", pale) == QColor("#ffff00"));
+    // the colours of the menu: as words have them, on both
+    for (auto& known : schema::kAnnotationColors) {
+        const QColor own{QString(known.hex)};
+        const auto tex = ss("\\textcolor{" + latexNameOf(own) + "}{x}");
+        CAPTURE(tex);
+        CHECK(shown(tex.c_str(), pale) == own);
+        CHECK(shown(tex.c_str(), dark) == own);
+        CHECK(latexColor(latexNameOf(own)).has_value());  // (a name LaTeX has too)
+    }
     // on a box: words that are read on it
-    CHECK(drawnColors("\\colorbox{yellow}{x}", pale) == "\\colorbox{#ffff00}{\\textcolor{#15171c}{x}}");
-    CHECK(drawnColors("\\colorbox{yellow}{x}", dark) == "\\colorbox{#ffff00}{x}");
+    CHECK(drawnColors("\\colorbox{yellow}{x}", pale) == "\\colorbox{#ffd400}{\\textcolor{#15171c}{x}}");
+    CHECK(drawnColors("\\colorbox{yellow}{x}", dark) == "\\colorbox{#ffd400}{x}");
     // all of it is drawn, as wide as without its colours
     for (auto tex : {"\\textcolor{red}{a &= b} \\\\ c &= d", "E = {\\color{red} m} c^2", "\\frac{\\color{teal} a}{b}"}) {
         QString plain(tex);
@@ -17205,4 +17215,148 @@ TEST_CASE("notes: of two formulas beside each other, the one clicked on is opene
             if (!edit->formulaParts().empty())
                 CHECK(edit->formulaParts().front().at == 8 + second);
         }
+}
+
+TEST_CASE("notes: undone, the cursor is where the change was, and what a colour was taken from is selected still")
+{
+    QString html = "<h2>Head</h2>";
+    for (int i = 0; i < 8; ++i)
+        html += QString("<p>Line %1 has %2 and words</p>").arg(i).arg(FormulaNote::inLine(QString("x_%1 = m c").arg(i)));
+    FormulaNote note(html + "<table><tr><th>a</th><th>b</th></tr><tr><td>c</td><td>d</td></tr></table><p>end</p>");
+    auto* edit = note.edit;
+    const auto before = documentToNoteHtml(edit->document());
+    auto line = [&](int n) { return edit->document()->findBlockByNumber(n).position(); };
+    auto select = [&](int a, int b) {
+        QTextCursor c(edit->document());
+        c.setPosition(a);
+        c.setPosition(b, QTextCursor::KeepAnchor);
+        edit->setTextCursor(c);
+    };
+    auto undo = [&] { QTest::keyClick(edit, Qt::Key_Z, Qt::ControlModifier); };
+    auto redo = [&] { QTest::keyClick(edit, Qt::Key_Z, Qt::ControlModifier | Qt::ShiftModifier); };
+    const int at = line(6);
+    // words: another colour can be given at once
+    for (auto action : {"Text: Red", "Highlight: Green", "Bold"}) {
+        CAPTURE(action);
+        select(at + 4, at);
+        note.choose(action);
+        const auto after = documentToNoteHtml(edit->document());
+        CHECK(after != before);
+        undo();
+        CHECK(ss(documentToNoteHtml(edit->document())) == ss(before));
+        CHECK(edit->textCursor().anchor() == at + 4);
+        CHECK(edit->textCursor().position() == at);
+        redo();
+        CHECK(documentToNoteHtml(edit->document()) == after);
+        CHECK(edit->textCursor().selectedText() == "Line");
+        undo();
+    }
+    // some of a formula, coloured twice
+    note.drag(note.at("m c", 5, 0.95), note.at("m c", 5, 0.05));
+    REQUIRE(note.copied() == "$m c$");
+    note.choose("Text: Red");
+    note.choose("Text: Blue");
+    CHECK(note.latex(5) == "x_5 = \\textcolor{blue}{m c}");
+    undo();
+    CHECK(note.latex(5) == "x_5 = \\textcolor{red}{m c}");
+    CHECK(note.copied() == "$\\textcolor{red}{m c}$");
+    undo();
+    CHECK(note.latex(5) == "x_5 = m c");
+    CHECK(note.copied() == "$m c$");
+    redo();
+    CHECK(note.copied() == "$\\textcolor{red}{m c}$");
+    undo();
+    note.choose("Text: Green");
+    CHECK(note.latex(5) == "x_5 = \\textcolor{green}{m c}");
+    undo();
+    CHECK(note.copied() == "$m c$");
+    CHECK(ss(documentToNoteHtml(edit->document())) == ss(before));
+    // what is elsewhere: there
+    select(at, at + 4);
+    note.choose("Text: Red");
+    select(line(1), line(1) + 4);
+    undo();
+    CHECK(edit->textCursor().position() == at + 4);
+    CHECK_FALSE(edit->textCursor().hasSelection());
+    // lists, quotes, tables
+    for (auto action : {"Bulleted list", "Numbered list", "Block quote"}) {
+        CAPTURE(action);
+        select(at + 2, at + 2);
+        note.choose(action);
+        undo();
+        CHECK(edit->textCursor().position() == at + 2);
+    }
+    edit->insertTable(edit->textCursor());
+    undo();
+    CHECK(edit->textCursor().position() == at + 2);
+    auto cell = edit->document()->rootFrame()->childFrames().front()->lastCursorPosition();
+    edit->setTextCursor(cell);
+    const int inTable = cell.position();
+    for (auto change : {NoteTextEdit::TableEdit::RowBelow, NoteTextEdit::TableEdit::ColumnLeft, NoteTextEdit::TableEdit::DeleteRow}) {
+        edit->editTable(edit->textCursor(), change);
+        undo();
+        CHECK(edit->textCursor().position() == inTable);
+    }
+    CHECK(ss(documentToNoteHtml(edit->document())) == ss(before));
+}
+
+TEST_CASE("notes: the format of a formula cleared: its colour, and those in it; of some of it, only there")
+{
+    const QString tex = "\\textcolor{red}{a} + {\\color{blue} b} + \\frac{\\textcolor[HTML]{FF8800}{c}}{d}";
+    FormulaNote note("<p>So <span style=\"color: #5fb236\">" + FormulaNote::inLine(tex) + "</span> it</p>");
+    auto* edit = note.edit;
+    const auto before = documentToNoteHtml(edit->document());
+    const int at = note.formulas().front();
+    auto c = edit->textCursor();
+    c.setPosition(at);
+    c.setPosition(at + 1, QTextCursor::KeepAnchor);
+    edit->setTextCursor(c);
+    note.choose("Clear formatting");
+    CHECK_FALSE(note.latex().contains("color"));
+    CHECK(renderMath(note.latex(), false, 20, Qt::black, 1).ok);
+    CHECK_FALSE(documentToNoteHtml(edit->document()).contains("color"));
+    QTest::keyClick(edit, Qt::Key_Z, Qt::ControlModifier);
+    CHECK(ss(documentToNoteHtml(edit->document())) == ss(before));
+    CHECK(edit->textCursor().selectedText().size() == 1);
+    note.drag(note.at("a", 0, 0.05), note.at("a", 0, 0.95));
+    note.choose("Clear formatting");
+    CHECK(note.latex() == "a + {\\color{blue} b} + \\frac{\\textcolor[HTML]{FF8800}{c}}{d}");
+    CHECK(documentToNoteHtml(edit->document()).contains("color: #5fb236"));
+    CHECK(withoutColors("x + y") == "x + y");
+    CHECK(withoutColors("\\alpha\\textcolor{red}{b}^2") == "\\alpha b^2");
+}
+
+TEST_CASE("notes: a formula stays one whatever is done to the words selected with it")
+{
+    const QString line = "<p>Words " + FormulaNote::inLine("x^2") + " and more " + FormulaNote::inLine("y") + "</p>";
+    for (const QString& html : {line, "<ul><li>" + line.mid(3, line.size() - 7) + "</li><li>two</li></ul>", line + line})
+        for (auto action : {"Heading 1", "Heading 3", "Paragraph", "Bold", "Italic", "Underline", "Strikethrough", "Code", "Bulleted list", "Numbered list", "Block quote", "Text: Red",
+                            "Highlight: Green", "Clear formatting"})
+            for (bool backwards : {false, true}) {
+                CAPTURE(action);
+                FormulaNote note(html);
+                auto* edit = note.edit;
+                const auto formulas = note.formulas();
+                auto c = edit->textCursor();
+                const int from = 2, to = int(edit->document()->toPlainText().size()) - (backwards ? 1 : 0);
+                c.setPosition(backwards ? to : from);
+                c.setPosition(backwards ? from : to, QTextCursor::KeepAnchor);
+                edit->setTextCursor(c);
+                const auto before = documentToNoteHtml(edit->document());
+                for (int twice = 0; twice < 2; ++twice) {  // (on, and off again)
+                    if (auto* style = note.editor.findChild<QComboBox*>(); style->findText(action) >= 0) {
+                        style->setCurrentIndex(style->findText(action));
+                        emit style->activated(style->currentIndex());
+                    } else {
+                        note.choose(action);
+                    }
+                    CHECK(note.formulas().size() == formulas.size());
+                    CHECK(note.latex(0) == "x^2");
+                    CHECK(note.latex(1) == "y");
+                    CHECK_FALSE(documentToNoteHtml(edit->document()).contains(QChar::ObjectReplacementCharacter));
+                }
+                while (edit->document()->isUndoAvailable())
+                    edit->undo();
+                CHECK(ss(documentToNoteHtml(edit->document())) == ss(before));
+            }
 }

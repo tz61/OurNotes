@@ -98,8 +98,9 @@ Notes and attachments:
   add-note KEY [TEXT|-]             a note under an item (TEXT, or standard input)
   add-note --collection C | --standalone [TEXT|-]
                                     a note of its own (Markdown, or --html, --text)
-  edit-note NOTE [TEXT|-] [--append]
-                                    replace (or add to) a note's text; ![what](picture.png)
+  edit-note NOTE [TEXT|-] [--append] [--careful [--anew]]
+                                    replace (or add to) a note's text (--careful: not by one
+                                    that leaves out much of it, unless --anew); ![what](picture.png)
                                     in Markdown puts a picture in (a file, web address, data:)
   edit-note NOTE --old TEXT [NEW|-] these words of its Markdown (once in it) by others; the rest
                                     of the note stays as it is

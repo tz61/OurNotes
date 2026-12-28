@@ -45,6 +45,7 @@ public:
     // The part in a colour, in place of those it has; "": in none of its own
     Edited colored(const Range& part, const QString& color) const;
     QString without(const Range& part) const;
+    QString plain() const;  // without any colours
 
 private:
     struct Piece {
@@ -101,5 +102,8 @@ private:
     int root_ = -1, at_ = 0;
     bool infix_ = false, located_ = false;
 };
+
+// A formula without any colours of its own: \textcolor{red}{x} is x, \color{red} nothing
+QString withoutColors(const QString& latex);
 
 } // namespace on::gui

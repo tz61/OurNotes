@@ -735,6 +735,20 @@ MathParts::Edited MathParts::colored(const Range& part, const QString& color) co
     return out;
 }
 
+QString withoutColors(const QString& latex)
+{
+    if (!latex.contains(QLatin1String("color")))
+        return latex;
+    return MathParts(latex).plain().trimmed();
+}
+
+QString MathParts::plain() const
+{
+    QString out;
+    write(root_, Write::Plain, out);
+    return out;
+}
+
 QString MathParts::without(const Range& part) const
 {
     QString out = latex_.left(part.from), after = latex_.mid(part.to);

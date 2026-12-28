@@ -380,7 +380,8 @@ bool NoteTextEdit::colorFormula(const QString& name)
         return false;
     auto user = textCursor();
     const int anchor = user.anchor(), at = user.position();
-    QTextCursor step(document());
+    Colored change{document()->availableUndoSteps(), 0, parts, {}};
+    auto step = user;  // (undone, the cursor is here)
     step.beginEditBlock();
     for (auto& one : parts) {
         auto sign = signAt(document(), one.at);
@@ -399,6 +400,11 @@ bool NoteTextEdit::colorFormula(const QString& name)
     user.setPosition(at, QTextCursor::KeepAnchor);
     setTextCursor(user);
     partsFrom_.reset();
+    change.after = document()->availableUndoSteps();
+    change.are = parts;
+    colored_.erase(std::remove_if(colored_.begin(), colored_.end(), [&](auto& old) { return old.after > change.before; }), colored_.end());
+    if (change.after > change.before)
+        colored_.push_back(std::move(change));
     setFormulaParts(std::move(parts));
     return true;
 }

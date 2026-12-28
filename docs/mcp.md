@@ -282,17 +282,22 @@ Changing (with `--write`):
 | `replace_file` | a PDF's file replaced by a new version (a path on your computer), its annotations, links and page kept; or the previous file put back |
 | `add_items` | items by DOI, arXiv ID, ISBN or PMID (looked up online) |
 | `trash_items` | items, notes or attachments moved to the trash |
+| `list_changes`, `undo_change` | what the tools changed, deleted or added, and one such change undone |
 | `delete_annotations` | highlights, notes and drawings in PDFs deleted (annotations only; the chat's own, unless you asked for yours to go) |
 
-On the web, `list_changes` shows what the tools changed, deleted or added, and `undo_change` undoes it: what
-was changed or deleted is put back, what was added goes to the trash.
+`undo_change` puts back what was changed or deleted, and moves what was added to the trash. What there was
+before is kept in `changes.json` beside the library: the last 200 changes, some megabytes at most.
 
 Notes are written in Markdown; coloured text is `<span style="color: #ff6666">...</span>`
-in it (the app's colours: red `#ff6666`, blue `#2ea8e5`, green `#5fb236`, ...), and
-`<u>`, `<s>`, `<sub>`, `<sup>` work too. A figure or any place of a PDF's page is put in as a picture
+in it (the app's colours: red `#ff6666`, blue `#2ea8e5`, green `#5fb236`, ...), around a formula too; some
+of a formula is coloured in its LaTeX, `$E = \textcolor{red}{m} c^2$` (`red`, `orange`, `yellow`, `green`,
+`blue`, `violet`, `magenta` and `gray` are the app's colours there). `<u>`, `<s>`, `<sub>`, `<sup>` work too. A figure or any place of a PDF's page is put in as a picture
 with `![caption](pdf:KEY?page=3&area=72,90,540,300)` (points from the page's top left; without
 `area`, the whole page). A part of a note is changed by its words (`old_text`): only the paragraphs
-they are in are written anew, and the rest of the note stays to the letter, your colours too. What
+they are in are written anew, and the rest of the note stays to the letter, your colours too. A long note
+is read in parts of some 60 KB, and none is cut short unsaid. A whole note given anew that leaves out much of
+the one there is refused, with what is missing, unless the chat says that you want it so (`replace_all`);
+one with "(the rest unchanged)" in place of text always is. What
 Markdown does not have (a centred paragraph, say) is named, and changed as HTML with `format: html`. If the note is open in OurNotes when Claude changes it, Ctrl+Z in
 the note takes the change back (and Ctrl+Shift+Z brings it again), while it stays open.
 

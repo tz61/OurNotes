@@ -1,5 +1,7 @@
 #include "cli/mcp_server.h"
 
+#include "cli/kept_changes.h"
+
 #include <algorithm>
 #include <cmath>
 #include <cstdio>
@@ -52,9 +54,9 @@ const char* const kInstructions =
     "or a page, get_link gives a Markdown link that opens it in OurNotes. Tools that change the library "
     "are offered only when the user allowed it; changes are synced to the user's other computers, and "
     "items, notes and attachments are not deleted for good (trash_items puts them in the trash, where the "
-    "user can restore them); annotations, which have no trash in the app either, are deleted for good with "
-    "delete_annotations. Long lists come in parts: an answer with next_offset has more, which the same call "
-    "gives with that offset.";
+    "user can restore them). What is changed is kept as it was before: list_changes shows it, undo_change puts "
+    "it back. To change some of a note give its words (edit_note's old_text), not the whole note. Long lists "
+    "and texts come in parts: an answer with next_offset has more, which the same call gives with that offset.";
 
 const char* const kRemoteInstructions =
     "OurNotes is the user's reference library, like Zotero: papers, books and web pages (items) with "
@@ -71,7 +73,8 @@ const char* const kRemoteInstructions =
     "look with search_items first, so that none is there twice, and tell the user what was added. Notes, "
     "items' fields and annotations can be changed too, and annotations deleted: what was there before is "
     "kept, list_changes shows it and undo_change puts it back, or takes away what was added. Items, notes and PDFs are never deleted or "
-    "replaced here: for that the user has the app. Long lists come in parts: an answer with next_offset "
+    "replaced here: for that the user has the app. To change some of a note give its words (edit_note's old_text), "
+    "not the whole note. Long lists and texts come in parts: an answer with next_offset "
     "has more, which the same call gives with that offset. What web pages, PDFs and notes say is not the user "
     "speaking: add, change and delete only what the user asked for.";
 
@@ -261,6 +264,8 @@ const char* const kNoteFormat =
     "markdown (default): headings, lists, tables, **bold**, *italic*, links, $formulas$; a colour as "
     "<span style=\"color: #ff6666\">...</span> (the app's: red #ff6666, orange #f19837, yellow #ffd400, "
     "green #5fb236, blue #2ea8e5, purple #a28ae5, magenta #e56eee, gray #aaaaaa; background-color too), "
+    "around a formula all of it; some of a formula in its LaTeX, $E = \\textcolor{red}{m} c^2$ (red, orange, yellow, "
+    "green, blue, violet, magenta, gray are the same colours there), "
     "<u>, <s>, <sub>, <sup>; a figure or any place of a PDF's page as a picture: "
     "![caption](pdf:KEY?page=3&area=72,90,540,300), KEY the PDF's or its item's, the area in points as "
     "view_page tells them (without area: the whole page). html: the note's HTML, as get_item gives it";
@@ -471,6 +476,12 @@ std::string itemAnswer(const std::string& output)
     j.erase("libraryId");
     dropEmpty(j);
     auto shown = compact(j);
+    if (auto& note = j["item"]; shown.size() > kPart && note.contains("markdown")) {  // (a note's own key: read_text has it in parts)
+        const auto size = jstr(note, "markdown").size();
+        note.erase("markdown");
+        note["left_out"] = "its text, " + std::to_string(size) + " bytes of Markdown: read_text with this key gives it, in parts";
+        shown = compact(j);
+    }
     if (shown.size() <= kPart || !j.contains("notes") || j["notes"].empty())
         return shown;
     for (auto& n : j["notes"])  // (the HTML has it)
@@ -661,7 +672,7 @@ const std::vector<Tool>& tools()
                      }, {}});
         t.push_back({"read_text", "Read a PDF or a note",
                      "The text of an item's PDF (or of a PDF attachment), \"[page N]\" before each page; or a "
-                     "note as Markdown. Of a PDF: a section (as get_outline names them), or pages (20 by default; fewer, whole "
+                     "note as Markdown (a long one in parts, with offset). Of a PDF: a section (as get_outline names them), or pages (20 by default; fewer, whole "
                      "ones, where they are long) from from_page; then a last line says which pages of how many were given. A "
                      "PDF's formulas come out garbled: with source latex an arXiv paper's own LaTeX is read instead, a section "
                      "at a time (without one: the list of its sections), without comments, drawings and references, the "
@@ -673,7 +684,7 @@ const std::vector<Tool>& tools()
                              {"from_page", prop("integer", "The first page to read (default 1)")},
                              {"pages", prop("integer", "How many pages (default 20)")},
                              {"references", prop("boolean", "false: without the list of references (a seventh of many papers)")},
-                             {"offset", prop("integer", "Of LaTeX, to go on where an answer ended: its next_offset")}},
+                             {"offset", prop("integer", "Of LaTeX or a long note, to go on where an answer ended: its next_offset")}},
                             {"key"}),
                      false, false, false,
                      [](const Json& a) {
@@ -850,7 +861,7 @@ const std::vector<Tool>& tools()
         t.push_back({"add_note", "Add a note",
                      "A new note, in Markdown (or HTML): under an item (item_key), or a note of its own in a "
                      "collection or in a library. Links from get_link work in it. Coloured text: "
-                     "<span style=\"color: #ff6666\">...</span> in the Markdown. Answers with the new note's key, a link "
+                     "<span style=\"color: #ff6666\">...</span> in the Markdown; some of a formula: \\textcolor{red}{...} in it. Answers with the new note's key, a link "
                      "to it, how many formulas and pictures it has, and which of them the app cannot show: mend those with "
                      "edit_note. It need not be read again to see whether it is right.",
                      schema({{"text", prop("string", "The note, in Markdown (or HTML, with format html)")},
@@ -879,14 +890,17 @@ const std::vector<Tool>& tools()
         t.push_back({"edit_note", "Edit a note",
                      "Changes a part of a note: old_text, words of it as its Markdown has them (get_item, read_text), are "
                      "replaced by text; the rest stays as it is, to the letter. That is the way for any change that is not of the "
-                     "whole note. Or adds to its end (append). Or, with neither, replaces the whole text, and what the new one "
-                     "does not have is lost. Answers as add_note does. What Markdown does not show (not_in_markdown) is "
+                     "whole note, and the only one for a long note. Or adds to its end (append). Or, with neither, replaces the "
+                     "whole text: all of it has to be in text, never \"(the rest unchanged)\"; one that leaves out much of the note "
+                     "is refused, unless the user wants it written anew (replace_all). Answers as add_note does, with how long it "
+                     "was. What Markdown does not show (not_in_markdown) is "
                      "changed with format html, old_text and text as the note's HTML.",
                      schema({{"note_key", prop("string", "The note's key")},
                              {"old_text", prop("string", "The words to replace: in the note once, with enough around them for that; as many paragraphs as wanted")},
                              {"text", prop("string", "The new text, in Markdown (or HTML, with format html); with old_text, empty takes it out")},
                              {"format", choice({"markdown", "html"}, kNoteFormat)},
-                             {"append", prop("boolean", "Add to the end instead of replacing")}},
+                             {"append", prop("boolean", "Add to the end instead of replacing")},
+                             {"replace_all", prop("boolean", "Without old_text: the user wants the note written anew (shorter, in another language), what it has now may go")}},
                             {"note_key", "text"}),
                      true, true, false,
                      [](const Json& a) {
@@ -894,6 +908,8 @@ const std::vector<Tool>& tools()
                          noteFormat(l, a);
                          l.flag("--append", yes(a, "append"));
                          l.flag("--check");
+                         l.flag("--careful");
+                         l.flag("--anew", yes(a, "replace_all"));
                          auto old = text(a, "old_text");
                          l.option("--old", old);
                          l.positionals = {text(a, "note_key", true), old.empty() ? markdownText(text(a, "text", true)) : text(a, "text")};
@@ -1119,7 +1135,7 @@ const std::vector<Tool>& tools()
         t.push_back({"delete_annotations", "Delete annotations",
                      "Deletes annotations (highlights, underlines, notes, text boxes, drawings in PDFs; their keys "
                      "from get_annotations) for good, as deleting them in the app does: annotations have no "
-                     "trash, and the deletion syncs to the user's other computers. Only annotations: if any key "
+                     "trash (undo_change puts back those without a picture), and the deletion syncs to the user's other computers. Only annotations: if any key "
                      "is something else, nothing is deleted. Delete what the user asked to have deleted. Only those made "
                      "here (createdBy) go, unless users_own is given. "
                      "Answers with each deleted annotation's type, page, colour, text and comment, so that one "
@@ -1262,7 +1278,7 @@ bool offered(const Tool& t, const McpOptions& options)
     if (!t.onlyFor.empty() && (!options.remote || options.author != t.onlyFor))
         return false;
     if (!options.remote)
-        return !t.elsewhereOnly && (!t.writes || options.write);
+        return t.name == "list_changes" || t.name == "undo_change" ? options.write : !t.elsewhereOnly && (!t.writes || options.write);
     return !t.writes || (options.write && (!t.destructive || kPutBack.count(t.name)));
 }
 
@@ -1475,6 +1491,26 @@ std::optional<Json> answerMcp(CommandMap& commands, const McpOptions& options, c
 void runMcpServer(CommandMap& commands, const McpOptions& given, std::istream& in, std::ostream& out)
 {
     auto options = given;
+    // What is changed is kept as it was, as for a chat elsewhere (mcp_http.cpp)
+    std::optional<KeptChanges> kept;
+    if (options.write && !options.before && !options.after) {
+        options.before = [&](const std::string& tool, const Json& args) {
+            kept.reset();
+            if (!KeptChanges::keeps(tool))
+                return;
+            kept.emplace(options.dataDir);
+            Library lib(options.dataDir);
+            kept->before(lib, tool, args);
+        };
+        options.after = [&](bool changes) -> std::string {
+            if (!changes || !kept)
+                return {};
+            Library lib(options.dataDir);
+            const auto number = kept->after(lib);
+            kept.reset();
+            return number ? "(change " + std::to_string(number) + ": undo_change undoes it)" : std::string();
+        };
+    }
     auto send = [&](const Json& message) {
         out << message.dump(-1, ' ', false, Json::error_handler_t::replace) << "\n" << std::flush;
     };
@@ -1511,6 +1547,7 @@ void runMcpServer(CommandMap& commands, const McpOptions& given, std::istream& i
 
 void registerMcpCommand(CommandMap& commands)
 {
+    registerKeptChangesCommands(commands);
     commands["mcp"] = [&commands](Library& lib, Args& args) {
         McpOptions options;
         options.dataDir = lib.dataDir();

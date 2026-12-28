@@ -19,6 +19,7 @@
 #include "core/config.h"
 #include "core/fulltext.h"
 #include "core/library.h"
+#include "core/note_markdown.h"
 #include "core/sync/history.h"
 #include "pdf/document.h"
 
@@ -2010,4 +2011,75 @@ TEST_CASE("cli: items by when they were added, changed or appeared")
     auto first = Json::parse(answer(mcp(cli, {call(1, "search_items", Json{{"sort", "added"}, {"limit", 1}})})[0]).first);
     CHECK(first["items"][0]["key"] == a);
     CHECK(first["total"] == 3);
+}
+
+TEST_CASE("cli: mcp: a long note is read to its end, changed in part, not replaced by some of it, and put back")
+{
+    Cli cli;
+    auto& lib = cli.lib;
+    auto has = [](const std::string& s, const std::string& part) { return s.find(part) != std::string::npos; };
+    std::string text = "# Diffusion";
+    for (int i = 1; text.size() < 150000; ++i)
+        text += "\n\nStep " + std::to_string(i * 7919) + " of the proof: $a_{" + std::to_string(i) + "}$ \xe5\xaf\xb9\xe4\xba\x8e\xe6\x89\x80\xe6\x9c\x89 " + std::to_string(i * i) + ", and what follows from it.";
+    const auto made = answer(mcp(cli, {call(1, "add_note", {{"text", text}})}, true)[0]).first;
+    const auto key = made.substr(0, 8);
+    auto one = [&](const std::string& tool, const Json& args) { return answer(mcp(cli, {call(1, tool, args)}, true)[0]); };
+    auto now = [&] { return trim(noteToMarkdown(jstr(*lib.item(lib.defaultLibrary(), key), "note")).text); };
+    REQUIRE(now() == text);
+    // read: in whole paragraphs, one part after another, all of it
+    std::string got;
+    int parts = 0;
+    for (std::string offset = "0"; !offset.empty() && parts < 10; ++parts) {
+        auto part = one("read_text", {{"key", key}, {"offset", std::stoi(offset)}}).first;
+        CHECK(part.size() < 61000);
+        const auto at = part.rfind("\n\n(characters ");
+        REQUIRE(at != std::string::npos);
+        const auto next = part.find("next_offset: ", at);
+        offset = next == std::string::npos ? "" : part.substr(next + 13, part.find(')', next) - next - 13);
+        got += part.substr(0, at);
+    }
+    CHECK(parts == 3);
+    CHECK(got == text);
+    auto item = Json::parse(one("get_item", {{"key", key}}).first)["item"];
+    CHECK_FALSE(item.contains("markdown"));
+    CHECK(has(jstr(item, "left_out"), "read_text"));
+    // some of it, at its end
+    auto [said, wrong] = one("edit_note", {{"note_key", key}, {"old_text", text.substr(text.size() - 60)}, {"text", "$\\textcolor{red}{x} + y$"}});
+    CHECK_FALSE(wrong);
+    CHECK(has(said, "(change "));
+    CHECK(now() == text.substr(0, text.size() - 60) + "$\\textcolor{red}{x} + y$");
+    const auto kept = now();
+    // some of it as all of it
+    auto refused = [&](const std::string& with, const char* why, bool anew = false) {
+        auto [what, error] = one("edit_note", {{"note_key", key}, {"text", with}, {"replace_all", anew}});
+        CHECK(error);
+        CHECK(has(what, why));
+        CHECK(now() == kept);
+    };
+    refused(text.substr(0, text.find("\n\n", 70000)), "leaves out");
+    refused("# Diffusion\n\nAll in short.", "replace_all true");
+    for (auto rest : {"(rest unchanged)", "... the rest of the note stays the same ...", "[cut here: 9999 more characters]", "\xef\xbc\x88\xe5\x85\xb6\xe4\xbd\x99\xe5\x86\x85\xe5\xae\xb9\xe4\xb8\x8d\xe5\x8f\x98\xef\xbc\x89"}) {
+        refused(text.substr(0, text.find("\n\n", 140000)) + "\n\n" + rest, "in place of its text");
+        refused(text.substr(0, text.find("\n\n", 70000)) + "\n\n" + rest, "in place of its text", true);
+    }
+    // all of it with words changed; anew, as asked; both undone
+    auto undone = [&](const std::string& answered) {
+        const auto at = answered.find("(change ");
+        REQUIRE(at != std::string::npos);
+        CHECK_FALSE(one("undo_change", {{"change", std::stoi(answered.substr(at + 8))}}).second);
+        CHECK(now() == kept);
+    };
+    auto other = one("edit_note", {{"note_key", key}, {"text", replaceAll(text, "what follows", "all that follows")}});
+    CHECK_FALSE(other.second);
+    CHECK(has(now(), "all that follows"));
+    undone(other.first);
+    auto anew = one("edit_note", {{"note_key", key}, {"text", "All in short."}, {"replace_all", true}});
+    CHECK_FALSE(anew.second);
+    CHECK(has(anew.first, "13 bytes of text (it had "));
+    CHECK(now() == "All in short.");
+    undone(anew.first);
+    CHECK(Json::parse(one("list_changes", Json::object()).first).size() >= 5);
+    // a short one is written anew as before
+    auto small = answer(mcp(cli, {call(1, "add_note", {{"text", "one"}})}, true)[0]).first.substr(0, 8);
+    CHECK_FALSE(one("edit_note", {{"note_key", small}, {"text", "two"}}).second);
 }

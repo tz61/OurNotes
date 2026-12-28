@@ -194,12 +194,18 @@ private:
     void selectTo(const QPoint& viewportPos);
     void selectParts();
     void openFormulaPart();
+    void undoSelected(bool undo);  // undo, or redo, with something selected
     bool partsKey(QKeyEvent* e);  // a key for parts of formulas selected (true: used)
     void drawSelectedFormulas(QPainter& p, const QHash<int, QRectF>& drawn) const;  // (drawn: where each is)
     struct {
         std::vector<FormulaPart> of;
         int anchor = 0, position = 0, revision = -1;  // the selection they are of, and the text
     } parts_;
+    struct Colored {  // steps to undo that changed colours of parts: these, before it and after
+        int before = 0, after = 0;
+        std::vector<FormulaPart> were, are;
+    };
+    std::vector<Colored> colored_;
     std::optional<FormulaPoint> partsFrom_, partsTo_;
     int partsAnchor_ = -1;    // (partsFrom_ is that of the selection from there)
     bool selecting_ = false;  // the button is down, and what it passes is selected

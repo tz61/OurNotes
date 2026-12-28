@@ -51,6 +51,7 @@
 #include "gui/common.h"
 #include "gui/even_lines.h"
 #include "gui/icons.h"
+#include "gui/math_colors.h"
 #include "gui/math_dialog.h"
 #include "gui/math_render.h"
 #include "gui/note_html.h"
@@ -170,7 +171,7 @@ static const QString kNoteFragmentMime = "application/x-ournotes-note-fragment";
 namespace {
 // What is done while it lives: one step to undo (back to where the cursor was), or part of
 // the one before (join: a line just made for it).
-struct UndoStep {
+struct UndoStep {  // (undone, the cursor is where it was at its start: not at the note's)
     explicit UndoStep(QTextEdit* edit, bool join = false) : edit(edit), cursor(edit->textCursor())
     {
         join ? cursor.joinPreviousEditBlock() : cursor.beginEditBlock();
@@ -1065,7 +1066,9 @@ bool NoteTextEdit::convertTypedTable()
     auto header = rowCells(document(), above);  // with the formulas and links typed in it
     if (header.size() != aligns.size())
         return false;
-    QTextCursor c(document());  // one step: Ctrl+Z gives back the two lines
+    auto here = textCursor();  // one step: Ctrl+Z gives back the two lines, and the cursor to them
+    here.beginEditBlock();
+    QTextCursor c(document());
     c.beginEditBlock();
     // the table right after the line before, if there is one (and it is not a table's):
     // put into an empty line, the table would have it before it
@@ -1078,6 +1081,7 @@ bool NoteTextEdit::convertTypedTable()
         c.setBlockFormat(QTextBlockFormat());
     auto* table = newTable(c, header, aligns);
     c.endEditBlock();
+    here.endEditBlock();
     setTextCursor(table->cellAt(1, 0).firstCursorPosition());
     return true;
 }
@@ -1087,6 +1091,8 @@ void NoteTextEdit::insertTable(const QTextCursor& at, int columns, int rows)
     if (at.currentTable() || isReadOnly())
         return;  // (no tables in tables from here)
     auto block = at.block();
+    auto here = textCursor();  // (undone, the cursor is there again)
+    here.beginEditBlock();
     QTextCursor c(document());
     c.beginEditBlock();
     if (block.length() > 1) {
@@ -1118,6 +1124,7 @@ void NoteTextEdit::insertTable(const QTextCursor& at, int columns, int rows)
             list->add(after.block());
     }
     c.endEditBlock();
+    here.endEditBlock();
     setTextCursor(table->cellAt(0, 0).firstCursorPosition());
 }
 
@@ -1200,6 +1207,8 @@ void NoteTextEdit::editTable(const QTextCursor& at, TableEdit edit)
     auto cell = table->cellAt(at);
     int row = cell.row(), column = cell.column();
     int header = table->format().headerRowCount();
+    auto here = textCursor();  // (undone, the cursor is there again)
+    here.beginEditBlock();
     QTextCursor c(document());
     c.beginEditBlock();
     switch (edit) {
@@ -1238,6 +1247,7 @@ void NoteTextEdit::editTable(const QTextCursor& at, TableEdit edit)
     if (edit != TableEdit::DeleteTable && edit != TableEdit::DeleteRow && edit != TableEdit::DeleteColumn)
         styleNoteTable(table);  // the new cells
     c.endEditBlock();
+    here.endEditBlock();
 }
 
 // Backspace at the start of a heading shows its "## " before the text, as typed: the level
@@ -1387,6 +1397,10 @@ void NoteTextEdit::keyPressEvent(QKeyEvent* e)
         if (!isReadOnly() && !(undo ? document()->isUndoAvailable() : document()->isRedoAvailable()) && stepBeyond &&
             stepBeyond(undo))
             return;
+        if (!isReadOnly() && textCursor().hasSelection() && !runAtCursor()) {
+            undoSelected(undo);
+            return;
+        }
     }
     if (int zoom = zoomKey(e); zoom != -2) {
         zoomBy(zoom);
@@ -1407,7 +1421,10 @@ void NoteTextEdit::keyPressEvent(QKeyEvent* e)
     }
     if (e->key() == Qt::Key_Y && e->modifiers() == Qt::ControlModifier) {
         commitMathEdits(true);
-        redo();
+        if (textCursor().hasSelection())
+            undoSelected(false);
+        else
+            redo();
         return;
     }
     if (int display = formulaKey(e); display >= 0) {
@@ -1517,6 +1534,30 @@ void NoteTextEdit::keyPressEvent(QKeyEvent* e)
     else if (markdown_ && !e->text().isEmpty() && e->text()[0].isPrint() &&
              !(e->modifiers() & (Qt::ControlModifier | Qt::MetaModifier)) && !isReadOnly() && !runAtCursor())
         convertTypedMarkdown(e->text());  // typed text only: after Ctrl+Z the markup stays
+}
+
+// A colour taken back (or any format) that what is selected had got: it is selected still, to be given
+// another.
+void NoteTextEdit::undoSelected(bool undo)
+{
+    // (by numbers: a formula is another then, and a cursor at it closes)
+    const bool cells = textCursor().hasComplexSelection();
+    const int anchor = textCursor().anchor(), position = textCursor().position();
+    const auto text = document()->toRawText();
+    const int steps = document()->availableUndoSteps();
+    undo ? QTextEdit::undo() : QTextEdit::redo();
+    const int at = textCursor().position();
+    if (cells || at < std::min(anchor, position) || at > std::max(anchor, position) || document()->toRawText() != text)
+        return;
+    auto same = textCursor();
+    same.setPosition(anchor);
+    same.setPosition(position, QTextCursor::KeepAnchor);
+    setTextCursor(same);
+    const int now = document()->availableUndoSteps();
+    for (auto& colored : colored_)
+        if (undo ? colored.after == steps && colored.before == now : colored.before == steps && colored.after == now)
+            if (auto& parts = undo ? colored.were : colored.are; !parts.empty() && parts.front().at >= same.selectionStart() && parts.back().at < same.selectionEnd())
+                setFormulaParts(parts);
 }
 
 // Moves the cursor past a formula being edited, which renders it; after a display
@@ -1752,6 +1793,10 @@ void NoteTextEdit::contextMenuEvent(QContextMenuEvent* e)
     std::unique_ptr<QMenu> menu(createStandardContextMenu(e->pos()));
     for (auto* a : menu->actions()) {  // Undo and Redo: a change made elsewhere too
         bool undo = a->objectName() == "edit-undo";
+        if ((undo || a->objectName() == "edit-redo") && !isReadOnly() && a->isEnabled() && textCursor().hasSelection() && !runAtCursor()) {
+            a->disconnect(SIGNAL(triggered(bool)));
+            connect(a, &QAction::triggered, this, [this, undo] { undoSelected(undo); });
+        }
         if ((undo || a->objectName() == "edit-redo") && !isReadOnly() && !a->isEnabled() && canStepBeyond &&
             canStepBeyond(undo)) {
             a->setEnabled(true);
@@ -3120,11 +3165,15 @@ void NoteEditor::zoomBy(int steps)
 void NoteEditor::setHeading(int level)
 {
     applyHeading(edit_->textCursor(), level);
-    edit_->setCurrentCharFormat(headingCharFormat(edit_->currentCharFormat(), level));
+    // (what is typed next; with something selected Qt gives it to all of that, and formulas and
+    // pictures were gone)
+    if (!edit_->textCursor().hasSelection())
+        edit_->setCurrentCharFormat(headingCharFormat(edit_->currentCharFormat(), level));
 }
 
 void NoteEditor::toggleList(bool ordered)
 {
+    UndoStep step(edit_);
     auto cursor = edit_->textCursor();
     auto style = ordered ? QTextListFormat::ListDecimal : QTextListFormat::ListDisc;
     if (auto* list = cursor.currentList(); list && list->format().style() == style) {
@@ -3144,6 +3193,7 @@ void NoteEditor::toggleList(bool ordered)
 
 void NoteEditor::toggleQuote()
 {
+    UndoStep step(edit_);
     auto cursor = edit_->textCursor();
     QTextBlockFormat bf = cursor.blockFormat();
     bool quoted = bf.leftMargin() >= 20;
@@ -3188,17 +3238,6 @@ void NoteEditor::insertLink()
     }
 }
 
-// The LaTeX name of one of the colours words have here (its purple is a red: violet)
-static QString latexColorName(const QColor& c)
-{
-    for (auto& known : schema::kAnnotationColors)
-        if (QColor(QString(known.hex)) == c) {
-            const auto name = QString(known.name).toLower();
-            return name == "purple" ? QString("violet") : name;
-        }
-    return c.name();
-}
-
 void NoteEditor::setTextColor(const QColor& c, bool background)
 {
     if (edit_->isReadOnly())
@@ -3206,7 +3245,7 @@ void NoteEditor::setTextColor(const QColor& c, bool background)
     // some of a formula, or of its source: in LaTeX's own colours
     const int steps = edit_->document()->availableUndoSteps();
     if (!background)
-        edit_->colorFormula(latexColorName(c));
+        edit_->colorFormula(latexNameOf(c).isEmpty() ? c.name() : latexNameOf(c));
     if (edit_->insideFormula())
         return;
     const auto parts = edit_->formulaParts();
@@ -3245,8 +3284,8 @@ void NoteEditor::setTextColor(const QColor& c, bool background)
 
 void NoteEditor::format(const std::vector<std::tuple<int, int, QTextCharFormat>>& pieces, const std::vector<NoteTextEdit::FormulaPart>& parts, bool join)
 {
-    QTextCursor edit(edit_->document());
-    if (join && !parts.empty())
+    auto edit = edit_->textCursor();
+    if (join)
         edit.joinPreviousEditBlock();  // (one step with them)
     else
         edit.beginEditBlock();
@@ -3285,8 +3324,8 @@ void NoteEditor::clearFormatting()
             QTextCharFormat plain;
             QString latex;
             bool display = false;
-            if (const auto f = piece.charFormat(); f.isImageFormat())
-                plain = parseMathResourceName(f.toImageFormat().name(), &latex, &display) ? mathFormat(latex, display, {}) : f;
+            if (const auto f = piece.charFormat(); f.isImageFormat())  // (a formula: also without the colours in it)
+                plain = parseMathResourceName(f.toImageFormat().name(), &latex, &display) ? mathFormat(withoutColors(latex), display, {}) : f;
             pieces.emplace_back(a, b, plain);
         }
     format(pieces, parts, edit_->document()->availableUndoSteps() != steps);

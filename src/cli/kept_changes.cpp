@@ -285,14 +285,23 @@ int cmdUndo(Library& lib, Args& args)
 
 } // namespace
 
-KeptChanges::KeptChanges(fs::path dir) : file_(std::move(dir) / kFile) {}
-
-void KeptChanges::before(Library& lib, const std::string& tool, const Json& args)
+// The tools whose changes are kept, and which of their arguments tells what they change (null: they add)
+static const std::map<std::string, const char*>& keptTools()
 {
     static const std::map<std::string, const char*> kTools = {
         {"edit_note", "note_key"}, {"set_fields", "key"}, {"edit_annotation", "key"}, {"delete_annotations", "keys"}, {"undo_change", ""},
         {"tag_items", "keys"}, {"file_items", "keys"}, {"add_related", "keys"},
         {"add_note", nullptr}, {"add_items", nullptr}, {"annotate_pdf", nullptr}, {"create_collection", nullptr}};
+    return kTools;
+}
+
+bool KeptChanges::keeps(const std::string& tool) { return keptTools().count(tool) > 0; }
+
+KeptChanges::KeptChanges(fs::path dir) : file_(std::move(dir) / kFile) {}
+
+void KeptChanges::before(Library& lib, const std::string& tool, const Json& args)
+{
+    const auto& kTools = keptTools();
     auto it = kTools.find(tool);
     if (it == kTools.end())
         return;
