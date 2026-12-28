@@ -1,11 +1,13 @@
 #include "gui/note_layout.h"
 
+#include <QFontMetricsF>
 #include <QPointer>
 #include <QTextBlock>
 #include <QTextDocument>
 
 #ifdef OURNOTES_QT_PRIVATE
 #include <private/qtextdocumentlayout_p.h>
+#include <private/qtextengine_p.h>
 #endif
 
 #include "gui/rich_text_images.h"
@@ -14,6 +16,13 @@ namespace on::gui {
 
 #ifdef OURNOTES_QT_PRIVATE
 namespace {
+
+// What does not begin a line: it belongs to the word, or the formula, before it
+bool closesText(QChar c)
+{
+    static const QString marks = QString::fromUtf8("，。、；：！？）］｝〕】》〉」』”’…—,.;:!?)]}%");
+    return marks.contains(c);
+}
 
 class NoteLayout : public QTextDocumentLayout {
 public:
@@ -28,6 +37,46 @@ protected:
             item.setAscent(line->ascent);
             item.setDescent(line->descent);
         }
+    }
+
+    // Called as the formula is put on the line, which Qt ends after a formula whatever follows: a
+    // full stop then stood alone on the next one. Where it does not fit, the line is let be as much
+    // longer as half of it (a Chinese one is empty there), or the formula goes to the next line too.
+    void positionInlineObject(QTextInlineObject item, int position, const QTextFormat& format) override
+    {
+        QTextDocumentLayout::positionInlineObject(item, position, format);
+        const auto block = document()->findBlock(position);
+        const auto* layout = block.layout();
+        auto* engine = layout ? layout->engine() : nullptr;
+        if (!engine || !engine->layoutData || engine->lines.isEmpty())
+            return;
+        const QString& text = engine->layoutData->string;  // (with what the keyboard holds in it)
+        auto& line = engine->lines.last();
+        const int at = position - block.position();
+        int end = at + 1;
+        while (end < text.size() && closesText(text[end]))
+            ++end;
+        if (end == at + 1 || at < line.from)
+            return;
+        const int part = engine->findItem(at + 1);
+        if (part < 0)
+            return;
+        const QFontMetricsF font(engine->font(engine->layoutData->items.at(part)));
+        const qreal marks = font.horizontalAdvance(text.mid(at + 1, end - at - 1)), last = font.horizontalAdvance(text[end - 1]);
+        const qreal before = engine->width(line.from, at - line.from).toReal(), width = line.width.toReal();
+        const qreal over = before + item.width() + marks - width;
+        if (over <= 0 || before + item.width() > width)
+            return;  // (all of it fits, or the formula itself does not)
+        if (over <= last / 2) {
+            line.width += QFixed::fromReal(over) + QFixed::fromFixed(1);
+            return;
+        }
+        const auto* breaks = engine->attributes();
+        for (int i = line.from + 1; breaks && i <= at; ++i)
+            if (breaks[i].lineBreak || text[i - 1].isSpace() || text[i - 1] == QChar::ObjectReplacementCharacter) {
+                item.setWidth(width + 1);  // (measured again on the next line)
+                return;
+            }
     }
 
     // Undoing several changes in one, Qt can tell of fewer than there were (-6 letters taken, say):

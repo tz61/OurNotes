@@ -4444,6 +4444,45 @@ TEST_CASE("notes: what is done to a note while a formula in it is typed stays wh
     }
 }
 
+TEST_CASE("notes: no line begins with the comma or full stop of the formula before it, at any width")
+{
+    app();
+    Env env;
+    const char* body = "<p>数据 <span class=\"math\">$x_0 \\sim p$</span>，噪声 <span class=\"math\">$\\epsilon \\sim N(0, I)$</span>，维度 <span class=\"math\">$d$</span>。</p>"
+                       "<ul><li>It is <span class=\"math\">$a+b$</span>, and <span class=\"math\">$c$</span>); then（<span class=\"math\">$\\alpha_0 = 1$</span>），<span class=\"math\">$t=1$</span> 是噪声</li></ul>"
+                       "<p style=\"text-align: center\"><span class=\"math\">$x$</span>。<span class=\"math\">$y$</span>。<span class=\"math\">$z+w+u+v$</span>。</p>"
+                       "<table><tr><td>对 <span class=\"math\">$\\theta$</span>；是</td><td><span class=\"math\">$\\frac{a}{b}$</span>。</td></tr></table>";
+    NoteEditor editor;
+    editor.setNote(env.lib, qs(jstr(env.library.createNote(env.lib, body), "key")));
+    editor.show();
+    auto* edit = editor.findChild<NoteTextEdit*>();
+    const QString marks = QString::fromUtf8("，。；）,);");
+    int kept = 0;
+    for (int width = 90; width < 700; width += 3) {
+        editor.resize(width, 600);
+        QApplication::processEvents();
+        for (auto block = edit->document()->begin(); block.isValid(); block = block.next()) {
+            auto* layout = block.layout();
+            const auto text = block.text();
+            for (int i = 0; i < layout->lineCount(); ++i) {
+                const auto line = layout->lineAt(i);
+                INFO("width ", width, " line ", i, " of ", ss(text));
+                // the formula has its own width again, and nothing sticks out but a mark
+                const int last = line.textStart() + line.textLength() - 1;
+                if (line.textLength() > 1 && marks.contains(text[last]))
+                    CHECK(line.naturalTextWidth() < line.width() + 1);
+                if (i == 0 || text[line.textStart() - 1] != QChar::ObjectReplacementCharacter || !marks.contains(text[line.textStart()]))
+                    continue;
+                // only where there was nowhere else to end the line: before the formula it begins
+                const auto before = layout->lineAt(i - 1);
+                CHECK(text.mid(before.textStart(), before.textLength() - 1).trimmed().size() <= 1);
+                ++kept;
+            }
+        }
+    }
+    CHECK(kept < 60);  // (a formula wider than the note)
+}
+
 TEST_CASE("notes: anything done to a note, in any order: what is saved opens as it was, and undone it is as at first")
 {
     // (OURNOTES_NOTE_SEEDS: how many, from which on: "2000 1"; some steps told with OURNOTES_NOTE_STEPS)
