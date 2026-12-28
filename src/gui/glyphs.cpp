@@ -1,10 +1,14 @@
-#include "mobile/glyphs.h"
+#include "gui/glyphs.h"
 
 #include <QHash>
+#include <QGuiApplication>
+#include <QIconEngine>
 #include <QPainter>
+#include <QPalette>
+#include <QPixmap>
 #include <QSvgRenderer>
 
-namespace on::mobile {
+namespace on::gui {
 
 namespace {
 
@@ -114,6 +118,9 @@ const QHash<QString, QString>& glyphs()
         {"numbers", R"(<path d="M10 6h10M10 12h10M10 18h10"/><path d="M4 5l1.500-1v5M3.800 15.300c.2-.8.800-1.200 1.500-1.200.9 0 1.500.5 1.500 1.300 0 1.400-3 2-3 4h3.100" stroke-width="1.500"/>)"},
         {"formula", R"(<path d="M17.500 7.500V5H6.500l6 7-6 7h11v-2.500"/>)"},
         {"table", R"(<rect x="4" y="5" width="16" height="14" rx="2"/><path d="M4 10h16M10.700 10v9"/>)"},
+        {"outline", R"(<path d="M4 5.500h12M8 10h12M8 14.500h8M4 19h10"/>)"},
+        {"minus", R"(<path d="M6 12h12"/>)"},
+        {"colour", R"(<path d="M7 15L12 4l5 11M8.700 11.300h6.600"/><path d="M5.500 20h13" stroke-width="2.600"/>)"},
         {"width-1", R"(<path d="M5 12h14" stroke-width="1.500"/>)"},
         {"width-2", R"(<path d="M5 12h14" stroke-width="3"/>)"},
         {"width-3", R"(<path d="M6 12h12" stroke-width="5.500"/>)"},
@@ -144,4 +151,35 @@ QImage glyph(const QString& name, const QColor& color, QSize size)
 
 QStringList glyphNames() { return glyphs().keys(); }
 
-} // namespace on::mobile
+namespace {
+
+class GlyphEngine : public QIconEngine {
+public:
+    explicit GlyphEngine(QString name) : name_(std::move(name)) {}
+    void paint(QPainter* p, const QRect& rect, QIcon::Mode mode, QIcon::State) override
+    {
+        const qreal dpr = p->device() ? p->device()->devicePixelRatioF() : 1;
+        const int side = std::min(rect.width(), rect.height());
+        const QRectF at(rect.x() + (rect.width() - side) / 2.0, rect.y() + (rect.height() - side) / 2.0, side, side);
+        const auto group = mode == QIcon::Disabled ? QPalette::Disabled : QPalette::Active;
+        p->drawImage(at, glyph(name_, QGuiApplication::palette().color(group, QPalette::ButtonText), (QSizeF(side, side) * dpr).toSize()));
+    }
+    QPixmap pixmap(const QSize& size, QIcon::Mode mode, QIcon::State state) override
+    {
+        QPixmap out(size);
+        out.fill(Qt::transparent);
+        QPainter p(&out);
+        paint(&p, QRect(QPoint(0, 0), size), mode, state);
+        return out;
+    }
+    QIconEngine* clone() const override { return new GlyphEngine(name_); }
+
+private:
+    QString name_;
+};
+
+} // namespace
+
+QIcon glyphIcon(const QString& name) { return QIcon(new GlyphEngine(name)); }
+
+} // namespace on::gui

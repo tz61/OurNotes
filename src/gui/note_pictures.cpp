@@ -35,6 +35,8 @@
 #include "gui/icons.h"
 #include "gui/note_editor.h"
 #include "gui/note_html.h"
+#include "gui/note_marks.h"
+#include "gui/theme.h"
 #include "gui/rich_text_images.h"
 
 namespace on::gui {
@@ -543,8 +545,52 @@ void NoteTextEdit::drawBullets(QPainter& p, const QRect& area) const
     }
 }
 
+void NoteTextEdit::drawMarks(QPainter& p, const QRect& area) const
+{
+    const QPointF offset(horizontalScrollBar()->value(), verticalScrollBar()->value());
+    auto& c = colors();
+    p.setRenderHint(QPainter::Antialiasing);
+    p.setPen(Qt::NoPen);
+    for (auto& mark : noteMarks(document(), area.top() + offset.y() - 4, area.bottom() + offset.y() + 4)) {
+        const auto r = mark.rect.translated(-offset);
+        switch (mark.kind) {
+        case NoteMark::Quote:
+            p.setBrush(QColor(c.accent.red(), c.accent.green(), c.accent.blue(), 150));
+            p.drawRoundedRect(r, 1.5, 1.5);
+            break;
+        case NoteMark::Code:
+            p.setBrush(c.fill);
+            p.drawRoundedRect(r, 7, 7);
+            break;
+        case NoteMark::InlineCode:
+            p.setBrush(c.fill);
+            p.drawRoundedRect(r, 4, 4);
+            break;
+        case NoteMark::HeaderRow:
+            p.setBrush(QColor(c.fill.red(), c.fill.green(), c.fill.blue(), 150));
+            p.drawRect(r);
+            break;
+        }
+    }
+}
+
+void NoteTextEdit::centre()
+{
+    const int column = kColumn * QFontInfo(font()).pixelSize() + 2 * int(document()->documentMargin());
+    const int side = std::max(0, (width() - verticalScrollBar()->sizeHint().width() - column) / 2);
+    if (viewportMargins().left() != side)
+        setViewportMargins(side, 0, side, 0);
+    // (made narrower before it is shown, Qt lays the text out as wide as it was)
+    if (lineWrapMode() == WidgetWidth && document()->textWidth() != viewport()->width())
+        document()->setTextWidth(viewport()->width());
+}
+
 void NoteTextEdit::paintEvent(QPaintEvent* e)
 {
+    {
+        QPainter under(viewport());
+        drawMarks(under, e->rect());
+    }
     if (!caretHidden_) {
         QTextEdit::paintEvent(e);
     } else {
@@ -623,6 +669,7 @@ void NoteTextEdit::paintEvent(QPaintEvent* e)
 void NoteTextEdit::resizeEvent(QResizeEvent* e)
 {
     QTextEdit::resizeEvent(e);
+    centre();
     pictureBarTimer_.start();
 }
 

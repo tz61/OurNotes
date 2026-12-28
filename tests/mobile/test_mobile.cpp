@@ -5976,6 +5976,39 @@ TEST_CASE("tools: the time read, by day and by paper")
     QTest::qWait(500);
 }
 
+TEST_CASE("notes: pictures of those named in OURNOTES_NOTES, read and written in, light and dark, on a phone and a tablet")
+{
+    if (!qEnvironmentVariableIsSet("OURNOTES_SHOTS") || !qEnvironmentVariableIsSet("OURNOTES_NOTES"))
+        return;
+    for (auto& file : qEnvironmentVariable("OURNOTES_NOTES").split(':', Qt::SkipEmptyParts))
+        for (int look : {1, 2, 3}) {  // light, dark, and light on a tablet
+            QFile f(file);
+            REQUIRE(f.open(QIODevice::ReadOnly));
+            Rig rig(false);
+            rig.config.set("/mobile/appearance", look == 3 ? 1 : look);
+            auto key = jstr(rig.lib.createNote(rig.library, f.readAll().toStdString()), "key");
+            rig.begin(look == 3 ? QSize(1100, 800) : QSize(402, 874));
+            const auto name = QFileInfo(file).baseName() + (look == 1 ? "-light" : look == 2 ? "-dark" : "-tablet");
+            rig.shot(ss(name + "-list").c_str());
+            rig.call("openNote", key);
+            REQUIRE(QTest::qWaitFor([&] { return rig.window->findChild<QQuickItem*>("noteText") && !rig.window->property("busy").toBool(); }));
+            QTest::qWait(700);
+            auto* flick = rig.find("noteText")->parentItem()->parentItem();
+            for (int page = 0; page < 3; ++page) {
+                rig.shot(ss(name + QString("-%1").arg(page)).c_str());
+                const qreal most = flick->property("contentHeight").toReal() - flick->height(), at = flick->property("contentY").toReal();
+                if (at >= most - 1)
+                    break;
+                flick->setProperty("contentY", std::min(most, at + flick->height() - 90));
+                QTest::qWait(250);
+            }
+            flick->setProperty("contentY", -flick->property("topMargin").toReal());
+            rig.touch("noteEdit");
+            QTest::qWait(600);
+            rig.shot(ss(name + "-edit").c_str());
+        }
+}
+
 TEST_CASE("a table wider than the screen is moved sideways by a finger, the text around it stays; its columns are not squeezed")
 {
     Rig rig;

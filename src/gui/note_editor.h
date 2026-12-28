@@ -25,6 +25,7 @@ class SearchField;
 class WrapToolBar;
 
 class FittedImageHandler;
+class NoteOutline;
 
 // QTextEdit for notes: stores pasted/dropped images as embedded note attachments,
 // fits images to the width, and edits LaTeX formulas ($…$ and $$…$$).
@@ -32,6 +33,7 @@ class NoteTextEdit : public QTextEdit {
     Q_OBJECT
 public:
     explicit NoteTextEdit(QWidget* parent = nullptr);
+    static constexpr int kColumn = 62;  // letters' heights: the longest line
     std::function<QString(const QImage&)> storeImage;  // returns a resource name
     // Ctrl+wheel, Ctrl+= / Ctrl+- / Ctrl+0: +1 larger text, -1 smaller, 0 the default
     std::function<void(int)> zoomBy;
@@ -64,7 +66,7 @@ public:
 
     // Tables: one with a header row and an empty row, `columns` wide, at `at` (after its
     // line, or in it when it is empty); and what the context menu does to the table at `at`.
-    void insertTable(const QTextCursor& at, int columns = 2);
+    void insertTable(const QTextCursor& at, int columns = 2, int rows = 2);
     enum class TableEdit { RowAbove, RowBelow, ColumnLeft, ColumnRight, DeleteRow, DeleteColumn, DeleteTable };
     void editTable(const QTextCursor& at, TableEdit edit);
 
@@ -163,6 +165,9 @@ private:
     void adaptColors();
 
     void drawBullets(QPainter& p, const QRect& area) const;
+    void drawMarks(QPainter& p, const QRect& area) const;  // under the text (see note_marks.h)
+    // In a wide window the lines are no longer than can be read, in the middle
+    void centre();
 
     // pictures (note_pictures.cpp)
     void setUpPictures();
@@ -305,6 +310,11 @@ private:
     void toggleQuote();
     void insertLink();
     void setTextColor(const QColor& c, bool background);
+    void toggleCode();
+    void choosePictures();
+    void buildToolbar();
+    void showOutline();  // beside the note, where there is room and enough to show
+    void resizeEvent(QResizeEvent* e) override;
     void updateToolbar();
     void zoomBy(int steps);
     QString storeImage(const QImage& image);
@@ -315,6 +325,8 @@ private:
     void markHits();
 
     NoteTextEdit* edit_;
+    NoteOutline* outline_ = nullptr;
+    QAction* codeAct_ = nullptr;
     QWidget* findBar_ = nullptr;
     SearchField* find_ = nullptr;
     QLabel* findStatus_ = nullptr;

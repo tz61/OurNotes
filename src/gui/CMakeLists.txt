@@ -13,6 +13,7 @@ set(OURNOTES_GUI_SOURCES
     flow_layout.cpp
     formats_actions.cpp
     fulltext_indexer.cpp
+    glyphs.cpp
     icons.cpp
     input_methods.cpp
     item_pane.cpp
@@ -29,6 +30,9 @@ set(OURNOTES_GUI_SOURCES
     new_items.cpp
     note_editor.cpp
     note_html.cpp
+    note_layout.cpp
+    note_marks.cpp
+    note_outline.cpp
     note_pictures.cpp
     note_tab.cpp
     note_text.cpp
@@ -80,6 +84,15 @@ set_target_properties(ournotes_gui PROPERTIES AUTOMOC ON AUTORCC ON)
 on_add_speaker(ournotes_gui)
 target_link_libraries(ournotes_gui PUBLIC ournotes_core ournotes_sync ournotes_pdf ournotes_formats Qt6::Widgets Qt6::Svg
     PRIVATE on_microtex Qt6::Network)
+# (its private headers are for its very version; without them the lines of notes are less even)
+set(QT_NO_PRIVATE_MODULE_WARNING ON)
+find_package(Qt6GuiPrivate ${Qt6_VERSION} EXACT QUIET)
+if(TARGET Qt6::GuiPrivate)
+    target_link_libraries(ournotes_gui PRIVATE Qt6::GuiPrivate)
+    set_source_files_properties(note_layout.cpp PROPERTIES COMPILE_DEFINITIONS OURNOTES_QT_PRIVATE)
+else()
+    message(STATUS "Qt's private headers were not found: lines with formulas in notes are laid out by Qt")
+endif()
 target_compile_definitions(ournotes_gui PRIVATE OURNOTES_MICROTEX_BUILD_RES="${OURNOTES_MICROTEX_RES}")
 if(UNIX AND NOT APPLE)
     # X11 window size hints (x11_size_hints.cpp); libxcb is there wherever Qt's xcb plugin is

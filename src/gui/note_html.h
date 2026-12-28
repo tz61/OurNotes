@@ -34,6 +34,7 @@ QString tableHeadersForEditor(const QString& html);
 // the top of their rows. For a table just made, or one with new rows or columns.
 // On the phone (this set on the document, a colour): lines as faint as its others, and more room.
 constexpr char kTableLineProperty[] = "noteTableLine";
+constexpr const char* kTableBorderProperty = "ournotesTableBorder";  // on the desktop: the theme's
 void styleNoteTable(QTextTable* table);
 void styleNoteTables(QTextDocument* doc);
 // The columns of the note's tables, laid out in lines `width` wide: where one was squeezed (to a

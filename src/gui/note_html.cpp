@@ -1,5 +1,7 @@
 #include "gui/note_html.h"
 
+#include "gui/note_text.h"
+
 #include <QImage>
 #include <QRegularExpression>
 #include <QTextBlock>
@@ -168,14 +170,15 @@ void styleNoteTable(QTextTable* table)
     QTextTableFormat want = f;
     want.setBorder(1);
     want.setBorderStyle(QTextFrameFormat::BorderStyle_Solid);
-    // a grey that shows on light and dark; on the phone there is more room, and a fainter line
+    // a faint grey that shows on light and dark; on the phone there is more room
     auto line = table->document()->property(kTableLineProperty).value<QColor>();
-    want.setBorderBrush(line.isValid() ? line : QColor(128, 128, 128));
+    const auto desk = table->document()->property(kTableBorderProperty).value<QColor>();
+    want.setBorderBrush(line.isValid() ? line : desk.isValid() ? desk : QColor(150, 150, 150));
     want.setBorderCollapse(true);
     want.setCellSpacing(0);
-    want.setCellPadding(line.isValid() ? 7 : 4);
-    want.setTopMargin(line.isValid() ? 8 : 4);
-    want.setBottomMargin(line.isValid() ? 14 : 4);
+    want.setCellPadding(line.isValid() ? 7 : 6);
+    want.setTopMargin(8);
+    want.setBottomMargin(line.isValid() ? 14 : 8);
     if (want != f)
         table->setFormat(want);
     // each cell's content at the top of its row, as Zotero shows it (and as it is saved: a
@@ -263,7 +266,10 @@ void markForCopy(QTextDocument* doc)
             auto f = frag.charFormat();
             bool changed = false;
             if (f.hasProperty(kOriginalForegroundProperty)) {  // (hidden for contrast: its own)
-                f.setForeground(f.property(kOriginalForegroundProperty).value<QColor>());
+                if (const auto own = ownColor(f); own.isValid())
+                    f.setForeground(own);
+                else
+                    f.clearForeground();
                 f.clearProperty(kOriginalForegroundProperty);
                 changed = true;
             }
@@ -448,6 +454,18 @@ bool fitNoteTables(QTextDocument* doc, qreal width, qreal least)
 QString noteHtmlForEditor(const QString& rawHtml, int64_t libraryId, QTextDocument* doc)
 {
     QString html = tableHeadersForEditor(mathMarkupToImages(rawHtml));
+    // #rrggbbaa, which Qt reads as #aarrggbb
+    static const QRegularExpression seenThrough(R"re((color\s*:\s*)#([0-9a-f]{2})([0-9a-f]{2})([0-9a-f]{2})([0-9a-f]{2})(?![0-9a-f]))re",
+                                                QRegularExpression::CaseInsensitiveOption);
+    for (qsizetype at = 0;;) {
+        const auto m = seenThrough.match(html, at);
+        if (!m.hasMatch())
+            break;
+        const auto part = [&](int i) { return m.captured(i).toInt(nullptr, 16); };
+        const auto rgba = m.captured(1) + QString("rgba(%1, %2, %3, %4%)").arg(part(2)).arg(part(3)).arg(part(4)).arg(100.0 * part(5) / 255, 0, 'f', 2);
+        html.replace(m.capturedStart(), m.capturedLength(), rgba);
+        at = m.capturedStart() + rgba.size();
+    }
     // a caption (<p class="caption">) is marked by a user state, which QTextDocument keeps
     // (it keeps no class); markCaptions makes it a caption. (An empty one is left out: an
     // empty paragraph is dropped, and its state would go to the one after it. Empty: nothing
@@ -605,12 +623,14 @@ QString fragmentHtml(const QTextFragment& frag, const QTextCharFormat& blockDefa
     if (isMonospace(f) && !isMonospace(blockDefault))
         wrap("code");
     QStringList style;
-    if (f.hasProperty(kOriginalForegroundProperty) && !f.isAnchor())  // (a link's colour is not its own)
-        style << "color: " + f.property(kOriginalForegroundProperty).value<QColor>().name();
-    else if (f.hasProperty(QTextFormat::ForegroundBrush) && !f.isAnchor())
-        style << "color: " + f.foreground().color().name();
+    if (const auto own = ownColor(f); own.isValid() && !f.isAnchor())  // (a link's colour is not its own)
+        style << "color: " + own.name();
     if (f.hasProperty(QTextFormat::BackgroundBrush) && f.background().style() != Qt::NoBrush)
-        style << "background-color: " + f.background().color().name();
+    {
+        // (one seen through has its strength after it, as Zotero writes it: #ffd40080)
+        const QColor mark = f.background().color();
+        style << "background-color: " + mark.name() + (mark.alpha() < 255 ? QString("%1").arg(mark.alpha(), 2, 16, QChar('0')) : QString());
+    }
     if (!style.isEmpty())
         wrap("span", " style=\"" + style.join("; ") + "\"");
     return open + text + close;

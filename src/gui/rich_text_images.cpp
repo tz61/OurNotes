@@ -254,6 +254,29 @@ FittedImageHandler::Geometry FittedImageHandler::geometry(QTextDocument* doc, in
     return g;
 }
 
+std::optional<FittedImageHandler::OnLine> FittedImageHandler::formulaOnLine(QTextDocument* doc, int pos, const QTextFormat& format)
+{
+    QString latex;
+    bool display = false;
+    if (!parseMathResourceName(format.toImageFormat().name(), &latex, &display))
+        return std::nullopt;
+    const QFont font = formatFont(doc, format);
+    const auto ink = renderMath(latex, display, QFontInfo(font).pixelSize() * 1.2, color(format), qApp->devicePixelRatio());
+    const auto g = geometry(doc, pos, format, qApp->devicePixelRatio());
+    const QFontMetricsF words(font);
+    const auto block = doc->findBlock(pos);
+    // a formula by itself has some room around it
+    const qreal around = display && block.length() == 2 ? words.xHeight() * 0.7 : 0;
+    qreal over = ink.ascent * g.scale;
+    // in a table a high one goes into its cell's room at the top, so that the row's first lines
+    // stay beside each other
+    auto* table = qobject_cast<QTextTable*>(doc->frameAt(pos));
+    if (table && table->cellAt(pos).firstPosition() == block.position() &&
+        !block.text().left(pos - block.position()).contains(QChar::LineSeparator))
+        over -= table->format().cellPadding() - (quick_ ? 3 : 0);
+    return OnLine{g.size.width(), std::max(over, words.ascent()) + around, std::max(ink.descent * g.scale, words.descent()) + around};
+}
+
 QSizeF FittedImageHandler::intrinsicSize(QTextDocument* doc, int pos, const QTextFormat& format)
 {
     // Qt Quick asks for a picture of this name before it lets a formula be drawn here: with
@@ -278,9 +301,15 @@ void FittedImageHandler::drawObject(QPainter* painter, const QRectF& rect, QText
     if (parseMathResourceName(img.name(), &latex, &display)) {
         QFont font = formatFont(doc, format);
         auto m = renderMath(latex, display, QFontInfo(font).pixelSize() * 1.2, color(format), dpr);
-        painter->drawImage(QRectF(rect.left() + g.left, rect.top() + g.top, m.width * g.scale,
-                                  (m.ascent + m.descent) * g.scale),
-                           m.image);
+        qreal top = rect.top() + g.top;
+        // Qt puts it at the middle of its line: from there to what the words stand on (whole pixels)
+        const auto block = doc->findBlock(pos);
+        const auto line = quick_ || !block.layout() ? QTextLine() : block.layout()->lineForTextPosition(pos - block.position());
+        if (line.isValid() && img.verticalAlignment() == QTextCharFormat::AlignMiddle) {
+            const qreal stand = rect.top() - (line.height() - rect.height()) / 2 + line.ascent() + std::max<qreal>(0, line.leading());
+            top = std::round((stand - m.ascent * g.scale) * dpr) / dpr;
+        }
+        painter->drawImage(QRectF(rect.left() + g.left, top, m.width * g.scale, (m.ascent + m.descent) * g.scale), m.image);
     } else {
         QImage image = imageResource(doc, img.name());
         QRectF at = rect.adjusted(g.gap, 0, -g.gap, 0);

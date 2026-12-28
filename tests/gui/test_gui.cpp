@@ -3719,8 +3719,9 @@ TEST_CASE("notes: the next paragraph is as far below as the next line, opened, p
     REQUIRE(tops.size() > lines + 6);
     for (auto block = edit->document()->begin(); block.isValid(); block = block.next()) {
         INFO(block.text().toStdString());
-        CHECK(block.blockFormat().topMargin() == 0);
-        CHECK(block.blockFormat().bottomMargin() == 0);
+        const bool heading = block.blockFormat().headingLevel() > 0;  // (they alone have room around them)
+        CHECK(block.blockFormat().topMargin() == (heading ? kHeadingRoom : 0));
+        CHECK(block.blockFormat().bottomMargin() == (heading ? 2 : 0));
         // every block is as high as its lines, with nothing around them
         double linesHeight = 0;
         for (int i = 0; i < block.layout()->lineCount(); ++i)
@@ -5778,7 +5779,9 @@ TEST_CASE("notes: a picture's buttons make it small, medium, large, as wide as t
     CHECK(std::abs(note.shown(at).width() - fit.width()) <= 2);
     edit.resize(1400, 1000);
     QApplication::processEvents();
-    CHECK(note.shown(at).size() == QSizeF(1200, 800));
+    // (as large as it is, where the lines are as long: they are no longer than can be read)
+    CHECK(note.shown(at).width() == doctest::Approx(std::min(1200.0, edit.viewport()->width() - 2 * edit.document()->documentMargin())).epsilon(0.02));
+    CHECK(note.shown(at).width() / note.shown(at).height() == doctest::Approx(1.5).epsilon(0.01));
     // each a step to undo
     edit.undo();
     CHECK(std::abs(note.storedSize(at).width() - fit.width()) <= 1);

@@ -11,6 +11,8 @@
 #include <QLabel>
 #include <QFontInfo>
 #include <QFontDatabase>
+#include <QWidgetAction>
+#include <QFileDialog>
 #include <QDesktopServices>
 #include <QFileInfo>
 #include <QImage>
@@ -18,6 +20,7 @@
 #include <QInputDialog>
 #include <QKeyEvent>
 #include <QMenu>
+#include <QPainter>
 #include <QPushButton>
 #include <QMessageBox>
 #include <QListWidget>
@@ -51,6 +54,9 @@
 #include "gui/math_dialog.h"
 #include "gui/math_render.h"
 #include "gui/note_html.h"
+#include "gui/note_layout.h"
+#include "gui/note_outline.h"
+#include "gui/glyphs.h"
 #include "gui/note_text.h"
 #include "gui/search_field.h"
 #include "gui/rich_text_images.h"
@@ -65,8 +71,14 @@ NoteTextEdit::NoteTextEdit(QWidget* parent) : QTextEdit(parent)
 {
     setHorizontalScrollBarPolicy(Qt::ScrollBarAlwaysOff);
     setLineWrapMode(QTextEdit::WidgetWidth);
-    document()->setIndentWidth(noteListIndent(font()));
-    images_ = FittedImageHandler::install(document(), this);
+    setFrameShape(QFrame::NoFrame);
+    setBackgroundRole(QPalette::Base);  // (beside the lines, too)
+    setAutoFillBackground(true);
+    auto* doc = new QTextDocument(this);
+    images_ = FittedImageHandler::install(doc, this);
+    useNoteLayout(doc, images_);
+    setDocument(doc);
+    doc->setIndentWidth(noteListIndent(font()));
     images_->setColorSource([this] { return formulaColor(palette().color(QPalette::Text)); });
     preview_ = new QLabel(viewport());
     preview_->setStyleSheet("QLabel { background: palette(base); border: 1px solid palette(mid); "
@@ -108,8 +120,10 @@ NoteTextEdit::NoteTextEdit(QWidget* parent) : QTextEdit(parent)
 void NoteTextEdit::changeEvent(QEvent* e)
 {
     QTextEdit::changeEvent(e);
-    if (e->type() == QEvent::FontChange)
-        document()->setIndentWidth(noteListIndent(font()));  // (with the text's size)
+    if (e->type() == QEvent::FontChange) {  // (with the text's size)
+        document()->setIndentWidth(noteListIndent(font()));
+        centre();
+    }
     if (e->type() == QEvent::PaletteChange) {
         adaptColors();
         viewport()->update();
@@ -606,6 +620,16 @@ void NoteTextEdit::prepareDocument()
 void NoteTextEdit::adaptColors()
 {
     ++internal_;
+    if (const QColor line = colors().border; document()->property(kTableBorderProperty).value<QColor>() != line) {
+        document()->setProperty(kTableBorderProperty, line);
+        if (!document()->rootFrame()->childFrames().isEmpty()) {  // (as the colours below: shown, no edit)
+            const bool modified = document()->isModified(), undo = document()->isUndoRedoEnabled();
+            document()->setUndoRedoEnabled(false);
+            styleNoteTables(document());
+            document()->setUndoRedoEnabled(undo);
+            document()->setModified(modified);
+        }
+    }
     adaptNoteColors(document(), palette().color(QPalette::Base), palette().link().color());
     --internal_;
 }
@@ -962,7 +986,7 @@ bool NoteTextEdit::convertTypedTable()
     return true;
 }
 
-void NoteTextEdit::insertTable(const QTextCursor& at, int columns)
+void NoteTextEdit::insertTable(const QTextCursor& at, int columns, int rows)
 {
     if (at.currentTable() || isReadOnly())
         return;  // (no tables in tables from here)
@@ -979,6 +1003,10 @@ void NoteTextEdit::insertTable(const QTextCursor& at, int columns)
         c.setPosition(block.position());  // in the empty line (at the top, after a table)
     }
     auto* table = newTable(c, {}, std::string(std::max(1, columns), 'l'));
+    if (rows > 2) {
+        table->appendRows(rows - 2);
+        styleNoteTable(table);
+    }
     // Qt puts an empty line after the table, the rest of the line it was put after: the line
     // after that takes its place, as it was (not a table's: a line stays between two tables)
     QTextCursor after(document());
@@ -1403,6 +1431,22 @@ void NoteTextEdit::keyPressEvent(QKeyEvent* e)
             return;
     }
     QTextEdit::keyPressEvent(e);
+    // (Qt gives the line begun after a heading the room that is around it)
+    if (!isReadOnly() && (e->key() == Qt::Key_Return || e->key() == Qt::Key_Enter)) {
+        auto here = textCursor().block();
+        for (auto block : {here.previous(), here}) {
+            auto bf = block.blockFormat();
+            const bool heading = bf.headingLevel() > 0;
+            if (!block.isValid() || (bf.topMargin() == (heading ? kHeadingRoom : 0) && bf.bottomMargin() == (heading ? 2 : 0)))
+                continue;
+            bf.setTopMargin(heading ? kHeadingRoom : 0);
+            bf.setBottomMargin(heading ? 2 : 0);
+            QTextCursor c(block);
+            c.joinPreviousEditBlock();
+            c.setBlockFormat(bf);
+            c.endEditBlock();
+        }
+    }
     switch (e->key()) {  // the cursor moved between the signs of an empty formula
     case Qt::Key_Left:
     case Qt::Key_Right:
@@ -1479,6 +1523,17 @@ bool NoteTextEdit::event(QEvent* e)
         else
             QToolTip::showText(help->globalPos(), asPlainText(tip), this);
         return true;
+    }
+    // beside the lines of a wide window: as at the line's end, or its start
+    if (e->type() == QEvent::MouseButtonPress || e->type() == QEvent::MouseMove || e->type() == QEvent::MouseButtonRelease ||
+        e->type() == QEvent::MouseButtonDblClick) {
+        auto* m = static_cast<QMouseEvent*>(e);
+        QPointF at = viewport()->mapFrom(this, m->position());
+        at.setX(std::clamp<qreal>(at.x(), 0, viewport()->width() - 1));
+        QMouseEvent there(e->type(), at, m->globalPosition(), m->button(), m->buttons(), m->modifiers(), m->pointingDevice());
+        const bool done = viewportEvent(&there);
+        e->setAccepted(there.isAccepted());
+        return done;
     }
     if (e->type() == QEvent::ShortcutOverride) {
         auto* k = static_cast<QKeyEvent*>(e);
@@ -1994,6 +2049,18 @@ void NoteTextEdit::mouseMoveEvent(QMouseEvent* e)
 
 // --- NoteEditor ---------------------------------------------------------------------------
 
+namespace {
+
+class Hairline : public QWidget {
+public:
+    explicit Hairline(QWidget* parent) : QWidget(parent) { setFixedHeight(1); }
+
+protected:
+    void paintEvent(QPaintEvent*) override { QPainter(this).fillRect(rect(), colors().border); }
+};
+
+} // namespace
+
 NoteEditor::NoteEditor(QWidget* parent) : QWidget(parent)
 {
     auto* layout = new QVBoxLayout(this);
@@ -2069,129 +2136,23 @@ NoteEditor::NoteEditor(QWidget* parent) : QWidget(parent)
             toggleQuote();
         updateToolbar();
     };
-    edit_->document()->setDocumentMargin(10);
+    edit_->document()->setDocumentMargin(14);
     edit_->document()->setDefaultStyleSheet(noteStyleSheet());
     layout->addWidget(toolbar_);
-    layout->addWidget(edit_, 1);
+    layout->addWidget(new Hairline(this));
+    auto* row = new QHBoxLayout;
+    row->setSpacing(0);
+    outline_ = new NoteOutline(edit_, this);
+    outline_->hide();
+    row->addWidget(outline_);
+    row->addWidget(edit_, 1);
+    layout->addLayout(row, 1);
+    connect(outline_, &NoteOutline::headingsChanged, this, &NoteEditor::showOutline);
     buildFindBar();
     layout->addWidget(findBar_);
     edit_->findRequested = [this] { openFind(); };
 
-    blockStyle_ = new QComboBox(this);
-    blockStyle_->addItems({tr("Paragraph"), tr("Heading 1"), tr("Heading 2"), tr("Heading 3")});
-    blockStyle_->setFocusPolicy(Qt::NoFocus);
-    connect(blockStyle_, &QComboBox::activated, this, [this](int i) { setHeading(i); });
-    toolbar_->addWidget(blockStyle_);
-
-    auto fmtAction = [this](const QString& text, const QString& tip, QKeySequence key, auto apply) {
-        auto* a = toolbar_->addAction(text);
-        a->setToolTip(key.isEmpty() ? tip : tip + " (" + key.toString(QKeySequence::NativeText) + ")");
-        a->setCheckable(true);
-        a->setShortcut(key);
-        a->setShortcutContext(Qt::WidgetWithChildrenShortcut);
-        addAction(a);  // its shortcut works in the text too, not just on the toolbar
-        connect(a, &QAction::triggered, this, [this, apply](bool on) {
-            if (edit_->isReadOnly())
-                return;
-            QTextCharFormat f;
-            apply(f, on);
-            edit_->mergeCurrentCharFormat(f);
-        });
-        return a;
-    };
-    boldAct_ = fmtAction("B", tr("Bold"), QKeySequence::Bold,
-                         [](QTextCharFormat& f, bool on) { f.setFontWeight(on ? QFont::Bold : QFont::Normal); });
-    italicAct_ = fmtAction("I", tr("Italic"), QKeySequence::Italic, [](QTextCharFormat& f, bool on) { f.setFontItalic(on); });
-    underlineAct_ = fmtAction("U", tr("Underline"), QKeySequence::Underline,
-                              [](QTextCharFormat& f, bool on) { f.setFontUnderline(on); });
-    strikeAct_ = fmtAction("S", tr("Strikethrough"), QKeySequence(),
-                           [](QTextCharFormat& f, bool on) { f.setFontStrikeOut(on); });
-    for (auto* a : {boldAct_, italicAct_, underlineAct_, strikeAct_}) {
-        QFont f = toolbar_->font();
-        if (a == boldAct_)
-            f.setBold(true);
-        if (a == italicAct_)
-            f.setItalic(true);
-        if (a == underlineAct_)
-            f.setUnderline(true);
-        if (a == strikeAct_)
-            f.setStrikeOut(true);
-        a->setFont(f);
-    }
-    toolbar_->addSeparator();
-    toolbar_->addAction("•", this, [this] { toggleList(false); })->setToolTip(tr("Bulleted list"));
-    toolbar_->addAction("1.", this, [this] { toggleList(true); })->setToolTip(tr("Numbered list"));
-    toolbar_->addAction("❝", this, [this] { toggleQuote(); })->setToolTip(tr("Block quote"));
-    toolbar_->addAction(tr("Link"), this, [this] { insertLink(); })->setToolTip(tr("Insert link (Ctrl+K)"));
-    auto* mathBtn = new QToolButton(this);
-    mathBtn->setText(QString::fromUtf8("\u2211"));
-    mathBtn->setToolTip(tr("Insert formula: Ctrl+M inline, Ctrl+Shift+M display; or type $…$ / $$…$$"));
-    mathBtn->setPopupMode(QToolButton::InstantPopup);
-    mathBtn->setAutoRaise(true);
-    auto* mathMenu = new QMenu(mathBtn);
-    mathMenu->addAction(tr("Inline Formula ($…$)"), this, [this] { edit_->insertMath(false); });
-    mathMenu->addAction(tr("Display Formula ($$…$$)"), this, [this] { edit_->insertMath(true); });
-    auto* nextLine = mathMenu->addAction(tr("Next Line of the Formula, Aligned at = (Ctrl+Enter)"), this,
-                                         [this] { edit_->nextAlignedLine(); });
-    connect(mathMenu, &QMenu::aboutToShow, this, [this, nextLine] { nextLine->setEnabled(edit_->writesFormula()); });
-    mathBtn->setMenu(mathMenu);
-    toolbar_->addWidget(mathBtn);
-    for (auto [key, display] : {std::pair{"Ctrl+M", false}, std::pair{"Ctrl+Shift+M", true}}) {
-        auto* a = new QAction(this);
-        a->setShortcut(QKeySequence(key));
-        a->setShortcutContext(Qt::WidgetWithChildrenShortcut);
-        connect(a, &QAction::triggered, this, [this, display = display] { edit_->insertMath(display); });
-        addAction(a);
-    }
-    auto* link = new QAction(this);
-    link->setShortcut(QKeySequence("Ctrl+K"));
-    link->setShortcutContext(Qt::WidgetWithChildrenShortcut);
-    connect(link, &QAction::triggered, this, [this] { insertLink(); });
-    addAction(link);
-
-    auto* colorBtn = new QToolButton(this);
-    colorBtn->setText("A");
-    colorBtn->setToolTip(tr("Text and highlight colour"));
-    colorBtn->setPopupMode(QToolButton::InstantPopup);
-    colorBtn->setAutoRaise(true);
-    auto* colorMenu = new QMenu(colorBtn);
-    for (auto& c : schema::kAnnotationColors) {
-        colorMenu->addAction(colorIcon(c.hex), tr("Text: %1").arg(c.name), this,
-                             [this, hex = QString(c.hex)] { setTextColor(QColor(hex), false); });
-    }
-    colorMenu->addSeparator();
-    for (auto& c : schema::kAnnotationColors) {
-        QColor bg(c.hex);
-        bg.setAlphaF(0.5);
-        colorMenu->addAction(colorIcon(c.hex, 14, false), tr("Highlight: %1").arg(c.name), this,
-                             [this, hex = QString(c.hex)] { setTextColor(QColor(hex), true); });
-    }
-    colorMenu->addSeparator();
-    colorMenu->addAction(tr("Clear formatting"), this, [this] {
-        auto cursor = edit_->textCursor();
-        cursor.setCharFormat(QTextCharFormat());
-        edit_->setTextCursor(cursor);
-    });
-    colorBtn->setMenu(colorMenu);
-    toolbar_->addWidget(colorBtn);
-
-    // text size of this view of the note
-    toolbar_->addSeparator();
-    auto zoomButton = [this](const QString& text, const QString& tip) {
-        auto* b = new QToolButton(this);
-        b->setText(text);
-        b->setToolTip(tip);
-        b->setAutoRaise(true);
-        b->setFocusPolicy(Qt::NoFocus);
-        toolbar_->addWidget(b);
-        return b;
-    };
-    connect(zoomButton(QString::fromUtf8("\u2212"), tr("Smaller text (Ctrl+-)")), &QToolButton::clicked, this,
-            [this] { zoomBy(-1); });
-    zoomButton_ = zoomButton({}, tr("Text size; click for the default from the preferences (Ctrl+0)"));
-    zoomButton_->setObjectName("noteZoom");
-    connect(zoomButton_, &QToolButton::clicked, this, [this] { zoomBy(0); });
-    connect(zoomButton("+", tr("Larger text (Ctrl+=)")), &QToolButton::clicked, this, [this] { zoomBy(1); });
+    buildToolbar();
     edit_->zoomBy = [this](int steps) { zoomBy(steps); };
     baseFont_ = edit_->font();
     defaultZoom_ = defaultZoom();
@@ -2235,6 +2196,279 @@ NoteEditor::NoteEditor(QWidget* parent) : QWidget(parent)
 }
 
 NoteEditor::~NoteEditor() { flush(); }
+
+// --- the toolbar ------------------------------------------------------------------------
+
+namespace {
+
+// How many columns and rows a new table has: the squares from the first one to the pointer
+class TableSquares : public QWidget {
+public:
+    std::function<void(int columns, int rows)> chosen;
+    explicit TableSquares(QWidget* parent) : QWidget(parent)
+    {
+        setMouseTracking(true);
+        setObjectName("tableSquares");
+        setAccessibleName(QObject::tr("Size of the table"));
+    }
+    QSize sizeHint() const override { return {kSide * kColumns + 2 * kRound, kSide * kRows + 2 * kRound + fontMetrics().height() + 4}; }
+
+protected:
+    static constexpr int kColumns = 7, kRows = 6, kSide = 22, kRound = 8;
+    void paintEvent(QPaintEvent*) override
+    {
+        QPainter p(this);
+        p.setRenderHint(QPainter::Antialiasing);
+        auto& c = colors();
+        for (int r = 0; r < kRows; ++r)
+            for (int k = 0; k < kColumns; ++k) {
+                const bool on = k < at_.x() && r < at_.y();
+                p.setPen(on ? c.accent : c.border);
+                p.setBrush(on ? c.tint : QColor(Qt::transparent));
+                p.drawRoundedRect(QRectF(kRound + k * kSide + 2.5, kRound + r * kSide + 2.5, kSide - 5, kSide - 5), 3, 3);
+            }
+        p.setPen(c.soft);
+        p.drawText(QRect(0, kRound + kRows * kSide, width(), height() - kRound - kRows * kSide), Qt::AlignCenter,
+                   at_.isNull() ? QObject::tr("Table") : QString::fromUtf8("%1 \u00d7 %2").arg(at_.x()).arg(at_.y()));
+    }
+    void mouseMoveEvent(QMouseEvent* e) override
+    {
+        const QPoint at(std::clamp((e->pos().x() - kRound) / kSide + 1, 1, kColumns), std::clamp((e->pos().y() - kRound) / kSide + 1, 1, kRows));
+        if (std::exchange(at_, at) != at)
+            update();
+    }
+    void leaveEvent(QEvent*) override
+    {
+        at_ = {};
+        update();
+    }
+    void mouseReleaseEvent(QMouseEvent* e) override
+    {
+        mouseMoveEvent(e);
+        if (chosen)
+            chosen(at_.x(), at_.y());
+    }
+
+private:
+    QPoint at_;
+};
+
+} // namespace
+
+void NoteEditor::buildToolbar()
+{
+    toolbar_->setObjectName("noteToolbar");
+    blockStyle_ = new QComboBox(this);
+    blockStyle_->addItems({tr("Paragraph"), tr("Heading 1"), tr("Heading 2"), tr("Heading 3")});
+    blockStyle_->setToolTip(tr("What the paragraph is (or type #, ##, ### and a space)"));
+    blockStyle_->setFocusPolicy(Qt::NoFocus);
+    connect(blockStyle_, &QComboBox::activated, this, [this](int i) { setHeading(i); });
+    toolbar_->addWidget(blockStyle_);
+
+    auto shortcutTip = [](const QString& tip, const QKeySequence& key) {
+        return key.isEmpty() ? tip : tip + " (" + key.toString(QKeySequence::NativeText) + ")";
+    };
+    // (its shortcut works in the text too, not just on the toolbar)
+    auto action = [&](const char* glyph, const QString& name, const QKeySequence& key, bool checkable, auto done) {
+        auto* a = new QAction(glyphIcon(glyph), name, this);
+        a->setToolTip(shortcutTip(name, key));
+        a->setCheckable(checkable);
+        a->setShortcut(key);
+        a->setShortcutContext(Qt::WidgetWithChildrenShortcut);
+        toolbar_->addAction(a);
+        addAction(a);
+        connect(a, &QAction::triggered, this, done);
+        return a;
+    };
+    auto format = [&](const char* glyph, const QString& name, const QKeySequence& key, auto apply) {
+        return action(glyph, name, key, true, [this, apply](bool on) {
+            if (edit_->isReadOnly())
+                return;
+            QTextCharFormat f;
+            apply(f, on);
+            edit_->mergeCurrentCharFormat(f);
+        });
+    };
+    boldAct_ = format("bold", tr("Bold"), QKeySequence::Bold, [](QTextCharFormat& f, bool on) { f.setFontWeight(on ? QFont::Bold : QFont::Normal); });
+    italicAct_ = format("italic", tr("Italic"), QKeySequence::Italic, [](QTextCharFormat& f, bool on) { f.setFontItalic(on); });
+    underlineAct_ = format("underline", tr("Underline"), QKeySequence::Underline, [](QTextCharFormat& f, bool on) { f.setFontUnderline(on); });
+    strikeAct_ = format("strike", tr("Strikethrough"), QKeySequence(), [](QTextCharFormat& f, bool on) { f.setFontStrikeOut(on); });
+    codeAct_ = action("code", tr("Code"), QKeySequence("Ctrl+E"), true, [this] { toggleCode(); });
+
+    auto menuButton = [this](const char* glyph, const QString& tip, QMenu* menu) {
+        auto* b = new QToolButton(this);
+        b->setIcon(glyphIcon(glyph));
+        b->setToolTip(tip);
+        b->setAccessibleName(tip);
+        b->setPopupMode(QToolButton::InstantPopup);
+        b->setAutoRaise(true);
+        b->setFocusPolicy(Qt::NoFocus);
+        b->setMenu(menu);
+        toolbar_->addWidget(b);
+        return b;
+    };
+    auto* colorMenu = new QMenu(this);
+    for (auto& c : schema::kAnnotationColors)
+        colorMenu->addAction(colorIcon(c.hex), tr("Text: %1").arg(c.name), this, [this, hex = QString(c.hex)] { setTextColor(QColor(hex), false); });
+    colorMenu->addSeparator();
+    for (auto& c : schema::kAnnotationColors)
+        colorMenu->addAction(colorIcon(c.hex, 14, false), tr("Highlight: %1").arg(c.name), this,
+                             [this, hex = QString(c.hex)] { setTextColor(QColor(hex), true); });
+    colorMenu->addSeparator();
+    colorMenu->addAction(tr("Clear formatting"), this, [this] {
+        auto cursor = edit_->textCursor();
+        cursor.setCharFormat(QTextCharFormat());
+        edit_->setTextCursor(cursor);
+    });
+    menuButton("colour", tr("Text and highlight colour"), colorMenu)->setObjectName("noteColour");
+
+    toolbar_->addSeparator();
+    action("contents", tr("Bulleted list"), QKeySequence("Ctrl+Shift+8"), false, [this] { toggleList(false); });
+    action("numbers", tr("Numbered list"), QKeySequence("Ctrl+Shift+7"), false, [this] { toggleList(true); });
+    action("quote", tr("Block quote"), QKeySequence("Ctrl+Shift+9"), false, [this] { toggleQuote(); });
+
+    toolbar_->addSeparator();
+    action("link", tr("Insert link"), QKeySequence("Ctrl+K"), false, [this] { insertLink(); });
+    auto* mathMenu = new QMenu(this);
+    mathMenu->addAction(tr("Inline Formula ($…$)"), this, [this] { edit_->insertMath(false); });
+    mathMenu->addAction(tr("Display Formula ($$…$$)"), this, [this] { edit_->insertMath(true); });
+    auto* nextLine = mathMenu->addAction(tr("Next Line of the Formula, Aligned at = (Ctrl+Enter)"), this, [this] { edit_->nextAlignedLine(); });
+    connect(mathMenu, &QMenu::aboutToShow, this, [this, nextLine] { nextLine->setEnabled(edit_->writesFormula()); });
+    menuButton("formula", tr("Insert formula: Ctrl+M inline, Ctrl+Shift+M display; or type $…$ / $$…$$"), mathMenu)->setObjectName("noteFormula");
+    for (auto [key, display] : {std::pair{"Ctrl+M", false}, std::pair{"Ctrl+Shift+M", true}}) {
+        auto* a = new QAction(this);
+        a->setShortcut(QKeySequence(key));
+        a->setShortcutContext(Qt::WidgetWithChildrenShortcut);
+        connect(a, &QAction::triggered, this, [this, display = display] { edit_->insertMath(display); });
+        addAction(a);
+    }
+    action("picture", tr("Insert pictures…"), QKeySequence(), false, [this] { choosePictures(); });
+    auto* tableMenu = new QMenu(this);
+    auto* squares = new TableSquares(tableMenu);
+    squares->chosen = [this, tableMenu](int columns, int rows) {
+        tableMenu->close();
+        edit_->insertTable(edit_->textCursor(), columns, rows);
+        edit_->setFocus();
+    };
+    auto* pick = new QWidgetAction(tableMenu);
+    pick->setDefaultWidget(squares);
+    tableMenu->addAction(pick);
+    menuButton("table", tr("Insert table (or type | a | b | and Enter, then | - | - |)"), tableMenu)->setObjectName("noteTable");
+
+    toolbar_->addSeparator();
+    auto* contents = new QMenu(this);
+    contents->setObjectName("noteContentsMenu");
+    connect(contents, &QMenu::aboutToShow, this, [this, contents] {
+        contents->clear();
+        auto* beside = contents->addAction(tr("Show Beside the Note When There Is Room"));
+        beside->setCheckable(true);
+        beside->setChecked(AppContext::get().config().get("/notes/outline", true).get<bool>());
+        connect(beside, &QAction::toggled, this, [this](bool on) {
+            AppContext::get().config().set("/notes/outline", on);
+            AppContext::get().config().save();
+            showOutline();
+        });
+        contents->addSeparator();
+        auto& headings = outline_->headings();
+        if (headings.empty())
+            contents->addAction(tr("No headings yet: # and a space makes one"))->setEnabled(false);
+        for (int i = 0; i < (int)headings.size(); ++i)
+            contents->addAction(QString(4 * (headings[i].level - 1), ' ') + fontMetrics().elidedText(headings[i].text, Qt::ElideRight, 360).replace('&', "&&"), this,
+                                [this, i] { outline_->go(i); });
+    });
+    menuButton("outline", tr("Contents: the note's headings"), contents)->setObjectName("noteContents");
+    action("search", tr("Find in note"), QKeySequence(), false, [this] { openFind(); })->setToolTip(tr("Find in note (Ctrl+F)"));
+
+    // text size of this view of the note
+    auto zoomButton = [this](const QString& text, const char* glyph, const QString& tip) {
+        auto* b = new QToolButton(this);
+        b->setText(text);
+        if (*glyph)
+            b->setIcon(glyphIcon(glyph));
+        b->setToolTip(tip);
+        b->setAccessibleName(tip);
+        b->setAutoRaise(true);
+        b->setFocusPolicy(Qt::NoFocus);
+        toolbar_->addWidget(b);
+        return b;
+    };
+    connect(zoomButton({}, "minus", tr("Smaller text (Ctrl+-)")), &QToolButton::clicked, this, [this] { zoomBy(-1); });
+    zoomButton_ = zoomButton("100%", "", tr("Text size; click for the default from the preferences (Ctrl+0)"));
+    zoomButton_->setObjectName("noteZoom");
+    connect(zoomButton_, &QToolButton::clicked, this, [this] { zoomBy(0); });
+    connect(zoomButton({}, "plus", tr("Larger text (Ctrl+=)")), &QToolButton::clicked, this, [this] { zoomBy(1); });
+}
+
+void NoteEditor::toggleCode()
+{
+    if (edit_->isReadOnly())
+        return;
+    auto f = edit_->currentCharFormat();
+    auto cursor = edit_->textCursor();
+    const bool on = !isCodeFormat(f);
+    QTextCharFormat change;
+    if (on) {
+        useCodeFont(change);
+        cursor.hasSelection() ? cursor.mergeCharFormat(change) : edit_->mergeCurrentCharFormat(change);
+        return;
+    }
+    // (a format's font is taken away from each piece: merging cannot)
+    if (!cursor.hasSelection()) {
+        useNoteFont(f);
+        f.setFontFixedPitch(false);
+        edit_->setCurrentCharFormat(f);
+        return;
+    }
+    std::vector<std::tuple<int, int, QTextCharFormat>> pieces;
+    const int from = cursor.selectionStart(), to = cursor.selectionEnd();
+    for (auto block = edit_->document()->findBlock(from); block.isValid() && block.position() < to; block = block.next())
+        for (auto it = block.begin(); !it.atEnd(); ++it) {
+            const auto piece = it.fragment();
+            const int a = std::max(from, piece.position()), b = std::min(to, piece.position() + piece.length());
+            if (a < b && isCodeFormat(piece.charFormat()))
+                pieces.emplace_back(a, b, piece.charFormat());
+        }
+    QTextCursor edit(edit_->document());
+    edit.beginEditBlock();
+    for (auto& [a, b, format] : pieces) {
+        useNoteFont(format);
+        format.setFontFixedPitch(false);
+        edit.setPosition(a);
+        edit.setPosition(b, QTextCursor::KeepAnchor);
+        edit.setCharFormat(format);
+    }
+    edit.endEditBlock();
+    updateToolbar();
+}
+
+void NoteEditor::choosePictures()
+{
+    if (edit_->isReadOnly())
+        return;
+    const auto files = QFileDialog::getOpenFileNames(this, tr("Insert Pictures"), {}, tr("Pictures (*.png *.jpg *.jpeg *.webp *.bmp *.gif)"));
+    QList<QImage> images;
+    for (auto& file : files)
+        if (QImage image(file); !image.isNull())
+            images << image;
+    if (!images.isEmpty())
+        edit_->insertPictures(images);
+    edit_->setFocus();
+}
+
+void NoteEditor::showOutline()
+{
+    const int least = outline_->sizeHint().width(), column = NoteTextEdit::kColumn * QFontInfo(edit_->font()).pixelSize();
+    const int wide = std::clamp((width() - column) / 2 - 30, least, least * 3 / 2);  // (as wide as is free beside the lines)
+    const bool on = outline_->headings().size() >= 3 && width() >= least + column + 40 && AppContext::get().config().get("/notes/outline", true).get<bool>();
+    outline_->setFixedWidth(wide);
+    outline_->setVisible(on);
+}
+
+void NoteEditor::resizeEvent(QResizeEvent* e)
+{
+    QWidget::resizeEvent(e);
+    showOutline();
+}
 
 // Hidden (another tab shown): what was typed is saved at once, so the same note open in the
 // tab shown now (a note's tab, the item pane, a PDF's notes) has it before anything is typed
@@ -2467,8 +2701,9 @@ void NoteEditor::display(const QString& html, bool keepPlace)
     edit_->document()->setModified(false);
     lastSerialized_ = documentToNoteHtml(edit_->document());
     auto cursor = edit_->textCursor();
-    cursor.setPosition(std::min(pos, edit_->document()->characterCount() - 1));
+    cursor.setPosition(keepPlace ? std::min(pos, edit_->document()->characterCount() - 1) : 0);
     edit_->setTextCursor(cursor);
+    edit_->verticalScrollBar()->setValue(0);  // (from its very top: the cursor alone needs no more than its line)
     if (keepPlace) {  // changed elsewhere, while being read here: it stays where it was
         edit_->verticalScrollBar()->setValue(scroll);
         if (findBar_->isVisible())
@@ -2618,7 +2853,7 @@ void NoteEditor::toggleQuote()
     QTextBlockFormat bf = cursor.blockFormat();
     bool quoted = bf.leftMargin() >= 20;
     bf.setLeftMargin(quoted ? 0 : 24);
-    bf.setRightMargin(quoted ? 0 : 12);
+    bf.setRightMargin(0);
     cursor.setBlockFormat(bf);
 }
 
@@ -2660,15 +2895,45 @@ void NoteEditor::insertLink()
 
 void NoteEditor::setTextColor(const QColor& c, bool background)
 {
-    QTextCharFormat f;
-    if (background) {
-        QColor bg = c;
-        bg.setAlphaF(0.5);
-        f.setBackground(bg);
-    } else {
-        f.setForeground(c);
+    if (edit_->isReadOnly())
+        return;
+    const auto base = edit_->palette().color(QPalette::Base);
+    auto coloured = [&](QTextCharFormat f) {
+        if (background) {
+            QColor mark = c;
+            mark.setAlphaF(0.5);
+            f.setBackground(mark);
+        } else {
+            f.clearProperty(kOriginalForegroundProperty);
+            f.setForeground(c);
+        }
+        if (!f.isAnchor())
+            showReadable(f, base);
+        return f;
+    };
+    auto cursor = edit_->textCursor();
+    if (!cursor.hasSelection()) {
+        edit_->setCurrentCharFormat(coloured(edit_->currentCharFormat()));
+        return;
     }
-    edit_->mergeCurrentCharFormat(f);
+    // each piece with what it is otherwise
+    std::vector<std::tuple<int, int, QTextCharFormat>> pieces;
+    const int from = cursor.selectionStart(), to = cursor.selectionEnd();
+    for (auto block = edit_->document()->findBlock(from); block.isValid() && block.position() < to; block = block.next())
+        for (auto it = block.begin(); !it.atEnd(); ++it) {
+            const auto piece = it.fragment();
+            const int a = std::max(from, piece.position()), b = std::min(to, piece.position() + piece.length());
+            if (a < b)
+                pieces.emplace_back(a, b, coloured(piece.charFormat()));
+        }
+    QTextCursor edit(edit_->document());
+    edit.beginEditBlock();
+    for (auto& [a, b, format] : pieces) {
+        edit.setPosition(a);
+        edit.setPosition(b, QTextCursor::KeepAnchor);
+        edit.setCharFormat(format);
+    }
+    edit.endEditBlock();
 }
 
 void NoteEditor::updateToolbar()
@@ -2680,6 +2945,7 @@ void NoteEditor::updateToolbar()
     italicAct_->setChecked(f.fontItalic());
     underlineAct_->setChecked(f.fontUnderline());
     strikeAct_->setChecked(f.fontStrikeOut());
+    codeAct_->setChecked(isCodeFormat(f));
     blockStyle_->setCurrentIndex(std::min(3, std::max(0, bf.headingLevel())));
 }
 

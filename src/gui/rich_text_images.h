@@ -6,6 +6,7 @@
 #include <QTextObjectInterface>
 
 #include <functional>
+#include <optional>
 #include <vector>
 
 class QTextBlock;
@@ -63,6 +64,13 @@ public:
     QSizeF intrinsicSize(QTextDocument* doc, int posInDocument, const QTextFormat& format) override;
     void drawObject(QPainter* painter, const QRectF& rect, QTextDocument* doc, int posInDocument,
                     const QTextFormat& format) override;
+
+    // What a formula takes of its line, over and under what the words stand on: as much as a word
+    // does, or as it needs; nothing for a picture. (For the note's layout: note_layout.h.)
+    struct OnLine {
+        qreal width = 0, ascent = 0, descent = 0;
+    };
+    std::optional<OnLine> formulaOnLine(QTextDocument* doc, int pos, const QTextFormat& format);
 
     // Where the picture at `pos` is drawn, in the document's coordinates (no room around it).
     QRectF pictureRect(QTextDocument* doc, int pos);

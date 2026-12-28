@@ -7,7 +7,7 @@ include(MicroTeX)
 include(Speaker)
 
 # From the desktop's interface: what draws or syncs without its windows
-set(_shared app_context colors comment_sign even_lines fulltext_indexer icons look math_render math_text memory new_items note_html note_text page_colors page_painter read_aloud reading_day reading_timer rich_text_images signing_in sound speaker speaker_google voice_trial sync_controller sync_texts theme
+set(_shared app_context colors comment_sign even_lines fulltext_indexer glyphs icons look math_render math_text memory new_items note_html note_layout note_marks note_text page_colors page_painter read_aloud reading_day reading_timer rich_text_images signing_in sound speaker speaker_google voice_trial sync_controller sync_texts theme
     translation reader/picture_source)
 list(TRANSFORM _shared PREPEND "${PROJECT_SOURCE_DIR}/src/gui/")
 list(TRANSFORM _shared APPEND ".cpp")
@@ -31,7 +31,6 @@ qt_add_qml_module(ournotes_mobile
         code_scanner.cpp code_scanner.h
         covers.cpp covers.h
         formula_text.cpp formula_text.h
-        glyphs.cpp glyphs.h
         item_fields.cpp
         items_model.cpp items_model.h
         keyboard.cpp keyboard.h

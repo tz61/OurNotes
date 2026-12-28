@@ -58,6 +58,7 @@ constexpr qreal kIndent = 28;  // of a list (Qt's own, 40, is much of a phone's 
 QString styleSheet()
 {
     return QString("p, ul, ol, li, pre, blockquote { margin-top: 0px; margin-bottom: %1px; }"
+                   "blockquote { margin-left: 24px; margin-right: 0px; }"
                    "h1, h2, h3, h4, h5, h6 { margin-top: %2px; margin-bottom: %1px; }")
         .arg(kBelow).arg(kAboveHeading);
 }
@@ -1093,7 +1094,7 @@ void NoteEditing::toggleQuote()
         for (auto b = doc->findBlock(c.selectionStart()); b.isValid() && b.blockNumber() <= last; b = b.next()) {
             auto bf = b.blockFormat();
             bf.setLeftMargin(on ? 24 : 0);
-            bf.setRightMargin(on ? 12 : 0);
+            bf.setRightMargin(0);
             QTextCursor(b).setBlockFormat(bf);
         }
     });

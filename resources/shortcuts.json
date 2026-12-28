@@ -55,6 +55,9 @@
     ]},
     {"title": "Notes", "keys": [
         ["Ctrl+B / Ctrl+I / Ctrl+U", "Bold, italic, underline"],
+        ["Ctrl+E", "Code"],
+        ["Ctrl+Shift+8 / Ctrl+Shift+7", "Bulleted / numbered list"],
+        ["Ctrl+Shift+9", "Quote"],
         ["Ctrl+K", "Link"],
         ["Ctrl+M / Ctrl+Shift+M", "Inline / display formula (or $…$, $$…$$)"],
         ["Ctrl+Enter", "In a formula: the next line, aligned at ="],

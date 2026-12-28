@@ -49,7 +49,7 @@ void useCodeFont(QTextCharFormat& f)
 
 // Code, in pasted rich text: fixed-width, or in a font a page names for code (Qt gives
 // <code> "monospace").
-static bool isCode(const QTextCharFormat& f)
+bool isCodeFormat(const QTextCharFormat& f)
 {
     if (f.fontFixedPitch())
         return true;
@@ -63,7 +63,9 @@ static bool isCode(const QTextCharFormat& f)
 QString noteStyleSheet()
 {
     return QStringLiteral(
-        "p, ul, ol, li, pre, blockquote, h1, h2, h3, h4, h5, h6 { margin-top: 0px; margin-bottom: 0px; }");
+        "p, ul, ol, li, pre, blockquote { margin-top: 0px; margin-bottom: 0px; }"
+        "blockquote { margin-left: 24px; margin-right: 0px; }"
+        "h1, h2, h3, h4, h5, h6 { margin-top: %1px; margin-bottom: 2px; }").arg(kHeadingRoom);
 }
 
 const QRegularExpression& latexInText()
@@ -77,10 +79,12 @@ void noParagraphSpacing(QTextDocument* doc)
 {
     for (auto block = doc->begin(); block.isValid(); block = block.next()) {
         auto bf = block.blockFormat();
-        if (bf.topMargin() == 0 && bf.bottomMargin() == 0)
+        const bool heading = bf.headingLevel() > 0;
+        const qreal above = heading ? kHeadingRoom : 0, below = heading ? 2 : 0;
+        if (bf.topMargin() == above && bf.bottomMargin() == below)
             continue;
-        bf.setTopMargin(0);
-        bf.setBottomMargin(0);
+        bf.setTopMargin(above);
+        bf.setBottomMargin(below);
         QTextCursor(block).setBlockFormat(bf);
     }
 }
@@ -107,6 +111,8 @@ void applyHeading(QTextCursor cursor, int level)
     cursor.beginEditBlock();
     QTextBlockFormat bf = cursor.blockFormat();
     bf.setHeadingLevel(level);
+    bf.setTopMargin(level ? kHeadingRoom : 0);
+    bf.setBottomMargin(level ? 2 : 0);
     cursor.setBlockFormat(bf);
     auto block = cursor.block();
     std::vector<QTextFragment> fragments;
@@ -157,7 +163,7 @@ static bool pageColor(const QColor& c)
 // normal and bold, spacing and capitals, and the colours of its text and background.
 static void asNoteText(QTextCharFormat& f, bool heading)
 {
-    if (isCode(f))
+    if (isCodeFormat(f))
         useCodeFont(f);
     else
         useNoteFont(f);
@@ -294,7 +300,7 @@ void prepareNote(QTextDocument* doc)
             auto frag = it.fragment();
             auto f = frag.charFormat();
             QString latex;
-            if (!f.isImageFormat() && isCode(f) && f.fontFamilies().toStringList() != codeFamilies()) {
+            if (!f.isImageFormat() && isCodeFormat(f) && f.fontFamilies().toStringList() != codeFamilies()) {
                 QTextCursor c(doc);
                 c.setPosition(frag.position());
                 c.setPosition(frag.position() + frag.length(), QTextCursor::KeepAnchor);
@@ -319,6 +325,49 @@ void prepareNote(QTextDocument* doc)
     markCaptions(doc);
 }
 
+// How far apart two colours are, as WCAG counts it: 1 (the same) to 21
+static qreal contrast(const QColor& a, const QColor& b)
+{
+    auto light = [](const QColor& c) {
+        auto part = [](qreal v) { return v <= 0.03928 ? v / 12.92 : std::pow((v + 0.055) / 1.055, 2.4); };
+        return 0.2126 * part(c.redF()) + 0.7152 * part(c.greenF()) + 0.0722 * part(c.blueF());
+    };
+    const qreal x = light(a) + 0.05, y = light(b) + 0.05;
+    return x > y ? x / y : y / x;
+}
+
+QColor ownColor(const QTextCharFormat& f)
+{
+    if (f.hasProperty(kOriginalForegroundProperty))
+        return f.property(kOriginalForegroundProperty).value<QColor>();
+    return f.hasProperty(QTextFormat::ForegroundBrush) ? f.foreground().color() : QColor();
+}
+
+void showReadable(QTextCharFormat& f, const QColor& base)
+{
+    const QColor own = ownColor(f);
+    QColor shown = own;
+    if (f.hasProperty(QTextFormat::BackgroundBrush) && f.background().style() != Qt::NoBrush) {
+        const QColor mark = f.background().color();
+        const qreal a = mark.alphaF();
+        const QColor ground = QColor::fromRgbF(float(mark.redF() * a + base.redF() * (1 - a)), float(mark.greenF() * a + base.greenF() * (1 - a)),
+                                               float(mark.blueF() * a + base.blueF() * (1 - a)));
+        const QColor dark("#15171c"), light("#ffffff"), words = own.isValid() ? own : base.lightness() < 128 ? light : dark;
+        if (contrast(words, ground) < 3.5)
+            shown = contrast(dark, ground) > contrast(light, ground) ? dark : light;
+    } else if (own.isValid() && unreadableOn(own, base)) {
+        shown = QColor();
+    }
+    if (shown.isValid())
+        f.setForeground(shown);
+    else
+        f.clearForeground();
+    if (shown == own)
+        f.clearProperty(kOriginalForegroundProperty);
+    else
+        f.setProperty(kOriginalForegroundProperty, own);
+}
+
 void adaptNoteColors(QTextDocument* doc, const QColor& base, const QColor& link)
 {
     struct Change {
@@ -332,30 +381,23 @@ void adaptNoteColors(QTextDocument* doc, const QColor& base, const QColor& link)
             auto f = frag.charFormat();
             if (f.isImageFormat() && !parseMathResourceName(f.toImageFormat().name(), nullptr, nullptr))
                 continue;  // pictures have no colour; formulas do
-            bool hidden = f.hasProperty(kOriginalForegroundProperty);
             if (f.isAnchor() && !f.anchorHref().isEmpty()) {
                 // a link: the palette's link colour, in this theme and back in the other (its
                 // own is neither shown nor saved, as when pasted)
-                if (!hidden && f.foreground().color() == link)
+                if (!f.hasProperty(kOriginalForegroundProperty) && f.foreground().color() == link)
                     continue;
                 f.clearProperty(kOriginalForegroundProperty);
                 f.setForeground(link);
                 changes.push_back({frag.position(), frag.position() + frag.length(), f});
                 continue;
             }
-            if (!hidden && !f.hasProperty(QTextFormat::ForegroundBrush))
+            if (!f.hasProperty(kOriginalForegroundProperty) && !f.hasProperty(QTextFormat::ForegroundBrush) &&
+                !f.hasProperty(QTextFormat::BackgroundBrush))
                 continue;
-            QColor original = hidden ? f.property(kOriginalForegroundProperty).value<QColor>() : f.foreground().color();
-            bool unreadable = unreadableOn(original, base);
-            if (unreadable && !hidden) {
-                f.setProperty(kOriginalForegroundProperty, original);
-                f.clearForeground();
-            } else if (!unreadable && hidden) {
-                f.setForeground(original);
-                f.clearProperty(kOriginalForegroundProperty);
-            } else {
+            const auto before = f;
+            showReadable(f, base);
+            if (f == before)
                 continue;
-            }
             changes.push_back({frag.position(), frag.position() + frag.length(), f});
         }
     if (changes.empty())
