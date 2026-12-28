@@ -67,7 +67,44 @@ AppPage {
             return false
         return true
     }
+    // The pen: where one reads, not at the note's end (one that is all in sight, or read to its end: there)
+    function write() {
+        const top = flick.contentY + bar.height
+        if (text.height + 48 <= flick.height - bar.height || flick.contentY + flick.height >= flick.contentHeight - 60)
+            edit(text.length)
+        else
+            edit(text.positionAt(0, top - text.y + 24))
+    }
+    function goTo(y) {  // of the text: at the page's top
+        flick.contentY = Math.max(-flick.topMargin, Math.min(text.y + y - bar.height - 6, flick.contentHeight - flick.height))
+    }
+    // --- words in it ---
+    property bool finding: false
+    property var found: []
+    property int here: -1
+    function seek(words) {
+        found = note.find(words)
+        here = -1
+        text.deselect()
+        if (found.length > 0)
+            step(1, Math.max(0, found.findIndex(f => f.y + text.y >= flick.contentY + bar.height)))
+    }
+    function step(by, first) {
+        if (found.length === 0)
+            return
+        here = first ?? (here + by + found.length) % found.length
+        const f = found[here]
+        text.select(f.from, f.to)
+        const y = text.y + f.y
+        if (y < flick.contentY + bar.height + 20 || y > flick.contentY + flick.height - Keyboard.height - 80)
+            flick.contentY = Math.max(-flick.topMargin, Math.min(y - bar.height - 90, flick.contentHeight - flick.height))
+    }
+    onFindingChanged: if (!finding) { found = []; here = -1; text.deselect() }
     function goBack() {
+        if (finding) {
+            finding = false
+            return true
+        }
         if (!note.active)
             return false
         finish()
@@ -111,9 +148,24 @@ AppPage {
             enabled: note.active
             onClicked: { text.forceActiveFocus(); text.cursorPosition = text.length; Qt.inputMethod.show() }
         }
+        // What the words stand on, or beside: a quote's line, the ground of code and of a table's head
+        Repeater {
+            model: note.marks
+            Rectangle {
+                required property var modelData
+                visible: modelData.y + modelData.height + text.y > flick.contentY - 50 && modelData.y + text.y < flick.contentY + flick.height + 50
+                x: text.x + modelData.x
+                y: text.y + modelData.y
+                width: modelData.kind === 1 ? Math.min(modelData.width, text.width + 20) : modelData.width
+                height: modelData.height
+                radius: [1.5, 9, 5, 0][modelData.kind]
+                color: [Qt.alpha(Theme.accent, 0.6), Theme.fill, Theme.fill, Qt.alpha(Theme.fill, 0.6)][modelData.kind]
+            }
+        }
         TextEdit {
             id: text
             Component.onCompleted: App.letScroll(this)
+            persistentSelection: page.finding
             objectName: "noteText"
             x: Math.max(20 + window.safeLeft, (flick.width - width) / 2)
             y: 8
@@ -158,7 +210,7 @@ AppPage {
                 required property var modelData
                 property real along: 0  // how far
                 property real from: 0
-                readonly property real most: Math.max(0, text.x + modelData.right + 20 - flick.width)
+                readonly property real most: Math.max(0, text.x + modelData.right + 20 - (box.x + box.width))
                 readonly property bool movesSideways: along > 1 || glide.running
                 readonly property real dpr: Screen.devicePixelRatio
                 function to(x) { return Math.max(0, Math.min(most, x)) }
@@ -176,16 +228,34 @@ AppPage {
                     glide.restart()
                 }
                 NumberAnimation { id: glide; target: wide; property: "along"; easing.type: Easing.OutCubic }
-                Rectangle { anchors.fill: parent; visible: wide.along > 0; color: Theme.paper }
-                ShaderEffectSource {  // the text as it is, further along; as much of it as is seen
-                    readonly property real hidden: Math.max(0, flick.contentY - wide.y)
-                    readonly property real place: wide.y + hidden - flick.contentY
-                    visible: wide.along > 0 && height > 0
-                    y: hidden + Math.round(place * wide.dpr) / wide.dpr - place  // (on whole pixels: as sharp)
-                    width: wide.width
-                    height: Math.min(wide.height, flick.contentY + flick.height - wide.y) - hidden
-                    sourceItem: visible ? text : null
-                    sourceRect: Qt.rect(Math.round(wide.along * wide.dpr) / wide.dpr - text.x, wide.modelData.y + hidden, width, height)
+                // (code always so: its lines end where its ground does)
+                readonly property bool shows: along > 0 || modelData.code
+                Rectangle { anchors.fill: parent; visible: wide.shows; color: Theme.paper }
+                Item {
+                    id: box
+                    x: wide.modelData.code ? text.x - 10 : 0
+                    width: wide.modelData.code ? text.width + 20 : wide.width
+                    height: wide.height
+                    clip: wide.modelData.code
+                    visible: wide.shows
+                    Rectangle { anchors.fill: parent; visible: wide.modelData.code; color: Theme.fill; radius: 9 }
+                    Rectangle {  // a table's head
+                        visible: !wide.modelData.code && height > 0
+                        x: text.x + wide.modelData.left - wide.along
+                        width: wide.modelData.right - wide.modelData.left
+                        height: wide.modelData.header
+                        color: Qt.alpha(Theme.fill, 0.6)
+                    }
+                    ShaderEffectSource {  // the text as it is, further along; as much of it as is seen
+                        readonly property real hidden: Math.max(0, flick.contentY - wide.y)
+                        readonly property real place: wide.y + hidden - flick.contentY
+                        visible: wide.shows && height > 0
+                        y: hidden + Math.round(place * wide.dpr) / wide.dpr - place  // (on whole pixels: as sharp)
+                        width: box.width
+                        height: Math.min(wide.height, flick.contentY + flick.height - wide.y) - hidden
+                        sourceItem: visible ? text : null
+                        sourceRect: Qt.rect(Math.round(wide.along * wide.dpr) / wide.dpr - text.x + box.x, wide.modelData.y + hidden, width, height)
+                    }
                 }
                 MouseArea {
                     anchors.fill: parent
@@ -211,7 +281,7 @@ AppPage {
         id: bar
         ground: Theme.paper
         title: page.title
-        titleShown: note.active ? 0 : Math.max(0, Math.min(1, (flick.gone - 40) / 24))
+        titleShown: note.active || page.finding ? 0 : Math.max(0, Math.min(1, (flick.gone - 40) / 24))
         raised: flick.gone > 4
         onBack: { if (note.active) page.finish(); window.leave() }
         IconButton { visible: note.active; enabled: note.canUndo; name: "undo"; label: qsTr("Undo"); focusPolicy: Qt.NoFocus; onClicked: note.undo() }
@@ -231,10 +301,11 @@ AppPage {
                 onClicked: page.finish()
             }
         }
-        IconButton { objectName: "noteEdit"; visible: !note.active && note.editable; name: "pen"; label: qsTr("Edit"); onClicked: page.edit(-1) }
+        IconButton { objectName: "noteContents"; visible: !note.active && !page.finding && note.headings.length > 2; name: "outline"; label: qsTr("Contents"); onClicked: contents.open() }
+        IconButton { objectName: "noteEdit"; visible: !note.active && !page.finding && note.editable; name: "pen"; label: qsTr("Edit"); onClicked: page.write() }
         IconButton {
             objectName: "noteMore"
-            visible: !note.active
+            visible: !note.active && !page.finding
             name: "more"
             label: qsTr("More")
             onClicked: more.open()
@@ -242,6 +313,7 @@ AppPage {
                 id: more
                 x: parent.width - width - 4
                 y: parent.height + 2
+                MenuRow { objectName: "noteFind"; menu: more; icon_: "search"; text: qsTr("Find in Note"); onClicked: { page.finding = true; findText.forceActiveFocus() } }
                 MenuRow { menu: more; icon_: "copy"; text: qsTr("Copy Text"); onClicked: { App.copy(text.getText(0, text.length)); window.say(qsTr("Copied")) } }
                 MenuRow {
                     objectName: "noteTrash"
@@ -253,6 +325,109 @@ AppPage {
                     onClicked: window.trash(note.key)
                 }
             }
+        }
+    }
+
+    Item {  // to find words, in the bar's place
+        visible: page.finding
+        parent: bar
+        anchors.fill: parent
+        anchors.topMargin: window.safeTop
+        anchors.leftMargin: window.safeLeft + 12
+        anchors.rightMargin: window.safeRight + 4
+        onVisibleChanged: if (!visible) { findText.text = ""; Qt.inputMethod.hide() }
+        SearchField {
+            id: findText
+            objectName: "noteFindText"
+            anchors.verticalCenter: parent.verticalCenter
+            width: parent.width - 132
+            hint: qsTr("Find in this note")
+            rightPadding: 42 + (howMany.text === "" ? 0 : howMany.width + 10)
+            onTypedChanged: if (page.finding) page.seek(typed)
+            onAccepted: page.step(1)
+        }
+        Text {
+            id: howMany
+            objectName: "noteFound"
+            anchors.right: findText.right
+            anchors.rightMargin: 42
+            anchors.verticalCenter: parent.verticalCenter
+            text: findText.typed === "" ? "" : page.found.length === 0 ? qsTr("None") : qsTr("%1 of %2").arg(page.here + 1).arg(page.found.length)
+            textFormat: Text.PlainText
+            color: Theme.soft
+            font.pixelSize: 13
+        }
+        Row {
+            anchors.right: parent.right
+            anchors.verticalCenter: parent.verticalCenter
+            IconButton { objectName: "noteFindPrevious"; name: "up"; label: qsTr("Previous"); enabled: page.found.length > 0; onClicked: page.step(-1) }
+            IconButton { objectName: "noteFindNext"; name: "down"; label: qsTr("Next"); enabled: page.found.length > 0; onClicked: page.step(1) }
+            IconButton { objectName: "noteFindDone"; name: "check"; label: qsTr("Done"); color: Theme.accent; onClicked: page.finding = false }
+        }
+    }
+    Sheet {  // its headings, to go to
+        id: contents
+        objectName: "noteContentsSheet"
+        title: qsTr("Contents")
+        list: headings
+        onAboutToShow: headings.look()
+        ListView {
+            id: headings
+            objectName: "noteHeadings"
+            maximumFlickVelocity: 8000  // (iOS: 2500 without it)
+            anchors.fill: parent
+            bottomMargin: window.safeBottom + 12
+            clip: true
+            model: note.headings
+            property int now: -1  // the part that is read
+            readonly property int least: note.headings.reduce((l, h) => Math.min(l, h.level), 6)
+            function look() {
+                let at = -1
+                for (let i = 0; i < note.headings.length; ++i)
+                    if (note.headings[i].y + text.y <= flick.contentY + bar.height + 60)
+                        at = i
+                now = at
+                if (at >= 0)
+                    Qt.callLater(() => positionViewAtIndex(at, ListView.Center))
+            }
+            delegate: T.AbstractButton {
+                id: entry
+                objectName: "noteHeadingRow"
+                required property var modelData
+                required property int index
+                readonly property bool here: index === headings.now
+                readonly property int depth: modelData.level - headings.least
+                width: headings.width
+                implicitHeight: Math.max(46, words.implicitHeight + 22)
+                Accessible.name: modelData.text
+                onClicked: {
+                    contents.close()
+                    page.goTo(modelData.y)
+                }
+                background: Rectangle {
+                    x: 8
+                    width: parent.width - 16
+                    height: parent.height
+                    radius: 12
+                    color: entry.here ? Theme.tint : Theme.ink
+                    opacity: entry.here ? 1 : entry.down ? 0.06 : 0
+                }
+                contentItem: Item {
+                    Text {
+                        id: words
+                        x: 20 + entry.depth * 18
+                        anchors.verticalCenter: parent.verticalCenter
+                        width: parent.width - x - 20
+                        text: entry.modelData.text
+                        textFormat: Text.PlainText
+                        wrapMode: Text.Wrap
+                        color: entry.here ? Theme.accent : entry.depth > 1 ? Theme.soft : Theme.ink
+                        font.pixelSize: entry.depth === 0 ? Theme.body : 15
+                        font.weight: entry.depth === 0 ? Font.Medium : Font.Normal
+                    }
+                }
+            }
+            T.ScrollIndicator.vertical: Slim {}
         }
     }
 

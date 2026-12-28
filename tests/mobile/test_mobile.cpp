@@ -6009,6 +6009,84 @@ TEST_CASE("notes: pictures of those named in OURNOTES_NOTES, read and written in
         }
 }
 
+TEST_CASE("a long note: its contents to go to, words found in it, and the pen where one reads")
+{
+    Rig rig;
+    std::string html = "<div data-schema-version=\"9\"><h1>Whole</h1>";
+    for (int i = 1; i <= 8; ++i) {
+        html += "<h2>Part " + std::to_string(i) + "</h2>";
+        for (int k = 0; k < 6; ++k)
+            html += "<p>Line " + std::to_string(k) + " of part " + std::to_string(i) + ", with some more words so that it is long enough for two lines.</p>";
+    }
+    html += "<blockquote><p>Said</p></blockquote><pre>a_line_of_code_that_is_much_longer_than_the_screen = is_wide(and_is_not_broken, but_moved)\nb = 1</pre><p>The needle</p></div>";
+    auto key = jstr(rig.lib.createNote(rig.library, html), "key");
+    rig.call("openNote", key);
+    REQUIRE(QTest::qWaitFor([&] { return rig.window->findChild<QQuickItem*>("noteText") && !rig.window->property("busy").toBool(); }));
+    auto* text = rig.find("noteText");
+    auto* note = rig.find("notePage")->findChild<NoteEditing*>("noteEditing");
+    auto* flick = text->parentItem()->parentItem();
+    REQUIRE(QTest::qWaitFor([&] { return note->headings().size() == 9; }));
+    auto seen = [&](qreal y) { return text->mapToScene(QPointF(0, y)).y(); };  // where a place of the text is on the screen
+
+    rig.touch("noteContents");
+    rig.waitOpened();
+    CHECK(rig.all("noteHeadingRow").size() >= 9);
+    rig.shot("note-contents");
+    rig.tap(rig.all("noteHeadingRow")[5]);
+    QTest::qWait(500);
+    const qreal part = seen(note->headings()[5].toMap()["y"].toReal());
+    CHECK(part > 40);
+    CHECK(part < 140);
+
+    // the pen: the note stays where it is, and one writes there
+    const qreal at = flick->property("contentY").toReal();
+    rig.touch("noteEdit");
+    REQUIRE(QTest::qWaitFor([&] { return note->property("active").toBool(); }));
+    QTest::qWait(300);
+    CHECK(std::abs(flick->property("contentY").toReal() - at) < 60);
+    const int cursor = text->property("cursorPosition").toInt();
+    CHECK(cursor >= note->headings()[4].toMap()["at"].toInt());
+    CHECK(cursor <= note->headings()[6].toMap()["at"].toInt());
+    rig.touch("noteDone");
+    QTest::qWait(300);
+
+    // words in it
+    rig.touch("noteMore");
+    rig.waitOpened();
+    rig.touch("noteFind");
+    REQUIRE(QTest::qWaitFor([&] { return rig.find("noteFindText") && rig.find("noteFindText")->hasActiveFocus(); }));
+    QTest::qWait(300);
+    rig.find("noteFindText")->setProperty("text", "needle");
+    REQUIRE(QTest::qWaitFor([&] { return rig.find("noteFound")->property("text") == "1 of 1"; }));
+    CHECK(text->property("selectedText") == "needle");
+    const qreal needle = seen(text->property("cursorRectangle").toRectF().y());
+    CHECK(needle > 60);
+    CHECK(needle < rig.window->height() - 40);
+    rig.shot("note-find");
+    rig.find("noteFindText")->setProperty("text", "of part");
+    REQUIRE(QTest::qWaitFor([&] { return rig.find("noteFound")->property("text").toString().endsWith("of 48"); }));
+    const auto first = rig.find("noteFound")->property("text").toString();
+    rig.touch("noteFindNext");
+    CHECK(QTest::qWaitFor([&] { return rig.find("noteFound")->property("text") != first; }));
+    rig.call("back");  // (ends the search, not the page)
+    QTest::qWait(300);
+    CHECK(rig.find("notePage"));
+    CHECK(text->property("selectedText") == "");
+    CHECK_FALSE(note->property("active").toBool());
+
+    // the code's long line is moved, in its ground
+    REQUIRE(note->wideTables().size() == 1);
+    CHECK(note->wideTables()[0].toMap()["code"].toBool());
+    flick->setProperty("contentY", flick->property("contentHeight").toReal() - flick->height());
+    QTest::qWait(200);
+    auto* wide = rig.find("wideTable");
+    const QPoint from = wide->mapToScene(QPointF(260, wide->height() / 2)).toPoint();
+    rig.shot("note-code");
+    rig.drag(from, from + QPoint(-160, 1), 12, 150);
+    CHECK(wide->property("along").toReal() > 90);
+    rig.shot("note-code-moved");
+}
+
 TEST_CASE("a table wider than the screen is moved sideways by a finger, the text around it stays; its columns are not squeezed")
 {
     Rig rig;

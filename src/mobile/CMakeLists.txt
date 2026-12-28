@@ -122,6 +122,8 @@ find_package(Qt6GuiPrivate ${Qt6_VERSION} EXACT QUIET)
 if(TARGET Qt6::GuiPrivate)
     target_link_libraries(ournotes_mobile PRIVATE Qt6::GuiPrivate)
     set_source_files_properties(setup.cpp PROPERTIES COMPILE_DEFINITIONS OURNOTES_QT_PRIVATE)
+    target_link_libraries(ournotes_mobile_shared PRIVATE Qt6::GuiPrivate)
+    set_source_files_properties("${PROJECT_SOURCE_DIR}/src/gui/note_layout.cpp" PROPERTIES COMPILE_DEFINITIONS OURNOTES_QT_PRIVATE)
 endif()
 
 # Certificate authorities (Mozilla's, as curl publishes them): a phone has none OpenSSL finds

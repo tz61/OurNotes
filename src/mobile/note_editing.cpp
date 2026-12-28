@@ -29,6 +29,8 @@
 #include "gui/even_lines.h"
 #include "gui/math_render.h"
 #include "gui/note_html.h"
+#include "gui/note_layout.h"
+#include "gui/note_marks.h"
 #include "gui/note_text.h"
 #include "gui/reader/picture_source.h"
 #include "gui/rich_text_images.h"
@@ -98,8 +100,20 @@ void NoteEditing::setTarget(QQuickItem* item)
     if (target_ == item)
         return;
     target_ = item;
-    if (auto* doc = document()) {
+    if (document()) {
         item->setProperty("font", gui::evenLines(item->property("font").value<QFont>()));
+        // a document of its own, whose lines with formulas are as high as the others
+        auto* own = new QTextDocument(this);
+        auto* images = new gui::FittedImageHandler(own);
+        images->setQuick(true);
+        images->setColorSource([this] { return gui::formulaColor(ink_); });
+        gui::useNoteLayout(own, images);
+        own->setDocumentMargin(document()->documentMargin());
+        own->setDefaultFont(document()->defaultFont());
+        own->setDefaultTextOption(document()->defaultTextOption());
+        own->setUndoRedoEnabled(document()->isUndoRedoEnabled());
+        item->property("textDocument").value<QQuickTextDocument*>()->setTextDocument(own);
+        auto* doc = document();
         item->installEventFilter(this);
         connect(doc, &QTextDocument::contentsChange, this, &NoteEditing::changed);
         connect(doc, &QTextDocument::undoCommandAdded, this, &NoteEditing::stepAdded);
@@ -109,9 +123,6 @@ void NoteEditing::setTarget(QQuickItem* item)
         connect(item, SIGNAL(selectedTextChanged()), this, SLOT(cursorMoved()));
         connect(item, &QQuickItem::widthChanged, &tables_, qOverload<>(&QTimer::start));
         connect(doc->documentLayout(), &QAbstractTextDocumentLayout::documentSizeChanged, &tables_, qOverload<>(&QTimer::start));
-        auto* images = gui::FittedImageHandler::install(doc, doc);
-        images->setQuick(true);
-        images->setColorSource([this] { return gui::formulaColor(ink_); });
         load(true);
     }
     emit targetChanged();
@@ -368,15 +379,55 @@ void NoteEditing::lookAtTables()
             const QRectF r(first.left() - in, first.top() - in, size.width(), size.height() - f.topMargin() - f.bottomMargin());
             if (r.right() <= width + 1)
                 continue;
-            wide << QVariantMap{{"y", r.top()}, {"height", r.height()}, {"right", r.right()}};
+            qreal header = 0;
+            if (f.headerRowCount() > 0 && table->rows() > 1)
+                header = doc->documentLayout()->blockBoundingRect(table->cellAt(1, 0).firstCursorPosition().block()).top() - in - r.top();
+            wide << QVariantMap{{"y", r.top()}, {"height", r.height()}, {"left", r.left()}, {"right", r.right()}, {"code", false}, {"header", header}};
             widest = std::max(widest, r.right());
         }
     }
-    if (wide == wideTables_)
+    QVariantList marks, headings;
+    for (auto& m : gui::noteMarks(doc)) {
+        marks << QVariantMap{{"kind", int(m.kind)}, {"x", m.rect.x()}, {"y", m.rect.y()}, {"width", m.rect.width()}, {"height", m.rect.height()}};
+        if (m.kind != gui::NoteMark::Code)
+            continue;
+        qreal right = 0;  // its longest line
+        for (auto b = doc->begin(); b.isValid(); b = b.next()) {
+            const auto r = doc->documentLayout()->blockBoundingRect(b);
+            if (!b.blockFormat().nonBreakableLines() || r.top() < m.rect.top() || r.bottom() > m.rect.bottom())
+                continue;
+            for (int i = 0; i < b.layout()->lineCount(); ++i)
+                right = std::max(right, r.left() + b.layout()->lineAt(i).x() + b.layout()->lineAt(i).naturalTextWidth());
+        }
+        if (right <= width + 1)
+            continue;
+        wide << QVariantMap{{"y", m.rect.top()}, {"height", m.rect.height()}, {"left", 0}, {"right", right}, {"code", true}, {"header", 0}};
+        widest = std::max(widest, right);
+    }
+    for (auto& h : gui::noteHeadings(doc))
+        headings << QVariantMap{{"level", h.level}, {"text", h.text}, {"at", h.position}, {"y", h.y}};
+    if (wide == wideTables_ && marks == marks_ && headings == headings_)
         return;
+    marks_ = marks;
+    headings_ = headings;
     wideTables_ = wide;
     widest_ = widest;
     emit tablesChanged();
+}
+
+QVariantList NoteEditing::find(const QString& words) const
+{
+    QVariantList out;
+    auto* doc = document();
+    if (!doc || words.isEmpty())
+        return out;
+    for (auto c = doc->find(words, 0); !c.isNull(); c = doc->find(words, c)) {
+        const auto block = doc->findBlock(c.selectionStart());
+        const auto line = block.layout()->lineForTextPosition(c.selectionStart() - block.position());
+        out << QVariantMap{{"from", c.selectionStart()}, {"to", c.selectionEnd()},
+                           {"y", doc->documentLayout()->blockBoundingRect(block).top() + (line.isValid() ? line.y() : 0)}};
+    }
+    return out;
 }
 
 void NoteEditing::dressTables()

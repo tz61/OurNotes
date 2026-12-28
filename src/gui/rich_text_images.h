@@ -53,6 +53,7 @@ class FittedImageHandler : public QObject, public QTextObjectInterface {
 public:
     // Installs the handler on `doc` (re-install after replacing the document layout).
     static FittedImageHandler* install(QTextDocument* doc, QObject* owner);
+    using QObject::QObject;  // (for a layout of the note's own: note_layout.h)
 
     // Colour for formulas, queried when laying out and painting (follows theme changes).
     void setColorSource(std::function<QColor()> source) { colorSource_ = std::move(source); }
@@ -79,7 +80,6 @@ public:
     void setResizing(QTextDocument* doc, int pos, qreal height);
 
 private:
-    using QObject::QObject;
     struct Geometry {
         QSizeF size;     // laid-out size
         qreal top = 0;   // math: offset of the formula inside the box

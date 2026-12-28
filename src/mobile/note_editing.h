@@ -54,8 +54,12 @@ class NoteEditing : public QObject {
     Q_PROPERTY(QString link READ link NOTIFY moved)  // that the cursor is in; empty: none
     Q_PROPERTY(bool canUndo READ canUndo NOTIFY undoable)
     Q_PROPERTY(bool canRedo READ canRedo NOTIFY undoable)
-    // Tables wider than the lines, each {y, height, right} in the text; and how far the text goes
+    // Tables, and code, wider than the lines, each {y, height, left, right, code, header: how high a
+    // table's first row is} in the text; and how far the text goes
     Q_PROPERTY(QVariantList wideTables READ wideTables NOTIFY tablesChanged)
+    // What the text stands on or beside (gui/note_marks.h): {kind, x, y, width, height}
+    Q_PROPERTY(QVariantList marks READ marks NOTIFY tablesChanged)
+    Q_PROPERTY(QVariantList headings READ headings NOTIFY tablesChanged)  // {level, text, at, y}
     Q_PROPERTY(qreal widest READ widest NOTIFY tablesChanged)
 public:
     explicit NoteEditing(QObject* parent = nullptr);
@@ -79,6 +83,10 @@ public:
 
     QVariantList wideTables() const { return wideTables_; }
     qreal widest() const { return widest_; }
+    QVariantList marks() const { return marks_; }
+    QVariantList headings() const { return headings_; }
+    // Where these words stand: {from, to}, and y in the text
+    Q_INVOKABLE QVariantList find(const QString& words) const;
     bool canUndo() const;
     bool canRedo() const;
     Q_INVOKABLE void undo();  // (not the TextEdit's own: a word typed is one step)
@@ -178,7 +186,7 @@ private:
     int typedSteps_ = -1, typedTo_ = -1;  // after what was typed last
     bool typedAway_ = false;    // (that was a deletion)
     QTimer tables_;
-    QVariantList wideTables_;
+    QVariantList wideTables_, marks_, headings_;
     qreal widest_ = 0, fittedTo_ = 0;
     QTimer saving_;
     bool unsaved_ = false;  // (saving failed: said once)
