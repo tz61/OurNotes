@@ -46,6 +46,7 @@
 #include "core/schema.h"
 #include "gui/app_context.h"
 #include "gui/common.h"
+#include "gui/even_lines.h"
 #include "gui/icons.h"
 #include "gui/math_dialog.h"
 #include "gui/math_render.h"
@@ -204,7 +205,7 @@ QTextCharFormat NoteTextEdit::sourceFormat(bool display, QTextCharFormat base) c
         copyTextColor(base, plain);
         base = plain;
     }
-    base.setFontFamilies(QStringList{QFontDatabase::systemFont(QFontDatabase::FixedFont).family()});
+    base.setFontFamilies(codeFamilies());
     QColor tint = palette().color(QPalette::Highlight);
     tint.setAlphaF(0.2);
     base.setBackground(tint);
@@ -2370,6 +2371,11 @@ void NoteEditor::setNote(int64_t libraryId, const QString& key)
     flush();
     libraryId_ = libraryId;
     key_ = key;
+    if (!evenLines_) {  // (with the first note: it takes a while, which the program's start has not)
+        evenLines_ = true;
+        baseFont_ = evenLines(baseFont_);
+        setZoom(zoom_);
+    }
     load();
 }
 

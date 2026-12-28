@@ -11,6 +11,7 @@
 #include <vector>
 
 #include "core/schema.h"
+#include "gui/even_lines.h"
 #include "gui/math_render.h"
 #include "gui/note_html.h"
 #include "gui/rich_text_images.h"
@@ -35,9 +36,14 @@ void useNoteFont(QTextCharFormat& f)
     f.clearProperty(QTextFormat::FontFamily);
 }
 
+QStringList codeFamilies()
+{
+    return evenLines(QFont(QFontDatabase::systemFont(QFontDatabase::FixedFont).family())).families();
+}
+
 void useCodeFont(QTextCharFormat& f)
 {
-    f.setFontFamilies(QStringList{QFontDatabase::systemFont(QFontDatabase::FixedFont).family()});
+    f.setFontFamilies(codeFamilies());
     f.setFontFixedPitch(true);
 }
 
@@ -288,6 +294,15 @@ void prepareNote(QTextDocument* doc)
             auto frag = it.fragment();
             auto f = frag.charFormat();
             QString latex;
+            if (!f.isImageFormat() && isCode(f) && f.fontFamilies().toStringList() != codeFamilies()) {
+                QTextCursor c(doc);
+                c.setPosition(frag.position());
+                c.setPosition(frag.position() + frag.length(), QTextCursor::KeepAnchor);
+                useCodeFont(f);  // (as `code` typed)
+                c.setCharFormat(f);
+                it = block.begin();  // (what was one may be joined with the next)
+                continue;
+            }
             if (!f.isImageFormat() || !parseMathResourceName(f.toImageFormat().name(), &latex, nullptr))
                 continue;
             if (f.verticalAlignment() == QTextCharFormat::AlignMiddle)

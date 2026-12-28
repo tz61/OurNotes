@@ -159,6 +159,8 @@ private:
     QTextCharFormat outerFormat(const QTextBlock& block, int formulaPosInBlock) const;
     void adaptColors();
 
+    void drawBullets(QPainter& p, const QRect& area) const;
+
     // pictures (note_pictures.cpp)
     void setUpPictures();
     void unpickPicture();
@@ -323,6 +325,7 @@ private:
     QAction* strikeAct_;
     QToolButton* zoomButton_;  // shows the text size, resets it
     QFont baseFont_;
+    bool evenLines_ = false;  // baseFont_ has them (see evenLines)
     int zoom_ = 100;
     int defaultZoom_ = 100;
     QTimer saveTimer_;

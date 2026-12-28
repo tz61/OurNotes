@@ -20,7 +20,9 @@ QTextCharFormat withoutLink(QTextCharFormat f);
 // three or four times as wide and whose lines are taller. Pasted text looked spread out,
 // and so did what was typed after it or after `code`.
 void useNoteFont(QTextCharFormat& f);
-// Code's font, as `code` typed makes it: the system's fixed-width one.
+// Code's font, as `code` typed makes it: the system's fixed-width one. (Its lines as high with
+// Chinese in them as without: see evenLines.)
+QStringList codeFamilies();
 void useCodeFont(QTextCharFormat& f);
 // No room around paragraphs, headings, lists, quotes or code beyond their lines' own: the
 // next paragraph is as far below as the next line of the same one (Qt puts 12 px above and

@@ -8,6 +8,7 @@ set(OURNOTES_GUI_SOURCES
     collection_tree.cpp
     colors.cpp
     connector_server.cpp
+    even_lines.cpp
     fancy_progress.cpp
     flow_layout.cpp
     formats_actions.cpp

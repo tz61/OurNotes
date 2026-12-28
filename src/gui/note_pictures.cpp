@@ -17,6 +17,8 @@
 #include <QInputMethodEvent>
 #include <QMimeData>
 #include <QPainter>
+#include <QFontMetrics>
+#include <QFontInfo>
 #include <QScrollBar>
 #include <QStyle>
 #include <QStyleOption>
@@ -505,6 +507,42 @@ void NoteTextEdit::placePictureBar()
     pictureBar_->raise();
 }
 
+// A list's bullets beside the middle of the small letters. Qt has them at half the line's height,
+// and as large as a third of it: above the words, where a line is as high as Chinese needs it.
+// (In a table, whose cells may be coloured, they stay as they are.)
+void NoteTextEdit::drawBullets(QPainter& p, const QRect& area) const
+{
+    for (auto block = cursorForPosition(area.topLeft()).block(); block.isValid(); block = block.next()) {
+        QTextCursor c(block);
+        const QRectF line = cursorRect(c);
+        if (line.top() > area.bottom())
+            break;
+        auto* list = block.textList();
+        if (!list || !block.layout()->lineCount() || block.textDirection() == Qt::RightToLeft || c.currentTable() ||
+            block.blockFormat().hasProperty(QTextFormat::BackgroundBrush))
+            continue;
+        const auto style = list->format().style();
+        if (style != QTextListFormat::ListDisc && style != QTextListFormat::ListCircle && style != QTextListFormat::ListSquare)
+            continue;
+        const auto format = block.charFormat();
+        const QFontMetrics m(format.font());
+        const double third = m.lineSpacing() / 3, middle = line.left() - m.horizontalAdvance(' ') - third / 2;
+        p.fillRect(QRectF(middle - third / 2 - 2, line.top(), third + 4, line.height()).toAlignedRect(), palette().brush(QPalette::Base));
+        const double size = std::max(4.0, QFontInfo(format.font()).pixelSize() * 0.36);
+        const QRectF bullet(middle - size / 2, line.top() + block.layout()->lineAt(0).ascent() - m.xHeight() / 2.0 - size / 2, size, size);
+        const auto ink = format.foreground().style() == Qt::NoBrush ? palette().brush(QPalette::Text) : format.foreground();
+        p.save();
+        p.setRenderHint(QPainter::Antialiasing);
+        p.setPen(style == QTextListFormat::ListCircle ? QPen(ink, 1) : QPen(Qt::NoPen));
+        p.setBrush(style == QTextListFormat::ListCircle ? QBrush(Qt::NoBrush) : ink);
+        if (style == QTextListFormat::ListSquare)
+            p.drawRect(bullet);
+        else
+            p.drawEllipse(bullet);
+        p.restore();
+    }
+}
+
 void NoteTextEdit::paintEvent(QPaintEvent* e)
 {
     if (!caretHidden_) {
@@ -537,6 +575,7 @@ void NoteTextEdit::paintEvent(QPaintEvent* e)
         document()->documentLayout()->draw(&p, context);
     }
     QPainter p(viewport());
+    drawBullets(p, e->rect());
     // where something dragged would go
     if (dropAt_ >= 0 && dropLine_ != 0) {  // on a line of its own: a bar across, under or above
         auto block = document()->findBlock(dropBlock_);

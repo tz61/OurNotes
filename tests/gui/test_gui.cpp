@@ -108,6 +108,7 @@
 #include "gui/math_text.h"
 #include "gui/note_editor.h"
 #include "gui/note_tab.h"
+#include "gui/note_text.h"
 #include "gui/note_html.h"
 #include "gui/rich_text_images.h"
 #include "gui/shortcuts_window.h"
@@ -4158,6 +4159,122 @@ TEST_CASE("notes: a list stands in as far as its numbers need, at any text size"
         edit->zoomBy(0);
         QApplication::processEvents();
         edit->grab().save(shots + "/note-lists.png");
+    }
+}
+
+TEST_CASE("notes: a line is as high with Chinese in it as without, at any text size; the letters keep their font")
+{
+    app();
+    Env env;
+    const std::string html = "<p>12/27</p>\n<p>Plan: \u590d\u4e60\u4e0bDreamZero, VICES</p>\n<p>\u4e2d\u6587</p>\n<p></p>\n"
+                             "<p><strong>Bold \u7c97</strong> <em>slanted</em></p>\n<p><a href=\"https://example.org\">(Kareer et al., 2024)</a></p>\n"
+                             "<p><code>int x;</code></p>\n<p><code>int x; // \u6574\u6570</code></p>\n<p>end</p>";
+    auto key = jstr(env.library.createNote(env.lib, html), "key");
+    NoteEditor editor;
+    editor.resize(700, 500);
+    editor.show();
+    const auto own = editor.findChild<NoteTextEdit*>()->font();
+    editor.setNote(env.lib, qs(key));
+    auto* edit = editor.findChild<NoteTextEdit*>();
+    auto* zoom = editor.findChild<QToolButton*>("noteZoom");
+    REQUIRE(zoom);
+    auto check = [&] {
+        QApplication::processEvents();
+        QSet<qreal> heights, ascents;
+        for (auto b = edit->document()->begin(); b.isValid(); b = b.next()) {
+            edit->document()->documentLayout()->blockBoundingRect(b);
+            for (int i = 0; i < b.layout()->lineCount(); ++i) {
+                heights << b.layout()->lineAt(i).height();
+                ascents << b.layout()->lineAt(i).ascent();
+            }
+        }
+        CHECK(edit->document()->blockCount() >= 8);
+        CHECK(heights.size() == 1);
+        if (ascents.size() != 1)  // (code's own font may stand a little otherwise)
+            CHECK(*std::max_element(ascents.begin(), ascents.end()) - *std::min_element(ascents.begin(), ascents.end()) < 1.5);
+    };
+    check();
+    for (int i = 0; i < 4; ++i) {
+        edit->zoomBy(1);
+        check();
+    }
+    edit->zoomBy(0);
+    // the letters are those of the font it had: as wide, drawn in the same font
+    auto now = edit->font();
+    now.setPixelSize(100);
+    auto before = own;
+    before.setPixelSize(100);
+    CHECK(QFontMetricsF(now).horizontalAdvance("Plan: DreamZero") == doctest::Approx(QFontMetricsF(before).horizontalAdvance("Plan: DreamZero")));
+    CHECK(QFontMetricsF(now).xHeight() == doctest::Approx(QFontMetricsF(before).xHeight()).epsilon(0.05));
+    auto drawnIn = [](const QFont& f) {
+        QTextLayout l("Plan", f);
+        l.beginLayout();
+        l.createLine().setLineWidth(5000);
+        l.endLayout();
+        auto runs = l.glyphRuns(-1, -1, QTextLayout::RetrieveAll);
+        return runs.isEmpty() ? QString() : runs[0].rawFont().familyName();
+    };
+    CHECK(drawnIn(now) == drawnIn(before));
+    // typed: a line of letters, and one with Chinese after it; nothing of it in the note saved
+    auto c = edit->textCursor();
+    c.movePosition(QTextCursor::End);
+    edit->setTextCursor(c);
+    QTest::keyClick(edit, Qt::Key_Return);
+    QTest::keyClicks(edit, "ACP");
+    QTest::keyClick(edit, Qt::Key_Return);
+    QInputMethodEvent typed;
+    typed.setCommitString(QString::fromUtf8("\u8fd8\u6709"));
+    QCoreApplication::sendEvent(edit, &typed);
+    check();
+    editor.flush();
+    auto saved = jstr(*env.library.item(env.lib, key), "note");
+    CHECK(saved.find("ACP") != std::string::npos);
+    CHECK(saved.find("<code>int x;</code>") != std::string::npos);
+    CHECK(saved.find("OurNotes Lines") == std::string::npos);
+    CHECK(saved.find("font-family") == std::string::npos);
+}
+
+TEST_CASE("notes: a list's bullets stand beside the middle of the small letters, at any text size")
+{
+    app();
+    Env env;
+    auto key = jstr(env.library.createNote(env.lib, "<ul><li>xxx</li><li>xxx \u4e2d\u6587</li><li>xxx</li></ul><p>xxx</p>"), "key");
+    NoteEditor editor;
+    editor.resize(500, 500);
+    editor.show();
+    editor.setNote(env.lib, qs(key));
+    auto* edit = editor.findChild<NoteTextEdit*>();
+    edit->moveCursor(QTextCursor::End);  // (the text cursor is ink, too)
+    for (int step = 0; step < 4; ++step) {
+        if (step)
+            edit->zoomBy(step == 3 ? -5 : 2);
+        QApplication::processEvents();
+        const auto image = edit->viewport()->grab().toImage().convertToFormat(QImage::Format_RGB32);
+        const double dpr = image.devicePixelRatio();
+        const auto paper = image.pixelColor(image.width() - 3, image.height() - 3);
+        // the rows with ink from one x to another
+        auto inked = [&](double x0, double x1, double y0, double y1) {
+            int top = -1, bottom = -1;
+            for (int y = int(y0 * dpr); y < int(y1 * dpr) && y < image.height(); ++y)
+                for (int x = std::max(0, int(x0 * dpr)); x < int(x1 * dpr); ++x)
+                    if (std::abs(image.pixelColor(x, y).lightness() - paper.lightness()) > 90) {
+                        top = top < 0 ? y : top;
+                        bottom = y;
+                        break;
+                    }
+            return std::pair<double, double>(top / dpr, (bottom + 1) / dpr);
+        };
+        for (auto b = edit->document()->begin(); b.isValid() && b.textList(); b = b.next()) {
+            QTextCursor c(b);
+            const QRectF line = edit->cursorRect(c);
+            c.setPosition(b.position() + 3);
+            const double end = edit->cursorRect(c).left();
+            auto bullet = inked(0, line.left() - 1, line.top(), line.bottom()), letters = inked(line.left(), end, line.top(), line.bottom());
+            REQUIRE(bullet.first >= 0);
+            REQUIRE(letters.first >= 0);
+            CHECK(std::abs((bullet.first + bullet.second) / 2 - (letters.first + letters.second) / 2) <= 1.01);
+            CHECK(bullet.second - bullet.first < (letters.second - letters.first) * 1.1 + 1);
+        }
     }
 }
 
@@ -13795,7 +13912,7 @@ TEST_CASE("notes: rich text from another program pastes in the note's own look, 
         auto f = formatOf(word);
         if (QString(word) == "code()")  // (code: in code's font, as `code` typed is)
             CHECK(f.fontFamilies().toStringList() ==
-                  QStringList{QFontDatabase::systemFont(QFontDatabase::FixedFont).family()});
+                  codeFamilies());
         else
             CHECK(!f.hasProperty(QTextFormat::FontFamilies));
         CHECK(!f.hasProperty(QTextFormat::FontPointSize));

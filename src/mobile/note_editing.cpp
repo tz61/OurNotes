@@ -26,6 +26,7 @@
 #include "core/schema.h"
 #include "gui/app_context.h"
 #include "gui/common.h"
+#include "gui/even_lines.h"
 #include "gui/math_render.h"
 #include "gui/note_html.h"
 #include "gui/note_text.h"
@@ -93,6 +94,7 @@ void NoteEditing::setTarget(QQuickItem* item)
         return;
     target_ = item;
     if (auto* doc = document()) {
+        item->setProperty("font", gui::evenLines(item->property("font").value<QFont>()));
         item->installEventFilter(this);
         connect(doc, &QTextDocument::contentsChange, this, &NoteEditing::changed);
         connect(doc, &QTextDocument::undoCommandAdded, this, &NoteEditing::stepAdded);
