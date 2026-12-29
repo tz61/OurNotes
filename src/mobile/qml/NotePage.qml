@@ -517,8 +517,8 @@ AppPage {
             }
         }
     }
-    FormulaDialog { id: formula; objectName: "formulaDialog"; onClosed: if (note.active) text.forceActiveFocus() }
-    TextDialog { id: line; onClosed: if (note.active) text.forceActiveFocus() }
+    FormulaDialog { id: formula; objectName: "formulaDialog"; after: note.active ? text : null; onClosed: if (note.active) text.forceActiveFocus() }
+    TextDialog { id: line; objectName: "lineDialog"; after: note.active ? text : null; onClosed: if (note.active) text.forceActiveFocus() }
     AskDialog {
         id: pictureMenu
         title: qsTr("Picture in the Note")

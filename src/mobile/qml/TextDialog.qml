@@ -16,6 +16,7 @@ AskDialog {
         area.text = text
         dialog.hint = hint
         dialog.done = done
+        area.focus = true  // (at once with the dialog: the keyboard stays, see AskDialog)
         open()
         area.forceActiveFocus()
         area.cursorPosition = area.length

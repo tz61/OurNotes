@@ -2468,6 +2468,58 @@ TEST_CASE("a formula's next line: a key puts its = under the one above; the note
     CHECK(noteOf(rig, key) == "<div data-schema-version=\"9\"><p>Text</p><pre class=\"math\">$$\\begin{aligned} x &amp;= a \\\\ &amp;= \\textcolor{red}{b} \\end{aligned}$$</pre></div>");
 }
 
+TEST_CASE("the keyboard stays while a note's formula or link is written, and after it")
+{
+    Rig rig;
+    auto key = jstr(rig.lib.createItem(rig.library, Json{{"itemType", "note"}, {"note", "<p>Text</p>"}}), "key");
+    rig.call("openNote", key);
+    REQUIRE(QTest::qWaitFor([&] { return rig.find("noteText") != nullptr; }));
+    QTest::qWait(500);
+    auto* text = rig.find("noteText");
+    auto* note = rig.find("notePage")->findChild<NoteEditing*>("noteEditing");
+    rig.touch("noteEdit");
+    REQUIRE(QTest::qWaitFor([&] { return text->hasActiveFocus(); }));
+    text->setProperty("cursorPosition", 4);
+    // A phone's keyboard goes down at once when what has the focus is nothing to write in
+    int without = 0;
+    QObject watch;
+    QObject::connect(qApp, &QGuiApplication::focusObjectChanged, &watch, [&](QObject* now) {
+        QInputMethodQueryEvent ask(Qt::ImEnabled);
+        if (now)
+            QCoreApplication::sendEvent(now, &ask);
+        without += !ask.value(Qt::ImEnabled).toBool();
+    });
+    auto* formula = rig.find<QObject>("formulaDialog");
+    auto* line = rig.find<QObject>("lineDialog");
+    auto over = [&](QObject* dialog, QQuickItem* source, const char* how) {
+        REQUIRE(QTest::qWaitFor([&] { return dialog->property("opened").toBool() && source->hasActiveFocus(); }));
+        QTest::qWait(300);
+        CHECK(source->hasActiveFocus());
+        QMetaObject::invokeMethod(dialog, how);
+        CHECK(text->hasActiveFocus());  // (at once, not when it has faded out)
+        REQUIRE(QTest::qWaitFor([&] { return !dialog->property("visible").toBool(); }));
+        QTest::qWait(100);
+        CHECK(text->hasActiveFocus());
+        CHECK(note->property("active").toBool());
+    };
+    for (int round = 0; round < 2; ++round) {
+        CAPTURE(round);
+        rig.touch("noteFormula");
+        auto* source = rig.find("formulaText");
+        source->setProperty("text", "a+b");
+        over(formula, source, "accept");
+        rig.touch("noteFormula");
+        over(formula, source, "reject");
+        rig.touch("noteLink");
+        over(line, rig.find("dialogText"), "reject");
+    }
+    CHECK(without == 0);
+    // what is typed next comes after the formula
+    commit(rig, "on");
+    note->save();
+    CHECK(noteOf(rig, key).find("$a+b$</span>on") != std::string::npos);
+}
+
 TEST_CASE("a note: formulas by the dialog, what is pasted, pictures, links")
 {
     Rig rig;

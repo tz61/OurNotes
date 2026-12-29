@@ -18,6 +18,7 @@ AskDialog {
         dialog.display = display
         dialog.done = done
         area.text = latex
+        area.focus = true  // (at once with the dialog: the keyboard stays, see AskDialog)
         open()
         area.forceActiveFocus()
         area.cursorPosition = area.length
@@ -198,7 +199,7 @@ AskDialog {
                 dialog.answered = true
                 if (dialog.done)
                     dialog.done("", false)
-                dialog.close()
+                dialog.leave()
             }
         }
     }

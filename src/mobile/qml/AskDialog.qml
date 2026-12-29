@@ -22,13 +22,21 @@ T.Popup {
             return
         answered = true
         accepted()
-        close()
+        leave()
     }
     function reject() {
         if (answered)
             return
         answered = true
         rejected()
+        leave()
+    }
+    // What is written in again after it. It has the focus before the dialog fades out: with
+    // nothing to write in meanwhile, a phone's keyboard went down and came up again.
+    property Item after: null
+    function leave() {
+        if (after)
+            after.forceActiveFocus()
         close()
     }
 
