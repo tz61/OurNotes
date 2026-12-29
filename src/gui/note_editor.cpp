@@ -1441,7 +1441,7 @@ void NoteTextEdit::goTo(int place)
     at.setPosition(std::min(place, document()->characterCount() - 1));
     setTextCursor(at);
     // (as if it had been there: also once the note gets its size, with a new tab)
-    stay_ = {at.position(), 1, false, document()->revision(), at.position(), verticalScrollBar()->value()};
+    stay_ = {at.position(), 0, false, document()->revision(), at.position(), verticalScrollBar()->value()};
     Staying there(this);
 }
 

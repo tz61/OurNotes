@@ -4655,8 +4655,15 @@ TEST_CASE("notes: anything done to a note, in any order: what is saved opens as 
                 break;
             }
             case 33:
-                if (pick(3)) {
-                    editor.resize(300 + pick(900), 500);
+                if (pick(4)) {  // (no edit: nothing to save, nothing to undo)
+                    const auto html = documentToNoteHtml(edit->document());
+                    const int steps = edit->document()->availableUndoSteps();
+                    if (pick(2))
+                        editor.resize(300 + pick(1300), 200 + pick(600));
+                    else
+                        editor.setZoom(std::array{50, 80, 100, 125, 200, 300}[pick(6)]);
+                    CHECK(documentToNoteHtml(edit->document()) == html);
+                    CHECK(edit->document()->availableUndoSteps() == steps);
                 } else {  // another note and back
                     editor.setNote(env.lib, qs(other));
                     editor.setNote(env.lib, qs(key));
