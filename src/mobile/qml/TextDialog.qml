@@ -22,7 +22,6 @@ AskDialog {
         area.cursorPosition = area.length
     }
     onAccepted: {
-        Qt.inputMethod.commit()  // (a word the keyboard still holds)
         if (done)
             done(area.text)
     }

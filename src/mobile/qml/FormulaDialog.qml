@@ -24,7 +24,6 @@ AskDialog {
         area.cursorPosition = area.length
     }
     onAccepted: {
-        Qt.inputMethod.commit()
         if (done)
             done(area.text, dialog.display)
     }
@@ -188,6 +187,8 @@ AskDialog {
             onChosen: index => dialog.display = index === 1
         }
         PillButton {
+            objectName: "formulaRemove"
+            focusPolicy: Qt.TabFocus
             visible: dialog.own
             width: parent.width
             kind: "danger"

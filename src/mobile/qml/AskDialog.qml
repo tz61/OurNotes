@@ -21,6 +21,7 @@ T.Popup {
         if (answered)
             return
         answered = true
+        Qt.inputMethod.commit()  // (a word the keyboard still holds)
         accepted()
         leave()
     }
@@ -133,13 +134,14 @@ T.Popup {
                 }
             }
         }
-        Row {
+        Row {  // (touched, they leave the focus where one writes: else the keyboard went down with it)
             id: answers
             width: parent.width
             anchors.bottom: parent.bottom
             spacing: 10
             PillButton {
                 objectName: "no"
+                focusPolicy: Qt.TabFocus
                 width: dialog.only ? parent.width : (parent.width - 10) / 2
                 kind: "quiet"
                 text: dialog.no
@@ -147,6 +149,7 @@ T.Popup {
             }
             PillButton {
                 objectName: "yes"
+                focusPolicy: Qt.TabFocus
                 visible: !dialog.only
                 width: (parent.width - 10) / 2
                 kind: dialog.danger ? "danger" : "main"
