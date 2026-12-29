@@ -1426,6 +1426,25 @@ NoteTextEdit::Staying::~Staying()
     s.scroll = bar->value();
 }
 
+int NoteTextEdit::place() const
+{
+    if (verticalScrollBar()->value() <= verticalScrollBar()->minimum())
+        return 0;
+    return cursorForPosition(QPoint(int(document()->documentMargin()) + 1, 1)).position();
+}
+
+void NoteTextEdit::goTo(int place)
+{
+    if (place <= 0)
+        return;
+    QTextCursor at(document());
+    at.setPosition(std::min(place, document()->characterCount() - 1));
+    setTextCursor(at);
+    // (as if it had been there: also once the note gets its size, with a new tab)
+    stay_ = {at.position(), 1, false, document()->revision(), at.position(), verticalScrollBar()->value()};
+    Staying there(this);
+}
+
 void NoteTextEdit::keyPressEvent(QKeyEvent* e)
 {
     struct EndStep {  // (text typed at pictures: see pictureKey, rowKey)

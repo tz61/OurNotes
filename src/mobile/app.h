@@ -67,7 +67,7 @@ class App : public QObject {
     Q_PROPERTY(QVariantList readAloudSpeeds READ readAloudSpeeds CONSTANT)  // to choose from
     Q_PROPERTY(bool penOnly READ penOnly WRITE setPenOnly NOTIFY settingsChanged)
     Q_PROPERTY(int appearance READ appearance WRITE setAppearance NOTIFY settingsChanged)  // 0 the system's, 1 light, 2 dark, 3 HUD
-    Q_PROPERTY(QVariantList recent READ recent NOTIFY recentChanged)  // the PDFs read last
+    Q_PROPERTY(QVariantList recent READ recent NOTIFY recentChanged)  // what was read last
     Q_PROPERTY(QString readToday READ readToday NOTIFY readingChanged)  // "23 min", on every device; empty: nothing yet
     Q_PROPERTY(bool countsReading READ countsReading WRITE setCountsReading NOTIFY settingsChanged)
     Q_PROPERTY(QString version READ version CONSTANT)
@@ -110,8 +110,10 @@ public:
     Q_INVOKABLE QVariantMap whereTo(const QString& link) const;
     Q_INVOKABLE QString linkThatCame();  // from another app (LinkInbox), once; empty: none
     Q_INVOKABLE QString cover(const QString& pdf) const;  // its first page, small; empty: not here
-    // A PDF is read: at `page` of `pages`. {key, title, subtitle, cover, progress} of each in `recent`.
+    // A PDF is read: at `page` of `pages`. {key, title, subtitle, note, words, at, cover, progress}
+    // of each in `recent` (gui/recent_reading.h).
     Q_INVOKABLE void reading(const QString& pdf, int page, int pages);
+    Q_INVOKABLE void readingNote(const QString& note, int at);  // one under no item: so far down
     QVariantList recent() const;
     // The PDF in front now, for the time it is read; empty: none.
     Q_INVOKABLE void readNow(const QString& key, const QString& title);

@@ -47,6 +47,7 @@
 #include "gui/app_context.h"
 #include "gui/collection_tree.h"
 #include "gui/common.h"
+#include "gui/continue_reading.h"
 #include "gui/connector_server.h"
 #include "gui/update_check.h"
 #include "gui/formats_actions.h"
@@ -269,6 +270,7 @@ MainWindow::MainWindow()
         followShownTab();
         updateTabActions();
         reading_->activity();
+        rememberRead();
     });
     connect(tabs_, &QTabWidget::currentChanged, this, [this](int i) {
         if (passingTabs_) {
@@ -279,6 +281,7 @@ MainWindow::MainWindow()
         }
         updateTabActions();
         reading_->activity();  // another PDF, or none
+        rememberRead();
     });
     tabTitlesTimer_.setSingleShot(true);
     tabTitlesTimer_.setInterval(50);
@@ -290,6 +293,16 @@ MainWindow::MainWindow()
             });
     connect(library_, &LibraryView::openAttachmentRequested, this,
             [this](qint64 lib, const QString& key) { openAttachment(lib, key); });
+    connect(library_, &LibraryView::continueRequested, this, [this](qint64 lib, const QString& key) {
+        const bool open = findTab(lib, key) >= 0;  // (as it is there)
+        int at = 0;
+        for (auto& r : library_->continueReading()->read())
+            if (r.key == ss(key))
+                at = r.at;
+        openAttachment(lib, key);
+        if (auto* n = qobject_cast<NoteTab*>(tabs_->currentWidget()); n && !open && n->noteKey() == key)
+            n->editor()->goTo(at);
+    });
     connect(library_, &LibraryView::exportRequested, this, &MainWindow::exportItems);
     connect(library_, &LibraryView::bibliographyRequested, this, &MainWindow::createBibliography);
     connect(library_, &LibraryView::retrieveMetadataRequested, this,
@@ -621,6 +634,20 @@ void MainWindow::followShownTab()
     else if (auto left = std::exchange(shownItem_, std::nullopt); left && tabs_->currentIndex() == 0)
         library_->returnTo(left->first, left->second);
     nameArticle();
+}
+
+void MainWindow::rememberRead()
+{
+    const auto shortest = property("shortestRead");  // (a test's)
+    if (auto* left = readTab_.data(); left && readSince_.elapsed() >= (shortest.isValid() ? shortest.toInt() : 1000 * ReadingTimer::kShortestSeconds)) {
+        if (auto* r = qobject_cast<ReaderTab*>(left); r && r->view()->pageCount() > 0)
+            rememberPdf(ContinueReading::kList, r->libraryId(), ss(r->attachmentKey()), r->view()->currentPage(), r->view()->pageCount());
+        else if (auto* n = qobject_cast<NoteTab*>(left))
+            rememberNote(ContinueReading::kList, n->libraryId(), ss(n->noteKey()), n->editor()->place());
+        library_->continueReading()->refresh();
+    }
+    readTab_ = tabs_->currentWidget();
+    readSince_.start();
 }
 
 void MainWindow::showLibrary()
@@ -1353,6 +1380,8 @@ void MainWindow::shutDown()
     if (shutDown_)
         return;
     shutDown_ = true;
+    rememberRead();  // (the tab in front)
+    readTab_.clear();
     reading_->stop();  // (the session going on written)
     reading_->target = {};  // (nor one begun as the tabs close)
     auto& cfg = AppContext::get().config();

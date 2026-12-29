@@ -336,7 +336,8 @@ AppPage {
                                 width: 104
                                 height: 200
                                 Accessible.name: modelData.title
-                                onClicked: window.openPdf(modelData.key)
+                                objectName: modelData.note ? "recentNote" : "recentPdf"
+                                onClicked: modelData.note ? window.openNoteAt(modelData.key, modelData.at) : window.openPdf(modelData.key)
                                 contentItem: Item {
                                     scale: card.down ? 0.97 : 1
                                     Behavior on scale { NumberAnimation { duration: Theme.quick } }
@@ -352,7 +353,9 @@ AppPage {
                                         width: 104
                                         height: 138
                                         source: card.modelData.cover
-                                        kind: "pdf"
+                                        kind: card.modelData.note ? "note" : "pdf"
+                                        words: card.modelData.note ? card.modelData.words : ""
+                                        heading: card.modelData.title
                                     }
                                     Rectangle {
                                         visible: card.modelData.progress >= 0

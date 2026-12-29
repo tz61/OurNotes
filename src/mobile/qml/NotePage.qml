@@ -40,7 +40,13 @@ AppPage {
     // the time it is read, or written
     readonly property bool inFront: note.key !== "" && T.StackView.status === T.StackView.Active
     onInFrontChanged: App.readNow(inFront ? note.key : "", inFront ? App.noteTitle(note.key) : "")
-    Component.onDestruction: if (inFront) App.readNow("", "")
+    // where it is read, for the library's "Continue Reading"
+    function remember() { if (note.key !== "") App.readingNote(note.key, Math.round(flick.gone)) }
+    Component.onDestruction: { remember(); if (inFront) App.readNow("", "") }
+    Connections {
+        target: Application
+        function onStateChanged() { if (Application.state !== Qt.ApplicationActive) page.remember() }
+    }
     function edit(at) {
         note.active = true
         text.forceActiveFocus()
@@ -127,6 +133,19 @@ AppPage {
         onContentWidthChanged: if (contentWidth === width) contentX = 0
         contentHeight: Math.max(text.height + 48 + (note.active ? 0 : window.safeBottom), height - topMargin)
         readonly property real gone: contentY + topMargin
+        // The screen turned, its lines are longer or shorter: what was at the top stays there
+        property int topAt: 0
+        property real topWidth: -1  // (the width it was that with)
+        onContentYChanged: if (text.width === topWidth) topAt = contentY + topMargin > 1 ? text.positionAt(0, contentY + bar.height + 8 - text.y) : 0
+        function turned() {
+            const width = text.width, at = topAt
+            if (topWidth === width)
+                return
+            if (topWidth > 0 && width > 0 && at > 0)
+                page.goTo(text.positionToRectangle(at).y)
+            topWidth = width
+            topAt = at
+        }
         onHeightChanged: if (note.active) follow()  // (the keyboard came)
         function come(at, along) {  // written in at a place of a table that was moved so far
             page.edit(at)
@@ -173,6 +192,7 @@ AppPage {
             y: 8
             width: Math.min(flick.width - 40 - window.safeLeft - window.safeRight, 700)
             readOnly: !note.active
+            onWidthChanged: Qt.callLater(flick.turned)
             textFormat: TextEdit.RichText
             wrapMode: TextEdit.Wrap
             color: Theme.ink

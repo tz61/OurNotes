@@ -80,6 +80,8 @@ public:
     private:
         NoteTextEdit* edit_;
     };
+    int place() const;     // (see NoteEditor)
+    void goTo(int place);
     // True while the editor adjusts the document itself (not a user edit).
     bool isInternalEdit() const { return internal_ > 0; }
 
@@ -365,6 +367,10 @@ public:
     void flush();
     void appendHtml(const QString& html);
     void focusEditor();
+    // How far down one is: a place in its text, at the top; 0 at its beginning. And there again,
+    // with the text cursor.
+    int place() const { return edit_->place(); }
+    void goTo(int place) { edit_->goTo(place); }
     // Text size, in percent of the interface's (the stored note is not changed); it
     // starts at the default from the preferences.
     int zoom() const { return zoom_; }

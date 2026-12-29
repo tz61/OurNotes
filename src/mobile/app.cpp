@@ -37,6 +37,7 @@
 #include "gui/math_render.h"
 #include "gui/note_html.h"
 #include "gui/read_aloud.h"
+#include "gui/recent_reading.h"
 #include "gui/rich_text_images.h"
 #include "gui/signing_in.h"
 #include "gui/theme.h"
@@ -549,24 +550,17 @@ QString App::cover(const QString& pdf) const
     return d && jstr(*d, "contentType") == "application/pdf" ? Covers::url(pdf, lib.attachmentFile(libraryId_, *d)) : QString();
 }
 
-namespace {
-constexpr size_t kRecent = 12;
-constexpr int kRecentDays = 30;
-
-} // namespace
+static constexpr const char* kRecent = "/mobile/recent";
 
 void App::reading(const QString& pdf, int page, int pages)
 {
-    auto& config = AppContext::get().config();
-    auto all = config.get("/mobile/recent", Json::array());
-    Json now = Json::array({Json{{"library", libraryId_}, {"key", ss(pdf)}, {"page", page}, {"pages", pages},
-                                 {"time", (int64_t)QDateTime::currentSecsSinceEpoch()}}});
-    if (all.is_array())
-        for (auto& r : all)
-            if (now.size() < kRecent && r.is_object() && (jstr(r, "key") != ss(pdf) || jint(r, "library") != libraryId_))
-                now.push_back(r);
-    config.set("/mobile/recent", now);
-    config.save();
+    gui::rememberPdf(kRecent, libraryId_, ss(pdf), page, pages);
+    emit recentChanged();
+}
+
+void App::readingNote(const QString& note, int at)
+{
+    gui::rememberNote(kRecent, libraryId_, ss(note), at);
     emit recentChanged();
 }
 
@@ -574,66 +568,16 @@ void App::reading(const QString& pdf, int page, int pages)
 // last first.
 QVariantList App::recent() const
 {
-    auto& lib = AppContext::get().library();
-    struct Read {
-        std::string key;
-        int64_t time = 0;
-        int page = -1, pages = 0;
-    };
-    std::vector<Read> read;
-    auto of = [&](const std::string& key) -> Read& {
-        for (auto& r : read)
-            if (r.key == key)
-                return r;
-        read.push_back({key});
-        return read.back();
-    };
-    auto here = AppContext::get().config().get("/mobile/recent", Json::array());
-    if (here.is_array())
-        for (auto& r : here)
-            if (r.is_object() && jint(r, "library") == libraryId_) {
-                auto& e = of(jstr(r, "key"));
-                e.time = jint(r, "time");
-                e.page = (int)jint(r, "page");
-                e.pages = (int)jint(r, "pages");
-            }
-    auto info = lib.library(libraryId_);
-    if (auto log = readingLogLibrary(lib); log && info) {
-        auto today = QDate::currentDate();
-        for (auto& s : readingSessions(lib, *log, gui::readingDay(today.addDays(-kRecentDays)), gui::readingDay(today)))
-            if (s.library == info->uid && !s.note) {
-                auto& e = of(s.attachment);
-                e.time = std::max(e.time, s.end);
-            }
-    }
-    std::stable_sort(read.begin(), read.end(), [](const Read& a, const Read& b) { return a.time > b.time; });
-
     QVariantList out;
-    for (auto& r : read) {
-        if (out.size() >= (int)kRecent)
-            break;
-        auto pdf = lib.item(libraryId_, r.key);
-        if (!pdf || jbool(*pdf, "deleted") || jint(*pdf, "deleted") || jstr(*pdf, "contentType") != "application/pdf")
-            continue;
-        auto parent = lib.item(libraryId_, jstr(*pdf, "parentItem"));
-        if (parent && (jbool(*parent, "deleted") || jint(*parent, "deleted")))
-            continue;
-        auto& d = parent ? *parent : *pdf;
-        QString by;
-        for (auto& c : d.value("creators", Json::array())) {
-            by = jqs(c, "name").isEmpty() ? jqs(c, "lastName") : jqs(c, "name");
-            break;
-        }
-        // (read further elsewhere: the page there)
-        if (auto shared = lib.setting(libraryId_, "lastPageIndex_" + r.key); shared.is_number_integer())
-            r.page = shared.get<int>();
+    for (auto& r : gui::recentlyRead(kRecent, libraryId_))
         out << QVariantMap{{"key", qs(r.key)},
-                           {"title", jqs(d, "title")},
-                           {"subtitle", by},
-                           {"cover", Covers::url(qs(r.key), lib.attachmentFile(libraryId_, *pdf))},
-                           // (-1: how many pages it has is not known here)
-                           {"progress", r.pages > 1 ? std::clamp(double(r.page) / (r.pages - 1), 0.0, 1.0) : r.pages == 1 ? 1.0 : -1.0}};
-    }
+                           {"title", r.title},
+                           {"subtitle", r.by},
+                           {"note", r.note},
+                           {"words", r.words},
+                           {"at", r.at},
+                           {"cover", r.note ? QString() : Covers::url(qs(r.key), r.file)},
+                           {"progress", r.progress()}};  // (-1: how many pages it has is not known here)
     return out;
 }
 

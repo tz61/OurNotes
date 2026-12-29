@@ -17,6 +17,7 @@ class QTreeView;
 namespace on::gui {
 
 class CollectionTree;
+class ContinueReading;
 class SearchField;
 class ItemPane;
 class TagSelector;
@@ -40,6 +41,7 @@ public:
     void addTool(QWidget* tool);
     QTreeView* itemsView() const { return items_; }
     CollectionTree* collectionTree() const { return tree_; }
+    ContinueReading* continueReading() const { return recent_; }
     QByteArray saveState() const;  // layout: splitters and columns
     void restoreState(const QByteArray& state);
     void firstLayout(int width);  // nothing to restore: the window is as wide as this
@@ -69,6 +71,7 @@ public:
 
 signals:
     void openAttachmentRequested(qint64 libraryId, const QString& key);
+    void continueRequested(qint64 libraryId, const QString& key);  // a PDF or a note, where it was left
     void exportRequested(const Scope& scope, const QStringList& keys);
     void bibliographyRequested(const Scope& scope, const QStringList& keys);
     void retrieveMetadataRequested(qint64 libraryId, const QStringList& keys);
@@ -96,8 +99,10 @@ private:
     void selectKeys(const QStringList& keys, const QString& current);
     void fitColumns();
     void updateBandBackground();
+    void placeRecent();  // over the whole library's list, not over a collection's or what is found
 
     CollectionTree* tree_;
+    ContinueReading* recent_;
     TagSelector* tags_;
     SearchField* search_;
     QComboBox* searchMode_;

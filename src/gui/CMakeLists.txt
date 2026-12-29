@@ -8,6 +8,8 @@ set(OURNOTES_GUI_SOURCES
     collection_tree.cpp
     colors.cpp
     connector_server.cpp
+    continue_reading.cpp
+    cover_image.cpp
     even_lines.cpp
     fancy_progress.cpp
     flow_layout.cpp
@@ -44,6 +46,7 @@ set(OURNOTES_GUI_SOURCES
     reading_day.cpp
     reading_timer.cpp
     reading_window.cpp
+    recent_reading.cpp
     shift_wheel.cpp
     shortcuts_window.cpp
     search_field.cpp

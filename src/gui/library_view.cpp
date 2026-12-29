@@ -30,6 +30,7 @@
 #include "gui/app_context.h"
 #include "gui/collection_tree.h"
 #include "gui/common.h"
+#include "gui/continue_reading.h"
 #include "gui/even_rows.h"
 #include "gui/icons.h"
 #include "gui/item_pane.h"
@@ -235,6 +236,8 @@ LibraryView::LibraryView(QWidget* parent) : QWidget(parent)
     paneToggle_->setToolTip(tr("Show or hide the item pane"));
     searchRow->addWidget(paneToggle_);
     mv->addLayout(searchRow);
+    recent_ = new ContinueReading(middle);
+    mv->addWidget(recent_);
 
     model_ = new ItemsModel(this);
     auto* view = new ItemsTreeView(middle);
@@ -456,7 +459,12 @@ LibraryView::LibraryView(QWidget* parent) : QWidget(parent)
                     reloadTimer_.start();
             });
 
+    connect(model_, &QAbstractItemModel::modelReset, this, &LibraryView::placeRecent);
+    connect(recent_, &ContinueReading::openRequested, this, &LibraryView::continueRequested);
+    connect(recent_, &ContinueReading::showRequested, this, [this](qint64 lib, const QString& key) { selectItem(key, lib); });
+
     tree_->reload();
+    placeRecent();
 
     bandTimer_.setSingleShot(true);
     connect(&bandTimer_, &QTimer::timeout, this, &LibraryView::updateBandBackground);
@@ -465,6 +473,12 @@ LibraryView::LibraryView(QWidget* parent) : QWidget(parent)
 }
 
 Scope LibraryView::scope() const { return model_->scope(); }
+
+void LibraryView::placeRecent()
+{
+    const auto s = scope();
+    recent_->showFor(s.kind == ScopeKind::Library && s.libraryId && !model_->isSearching() ? std::optional(s.libraryId) : std::nullopt);
+}
 
 void LibraryView::onScopeChanged(const Scope& s)
 {

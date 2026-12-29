@@ -93,6 +93,7 @@
 #include "gui/close_shortcut.h"
 #include "gui/collection_tree.h"
 #include "gui/common.h"
+#include "gui/continue_reading.h"
 #include "gui/connector_server.h"
 #include "gui/fancy_progress.h"
 #include "gui/flow_layout.h"
@@ -17614,4 +17615,140 @@ TEST_CASE("notes: the text zoomed, or the window made wider or narrower, what on
         note.setZoom(100);
         CHECK(std::abs(top(two) - 4) <= 1);
     }
+}
+
+TEST_CASE("library: Continue Reading has what was read last, PDFs and notes of their own, and opens it where it was left")
+{
+    Shelf shelf;
+    auto& lib = shelf.env.library;
+    writeManyPagesPdf(shelf.tmp.path / "long.pdf", 9);
+    const auto longPaper = shelf.add("A long paper", {}, Json::object());
+    const auto longPdf = jstr(lib.importAttachment(shelf.env.lib, shelf.tmp.path / "long.pdf", longPaper), "key");
+    const auto under = jstr(lib.createNote(shelf.env.lib, "<p>On the paper</p>", longPaper), "key");
+    const auto own = jstr(lib.createNote(shelf.env.lib, longNote()), "key");
+    MainWindow window;
+    window.setProperty("shortestRead", 0);
+    window.resize(1400, 800);
+    window.show();
+    QApplication::processEvents();
+    auto* tabs = window.findChild<QTabWidget*>("mainTabs");
+    auto* library = window.findChild<LibraryView*>();
+    auto* recent = library->continueReading();
+    auto* cards = recent->findChild<QListWidget*>("continueReadingCards");
+    auto keys = [&] {
+        std::string out;
+        for (auto& r : recent->read())
+            out += (out.empty() ? "" : " ") + r.key;
+        return out;
+    };
+    auto click = [&](int row) {
+        QTest::mouseClick(cards->viewport(), Qt::LeftButton, {}, cards->visualItemRect(cards->item(row)).center());
+        QTest::qWait(30);
+    };
+    library->collectionTree()->selectScope({shelf.env.lib, ScopeKind::Library, {}});
+    CHECK_FALSE(recent->isVisible());  // (nothing read yet)
+
+    window.openAttachment(shelf.env.lib, qs(longPdf), 3);
+    REQUIRE(QTest::qWaitFor([&] { return window.findChild<ReaderTab*>() && window.findChild<ReaderTab*>()->view()->currentPage() == 3; }));
+    tabs->setCurrentIndex(0);
+    CHECK(recent->isVisible());  // (at once)
+    CHECK(keys() == longPdf);
+    CHECK(cards->count() == 1);
+    CHECK(recent->about(0) == QString::fromUtf8("Kareer and Xu \u00b7 page 4 of 9"));
+    CHECK(recent->read()[0].title == "A long paper");
+    // a note under no item, scrolled; one under the paper is the paper's
+    window.openNote(shelf.env.lib, qs(own));
+    auto* note = window.findChild<NoteTab*>()->editor();
+    QTest::qWait(50);
+    auto* bar = note->findChild<NoteTextEdit*>()->verticalScrollBar();
+    bar->setValue(1500);
+    const int place = note->place();
+    CHECK(place > 100);
+    window.openNote(shelf.env.lib, qs(under));
+    tabs->setCurrentIndex(0);
+    CHECK(keys() == own + " " + longPdf);
+    CHECK(recent->about(0) == QString::fromUtf8("Note \u00b7 today"));
+    CHECK(recent->read()[0].title == "1 Part");
+    CHECK(recent->read()[0].words.startsWith("1.1"));
+    // its tab is gone to, or, closed, opened there again
+    click(0);
+    CHECK(tabs->currentWidget() == note->parentWidget());
+    CHECK(bar->value() == 1500);
+    emit tabs->tabCloseRequested(tabs->currentIndex());
+    tabs->setCurrentIndex(0);
+    QTest::qWait(20);
+    click(0);
+    auto* again = qobject_cast<NoteTab*>(tabs->currentWidget());
+    REQUIRE(again);
+    REQUIRE(again->noteKey() == qs(own));
+    CHECK(again->editor()->place() == place);
+    QTest::qWait(100);
+    CHECK(again->editor()->place() == place);
+    CHECK(std::abs(again->editor()->findChild<NoteTextEdit*>()->verticalScrollBar()->value() - 1500) < 30);
+    tabs->setCurrentIndex(0);
+    click(1);
+    REQUIRE(qobject_cast<ReaderTab*>(tabs->currentWidget()));
+    CHECK(qobject_cast<ReaderTab*>(tabs->currentWidget())->view()->currentPage() == 3);
+    tabs->setCurrentIndex(0);
+    CHECK(keys() == longPdf + " " + own);
+    // its cover comes
+    REQUIRE(QTest::qWaitFor([&] { return !recent->cover(0, {40, 53}).isNull(); }));
+    if (qEnvironmentVariableIsSet("OURNOTES_SHOTS"))
+        window.grab().save(qEnvironmentVariable("OURNOTES_SHOTS") + "/continue-reading.png");
+
+    // read on another device: known by the time it was read there, and its pages with its cover
+    ReadingSession there;
+    there.start = QDateTime::currentSecsSinceEpoch() + 100;
+    there.end = there.start + 60;
+    there.library = lib.library(shelf.env.lib)->uid;
+    there.attachment = there.item = shelf.pdf;
+    recordReadingSession(lib, shelf.env.lib, readingDay(QDate::currentDate()), "PHONE", "Phone", there);
+    lib.setSetting(shelf.env.lib, "lastPageIndex_" + shelf.pdf, 0);
+    REQUIRE(QTest::qWaitFor([&] { return keys() == shelf.pdf + " " + longPdf + " " + own; }));
+    REQUIRE(QTest::qWaitFor([&] { return recent->pages(0) > 0; }));
+    CHECK(recent->about(0) == QString("Kareer and Xu \u00b7 page 1 of %1").arg(recent->pages(0)));
+    CHECK(recent->read()[0].pages == 0);
+
+    // over the whole library alone
+    library->collectionTree()->selectScope({shelf.env.lib, ScopeKind::Collection, shelf.first});
+    CHECK_FALSE(recent->isVisible());
+    library->collectionTree()->selectScope({shelf.env.lib, ScopeKind::Library, {}});
+    CHECK(recent->isVisible());
+    auto* search = library->findChild<QLineEdit*>("librarySearch");
+    search->setText("paper");
+    CHECK(QTest::qWaitFor([&] { return !recent->isVisible(); }));
+    search->clear();
+    CHECK(QTest::qWaitFor([&] { return recent->isVisible(); }));
+    // folded, and as it was left the next time
+    auto* heading = recent->findChild<QAbstractButton*>("continueReadingHeading");
+    const int high = recent->height();
+    heading->click();
+    CHECK_FALSE(cards->isVisible());
+    CHECK(QTest::qWaitFor([&] { return recent->height() < high; }));
+    CHECK(recent->isVisible());
+    CHECK(recent->height() < high / 3);
+    CHECK(shelf.env.config.get("/ui/continueReadingFolded", false) == Json(true));
+    ContinueReading next;
+    CHECK_FALSE(next.findChild<QAbstractButton*>("continueReadingHeading")->isChecked());
+    heading->click();
+    CHECK(cards->isVisible());
+    // deleted: not in it any more
+    lib.trashItems(shelf.env.lib, {own}, true);
+    CHECK(QTest::qWaitFor([&] { return keys() == shelf.pdf + " " + longPdf; }));
+}
+
+TEST_CASE("library: a tab only passed by is not in Continue Reading")
+{
+    Shelf shelf;
+    MainWindow window;
+    window.resize(1200, 800);
+    window.show();
+    QApplication::processEvents();
+    window.openNote(shelf.env.lib, qs(shelf.note));
+    QTest::qWait(30);
+    window.findChild<QTabWidget*>("mainTabs")->setCurrentIndex(0);
+    auto* recent = window.findChild<ContinueReading*>();
+    recent->refresh();
+    CHECK(recent->read().empty());
+    CHECK_FALSE(recent->isVisible());
 }

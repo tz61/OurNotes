@@ -2495,7 +2495,20 @@ TEST_CASE("the keyboard stays while a note's formula or link is written, and aft
         REQUIRE(QTest::qWaitFor([&] { return dialog->property("opened").toBool() && source->hasActiveFocus(); }));
         QTest::qWait(300);
         CHECK(source->hasActiveFocus());
-        QMetaObject::invokeMethod(dialog, how);
+        // its button, by a finger: pressed, it leaves the focus where it is
+        auto* button = [&] {
+            QQuickItem* found = nullptr;
+            for (auto* b : rig.all(how))
+                if (!found || dialog->findChildren<QObject*>(how).contains(b))
+                    found = b;
+            return found;
+        }();
+        REQUIRE(button);
+        const auto at = rig.middle(button);
+        QTest::touchEvent(rig.window, rig.finger).press(++touchId, at, rig.window);
+        QTest::qWait(60);
+        CHECK(source->hasActiveFocus());
+        QTest::touchEvent(rig.window, rig.finger).release(touchId, at, rig.window);
         CHECK(text->hasActiveFocus());  // (at once, not when it has faded out)
         REQUIRE(QTest::qWaitFor([&] { return !dialog->property("visible").toBool(); }));
         QTest::qWait(100);
@@ -2507,11 +2520,11 @@ TEST_CASE("the keyboard stays while a note's formula or link is written, and aft
         rig.touch("noteFormula");
         auto* source = rig.find("formulaText");
         source->setProperty("text", "a+b");
-        over(formula, source, "accept");
+        over(formula, source, "yes");
         rig.touch("noteFormula");
-        over(formula, source, "reject");
+        over(formula, source, "no");
         rig.touch("noteLink");
-        over(line, rig.find("dialogText"), "reject");
+        over(line, rig.find("dialogText"), "no");
     }
     CHECK(without == 0);
     // what is typed next comes after the formula
@@ -6523,7 +6536,107 @@ TEST_CASE("the time a note is read or written is counted, as its paper's where i
     CHECK(log[0].seconds() == 70);
     CHECK(log[1].note);
     CHECK(log[1].item == log[1].attachment);
-    CHECK(rig.app->recent().isEmpty());  // (PDFs alone)
+    // the one under no item can be gone on with; the paper's is read with its paper
+    REQUIRE(rig.app->recent().size() == 1);
+    auto plan = rig.app->recent()[0].toMap();
+    CHECK(plan["key"] == qs(log[1].attachment));
+    CHECK(plan["title"] == "Plan");
+    CHECK(plan["note"].toBool());
+}
+
+TEST_CASE("a note stays at what is read as the screen is turned")
+{
+    Rig rig;
+    std::string html = "<h1>Robots</h1>";
+    for (int i = 1; i <= 60; ++i)
+        html += "<p>Line " + std::to_string(i) + " of what is known of them, and of what is not, which is a good deal more than one had thought.</p>";
+    auto key = jstr(rig.lib.createItem(rig.library, Json{{"itemType", "note"}, {"note", html}}), "key");
+    rig.call("openNote", key);
+    REQUIRE(QTest::qWaitFor([&] { return rig.find("noteText") != nullptr; }));
+    QTest::qWait(500);
+    auto* text = rig.find("noteText");
+    QQuickItem* flick = text;
+    while (flick && !flick->property("contentY").isValid())
+        flick = flick->parentItem();
+    REQUIRE(flick);
+    auto* note = rig.find("notePage")->findChild<NoteEditing*>("noteEditing");
+    REQUIRE(note);
+    // where a line is on the screen
+    auto where = [&](const char* words) {
+        auto found = note->find(words);
+        REQUIRE(found.size() == 1);
+        return text->mapToScene({0, found[0].toMap()["y"].toReal()}).y();
+    };
+    auto bar = [&] { return flick->property("topMargin").toDouble(); };
+    flick->setProperty("contentY", flick->property("contentY").toDouble() + where("Line 33 ") - bar() - 8);
+    QTest::qWait(60);
+    REQUIRE(std::abs(where("Line 33 ") - bar() - 8) < 2);
+    for (QSize size : {QSize(860, 420), QSize(420, 860), QSize(1024, 768), QSize(768, 1024), QSize(420, 860)}) {
+        CAPTURE(size.width());
+        rig.window->resize(size);
+        QTest::qWait(150);
+        CHECK(std::abs(where("Line 33 ") - bar() - 8) < 6);
+    }
+}
+
+TEST_CASE("Continue Reading: a note under no item is in it, and opened where it was left")
+{
+    Rig rig;
+    std::string pdf;
+    auto paper = rig.addPaper("A paper", 5, &pdf);
+    auto child = jstr(rig.lib.createNote(rig.library, "<p>On the paper</p>", paper), "key");
+    std::string html = "<h1>Robots</h1>";
+    for (int i = 1; i <= 60; ++i)
+        html += "<p>Line " + std::to_string(i) + " of what is known of them, and of what is not, which is a good deal more.</p>";
+    auto own = jstr(rig.lib.createItem(rig.library, Json{{"itemType", "note"}, {"note", html}}), "key");
+    auto empty = jstr(rig.lib.createItem(rig.library, Json{{"itemType", "note"}, {"note", "<p></p>"}}), "key");
+    auto opened = [&] {
+        REQUIRE(QTest::qWaitFor([&] { return rig.find("noteText") != nullptr; }));
+        QTest::qWait(500);
+        QQuickItem* flick = rig.find("noteText");
+        while (flick && !flick->property("contentY").isValid())
+            flick = flick->parentItem();
+        REQUIRE(flick);
+        return flick;
+    };
+    auto leave = [&] {
+        rig.call("back");
+        REQUIRE(QTest::qWaitFor([&] { return rig.find("notePage") == nullptr; }));
+    };
+    rig.openPdf(pdf);
+    rig.call("back");
+    REQUIRE(QTest::qWaitFor([&] { return rig.find("readerPage") == nullptr; }));
+    for (auto& key : {child, empty}) {
+        rig.call("openNote", key);
+        opened();
+        leave();
+    }
+    REQUIRE(rig.app->recent().size() == 1);
+    rig.call("openNote", own);
+    auto* flick = opened();
+    const double top = flick->property("contentY").toDouble();
+    flick->setProperty("contentY", top + 900);
+    leave();
+    auto recent = rig.app->recent();
+    REQUIRE(recent.size() == 2);
+    auto note = recent[0].toMap();
+    CHECK(note["key"] == qs(own));
+    CHECK(note["title"] == "Robots");
+    CHECK(note["words"].toString().startsWith("Line 1 of what"));
+    CHECK(note["progress"].toReal() == -1);
+    CHECK(note["at"].toInt() == 900);
+    CHECK(recent[1].toMap()["key"] == qs(pdf));
+    QTest::qWait(400);
+    rig.shot("recent-note");
+    REQUIRE(rig.all("recentNote").size() == 1);
+    CHECK(rig.all("recentPdf").size() == 1);
+    rig.tap(rig.all("recentNote").first());
+    flick = opened();
+    CHECK(flick->property("contentY").toDouble() == doctest::Approx(top + 900));
+    leave();
+    // put under an item, it is that one's
+    rig.lib.moveToParent(rig.library, {own}, paper);
+    CHECK(QTest::qWaitFor([&] { return rig.app->recent().size() == 1; }));
 }
 
 TEST_CASE("tools: items there twice are made one, the one that is chosen")

@@ -165,7 +165,8 @@ ApplicationWindow {
                 window.openLink(window.awaited, true)
         }
     }
-    function openNote(key) { stack.push("NotePage.qml", { key: key }) }
+    function openNote(key) { openNoteAt(key, 0) }
+    function openNoteAt(key, at) { stack.push("NotePage.qml", { key: key, at: at }) }
     function newNote(about) {  // of an item, or in the collection shown
         stack.push("NotePage.qml", { parentKey: about, collection: about === "" ? App.collection : "" })
     }

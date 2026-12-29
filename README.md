@@ -108,6 +108,9 @@ Windows, with an app for Android, iPhone and iPad to read, annotate, write notes
   then the day's sessions, and what was read most in 30 days (a double-click opens it). The
   sessions are kept in your own library, never a group's, and synced with it, so those of every
   computer, phone and tablet add up, and each shows them all ([format](docs/sync-protocol.md#reading-time)).
+- **Continue Reading** — over the list of the whole library, the PDFs and the notes filed under no
+  item that were read last, on this computer or another device: a click opens one where it was
+  left. Its heading folds it away. On a phone it is on the library's first page.
 - **Notes** — rich-text notes (headings, lists, quotes, code, tables, links, colours, pictures)
   saved as Zotero-compatible note HTML; add selected text or annotations to a note. A note is
   a page: its lines no longer than is easy to read, in the middle of a wide window, with its
