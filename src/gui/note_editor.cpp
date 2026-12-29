@@ -1373,11 +1373,57 @@ void NoteTextEdit::wheelEvent(QWheelEvent* e)
         return;
     }
     wheelZoom_ += e->angleDelta().y();
+    zoomPoint_ = e->position().toPoint();
     for (; wheelZoom_ >= 120; wheelZoom_ -= 120)
         zoomBy(1);
     for (; wheelZoom_ <= -120; wheelZoom_ += 120)
         zoomBy(-1);
+    zoomPoint_.reset();
     e->accept();
+}
+
+NoteTextEdit::Staying::Staying(NoteTextEdit* edit, int height) : edit_(edit)
+{
+    if (edit_->staying_++)
+        return;
+    auto& s = edit_->stay_;
+    const auto caret = edit_->textCursor();
+    const auto& point = edit_->zoomPoint_;
+    if (!point && s.at >= 0 && s.revision == edit_->document()->revision() && s.cursor == caret.position() &&
+        s.scroll == edit_->verticalScrollBar()->value())
+        return;
+    if (height < 0)
+        height = edit_->viewport()->height();
+    auto at = caret;
+    auto r = edit_->cursorRect(at);
+    s.caret = !point && r.top() >= 0 && r.bottom() <= height;
+    if (!s.caret) {
+        at = edit_->cursorForPosition(point ? *point : QPoint(int(edit_->document()->documentMargin()) + 1, 1));
+        r = edit_->cursorRect(at);
+    }
+    s.at = at.position();
+    s.y = r.top();
+}
+
+NoteTextEdit::Staying::~Staying()
+{
+    if (--edit_->staying_)
+        return;
+    auto& s = edit_->stay_;
+    auto* doc = edit_->document();
+    auto* bar = edit_->verticalScrollBar();
+    // (laid out to its end, which Qt puts off in a long note: how far it scrolls is known then)
+    doc->documentLayout()->blockBoundingRect(doc->lastBlock());
+    const int height = edit_->viewport()->height();
+    bar->setRange(0, std::max(0, qRound(doc->size().height()) - height));
+    QTextCursor at(doc);
+    at.setPosition(std::clamp(s.at, 0, std::max(0, doc->characterCount() - 1)));
+    const auto r = edit_->cursorRect(at);
+    const qreal y = s.caret ? std::max<qreal>(0, std::min<qreal>(s.y, height - r.height() - 4)) : s.y;
+    bar->setValue(bar->value() + qRound(r.top() - y));
+    s.revision = doc->revision();
+    s.cursor = edit_->textCursor().position();
+    s.scroll = bar->value();
 }
 
 void NoteTextEdit::keyPressEvent(QKeyEvent* e)
@@ -2467,7 +2513,19 @@ NoteEditor::NoteEditor(QWidget* parent) : QWidget(parent)
     edit_->document()->setDefaultStyleSheet(noteStyleSheet());
     layout->addWidget(toolbar_);
     layout->addWidget(new Hairline(this));
-    auto* row = new QHBoxLayout;
+    // (the outline as it is with the width there is now, before the note gets the rest: set after
+    // it, as the editor is resized, all of the text was laid out twice)
+    struct Row : QHBoxLayout {
+        std::function<bool(int)> before;  // (true: something changed)
+        void setGeometry(const QRect& r) override
+        {
+            if (before(r.width()))
+                invalidate();
+            QHBoxLayout::setGeometry(r);
+        }
+    };
+    auto* row = new Row;
+    row->before = [this](int width) { return fitOutline(width); };
     row->setSpacing(0);
     outline_ = new NoteOutline(edit_, this);
     outline_->hide();
@@ -2793,19 +2851,30 @@ void NoteEditor::choosePictures()
     edit_->setFocus();
 }
 
-void NoteEditor::showOutline()
-{
-    const int least = outline_->sizeHint().width(), column = NoteTextEdit::kColumn * QFontInfo(edit_->font()).pixelSize();
-    const int wide = std::clamp((width() - column) / 2 - 30, least, least * 3 / 2);  // (as wide as is free beside the lines)
-    const bool on = outline_->headings().size() >= 3 && width() >= least + column + 40 && AppContext::get().config().get("/notes/outline", true).get<bool>();
-    outline_->setFixedWidth(wide);
-    outline_->setVisible(on);
+namespace {
+constexpr int kLeastColumn = 34;  // letters' heights: lines beside the outline are no shorter
 }
 
-void NoteEditor::resizeEvent(QResizeEvent* e)
+bool NoteEditor::fitOutline(int width)
 {
-    QWidget::resizeEvent(e);
-    showOutline();
+    // As wide as is free beside the longest lines. With less room these are shorter: down to what
+    // still reads well, and only then it goes.
+    const int letter = QFontInfo(edit_->font()).pixelSize(), ch = outline_->fontMetrics().averageCharWidth();
+    const int free = (width - NoteTextEdit::kColumn * letter) / 2 - 30;
+    const int wide = std::clamp(std::max(free, width / 5), 24 * ch, 48 * ch);
+    const bool on = outline_->headings().size() >= 3 && width >= wide + kLeastColumn * letter + 40 &&
+                    AppContext::get().config().get("/notes/outline", true).get<bool>();
+    if (on == !outline_->isHidden() && (!on || outline_->minimumWidth() == wide))
+        return false;
+    outline_->setFixedWidth(wide);
+    outline_->setVisible(on);
+    return true;
+}
+
+void NoteEditor::showOutline()
+{
+    if (fitOutline(width()))
+        layout()->activate();  // (at once: not the note first without it)
 }
 
 // Hidden (another tab shown): what was typed is saved at once, so the same note open in the
@@ -3038,6 +3107,7 @@ void NoteEditor::display(const QString& html, bool keepPlace)
     edit_->document()->clearUndoRedoStacks();
     edit_->document()->setModified(false);
     lastSerialized_ = documentToNoteHtml(edit_->document());
+    outline_->look();  // (with the note, not a moment after it)
     auto cursor = edit_->textCursor();
     cursor.setPosition(keepPlace ? std::min(pos, edit_->document()->characterCount() - 1) : 0);
     edit_->setTextCursor(cursor);
@@ -3127,6 +3197,7 @@ int NoteEditor::defaultZoom()
 
 void NoteEditor::setZoom(int percent)
 {
+    NoteTextEdit::Staying stays(edit_);
     zoom_ = std::clamp(percent, kZoomSteps[0], std::end(kZoomSteps)[-1]);
     // the document's default font: every size in a note is relative to it
     QFont f = baseFont_;
@@ -3137,6 +3208,7 @@ void NoteEditor::setZoom(int percent)
     edit_->setFont(f);
     edit_->setTabStopDistance(4 * QFontMetricsF(f).horizontalAdvance(' '));  // a tab is four spaces wide
     zoomButton_->setText(QString("%1%").arg(zoom_));
+    showOutline();  // (its room is what larger letters leave)
 }
 
 void NoteEditor::zoomBy(int steps)

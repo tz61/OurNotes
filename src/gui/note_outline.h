@@ -19,13 +19,13 @@ public:
     NoteOutline(QTextEdit* edit, QWidget* parent = nullptr);
     const std::vector<NoteHeading>& headings() const { return headings_; }
     void go(int index);
+    void look();  // for the headings now, not a moment after the note changed
     QSize sizeHint() const override;
 
 signals:
     void headingsChanged();
 
 private:
-    void look();    // for the headings
     void follow();  // where the note is
     QTextEdit* edit_;
     std::vector<NoteHeading> headings_;

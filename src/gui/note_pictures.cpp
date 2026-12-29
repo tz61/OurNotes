@@ -710,6 +710,9 @@ void NoteTextEdit::paintEvent(QPaintEvent* e)
 
 void NoteTextEdit::resizeEvent(QResizeEvent* e)
 {
+    std::optional<Staying> stays;
+    if (e->size().width() != e->oldSize().width())
+        stays.emplace(this, e->oldSize().height());
     QTextEdit::resizeEvent(e);
     centre();
     pictureBarTimer_.start();

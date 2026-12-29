@@ -17450,3 +17450,168 @@ TEST_CASE("notes: a numerator at a formula's end is selected with the pointer be
         }
     }
 }
+
+namespace {
+
+// A note of many parts, long and with all that has a height of its own
+std::string longNote()
+{
+    std::string html;
+    for (int i = 1; i <= 12; ++i) {
+        html += "<h2>" + std::to_string(i) + " Part</h2>";
+        for (int k = 1; k <= 4; ++k) {
+            html += "<h3>" + std::to_string(i) + "." + std::to_string(k) + "</h3><p>Words that go on for a while, with a formula "
+                    "<span class=\"math\">$x_" + std::to_string(k) + " = \\frac{a}{b}$</span> in them, 中文 too, and more after it "
+                    "to fill the line and the next one, as a long note has, whatever the window's width is by then.</p>";
+            html += k % 2 ? "<ul><li>one, of several</li><li>two, which is longer than the first and may need another line</li></ul>"
+                          : "<pre class=\"math\">$$\\sum_{i=1}^{n} \\frac{x_i}{y_i}$$</pre>";
+        }
+        html += "<table><tr><th>h</th><th>of a table</th></tr><tr><td>a</td><td>words in it, some more of them</td></tr></table>";
+    }
+    return html;
+}
+
+} // namespace
+
+TEST_CASE("notes: the headings beside a note are there with it, in a narrow window too")
+{
+    Env env;
+    auto key = qs(env.library.createNote(env.lib, longNote())["key"].get<std::string>());
+    NoteEditor note;
+    note.resize(1100, 700);
+    note.setNote(env.lib, key);
+    note.show();
+    auto* outline = note.findChild<QListWidget*>("noteOutline");
+    auto* edit = note.findChild<NoteTextEdit*>();
+    REQUIRE(outline);
+    CHECK(outline->isVisible());  // (at once, nothing waited for)
+    CHECK(outline->count() == 60);
+    CHECK(edit->x() >= outline->width());
+    const int letter = QFontInfo(edit->font()).pixelSize();
+    // full screen and back, and a window at half of it
+    for (int width : {1470, 1100, 1920, 800, 1450}) {
+        CAPTURE(width);
+        note.resize(width, 700);
+        CHECK(outline->isVisible());
+        CHECK(outline->width() < width / 3);
+        CHECK(edit->width() >= 34 * letter);
+        CHECK(outline->width() + edit->width() == width);
+    }
+    note.resize(460, 700);  // (beside a PDF: no room)
+    CHECK_FALSE(outline->isVisible());
+    CHECK(edit->width() == 460);
+    // larger letters need room, too: it goes, and comes, as they do
+    note.resize(1100, 700);
+    CHECK(outline->isVisible());
+    note.setZoom(300);
+    CHECK_FALSE(outline->isVisible());
+    CHECK(edit->width() == 1100);
+    note.setZoom(100);
+    CHECK(outline->isVisible());
+    // another note, with nothing to show there
+    note.setNote(env.lib, qs(env.library.createNote(env.lib, "<h2>One</h2><p>a</p>")["key"].get<std::string>()));
+    CHECK_FALSE(outline->isVisible());
+}
+
+TEST_CASE("notes: the text zoomed, or the window made wider or narrower, what one is at stays where it is")
+{
+    Env env;
+    auto key = qs(env.library.createNote(env.lib, longNote())["key"].get<std::string>());
+    NoteEditor note;
+    note.resize(1100, 700);
+    note.setNote(env.lib, key);
+    note.show();
+    QTest::qWait(100);
+    auto* edit = note.findChild<NoteTextEdit*>();
+    auto* bar = edit->verticalScrollBar();
+    auto at = [&](const char* words, int more = 0) {
+        auto c = edit->document()->find(words);
+        REQUIRE_FALSE(c.isNull());
+        QTextCursor out(edit->document());
+        out.setPosition(c.selectionStart() + more);
+        return out;
+    };
+    auto top = [&](const QTextCursor& c) { return edit->cursorRect(c).top(); };
+    auto wheel = [&](QPoint where, int notches) {
+        QWheelEvent e(where, edit->viewport()->mapToGlobal(where), {}, {0, 120 * notches}, Qt::NoButton, Qt::ControlModifier, Qt::NoScrollPhase, false);
+        QApplication::sendEvent(edit->viewport(), &e);
+    };
+    auto changes = [&](const std::function<void()>& check) {
+        for (int zoom : {110, 125, 150, 200, 100, 75, 50, 100}) {
+            CAPTURE(zoom);
+            note.setZoom(zoom);
+            check();
+            QTest::qWait(5);  // (what is put off: tables, the rest of the text)
+            check();
+        }
+        for (int width : {1470, 900, 700, 560, 1920, 1100}) {
+            CAPTURE(width);
+            note.resize(width, 700);
+            check();
+            QTest::qWait(5);
+            check();
+        }
+    };
+    SUBCASE("the text cursor in sight")
+    {
+        const auto here = at("8.3", 1);
+        edit->setTextCursor(here);
+        bar->setValue(bar->value() + top(here) - 300);
+        const int scroll = bar->value();
+        REQUIRE(top(here) == 300);
+        changes([&] { CHECK(std::abs(top(here) - 300) <= 1); });
+        CHECK(std::abs(bar->value() - scroll) <= 1);  // (and back as it was)
+        // full screen, and back: less high, it is still seen
+        bar->setValue(bar->value() + top(here) - 600);
+        note.resize(700, 420);
+        CHECK(edit->cursorRect(here).bottom() <= edit->viewport()->height());
+        note.resize(1100, 700);
+        CHECK(std::abs(top(here) - 600) <= 1);
+    }
+    SUBCASE("the text cursor left behind: what is at the top")
+    {
+        edit->setTextCursor(at("2.1"));
+        const auto here = at("8.3");
+        bar->setValue(bar->value() + top(here) - 4);
+        const int scroll = bar->value();
+        changes([&] { CHECK(std::abs(top(here) - 4) <= 1); });
+        CHECK(std::abs(bar->value() - scroll) <= 1);
+    }
+    SUBCASE("with the wheel, what is under the pointer")
+    {
+        const auto here = at("8.3");
+        edit->setTextCursor(at("2.1"));
+        bar->setValue(bar->value() + top(here) - 400);
+        const QPoint pointer(edit->cursorRect(here).left() + 3, edit->cursorRect(here).center().y());
+        for (int notches : {1, 1, 1, -2, -3, 2}) {
+            const int before = top(here);
+            wheel(pointer, notches);
+            CHECK(std::abs(top(here) - before) <= 2);
+        }
+        CHECK(note.zoom() == 100);
+    }
+    SUBCASE("its beginning and its end")
+    {
+        edit->setTextCursor(QTextCursor(edit->document()));
+        bar->setValue(0);
+        changes([&] { CHECK(bar->value() <= 1); });
+        const auto last = [&] { QTextCursor c(edit->document()); c.movePosition(QTextCursor::End); return c; }();
+        edit->setTextCursor(last);
+        bar->setValue(bar->maximum());
+        changes([&] {
+            CHECK(edit->cursorRect(last).top() >= 0);
+            CHECK(edit->cursorRect(last).bottom() <= edit->viewport()->height());
+        });
+    }
+    SUBCASE("scrolled in between, it is what is seen then")
+    {
+        edit->setTextCursor(at("2.1"));
+        const auto one = at("5.2"), two = at("9.2");
+        bar->setValue(bar->value() + top(one) - 4);
+        note.setZoom(150);
+        CHECK(std::abs(top(one) - 4) <= 1);
+        bar->setValue(bar->value() + top(two) - 4);
+        note.setZoom(100);
+        CHECK(std::abs(top(two) - 4) <= 1);
+    }
+}

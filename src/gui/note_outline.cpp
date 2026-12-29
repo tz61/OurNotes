@@ -67,6 +67,7 @@ QSize NoteOutline::sizeHint() const { return {fontMetrics().averageCharWidth() *
 
 void NoteOutline::look()
 {
+    later_.stop();
     auto now = noteHeadings(edit_->document());
     const bool same = now.size() == headings_.size() &&
                       std::equal(now.begin(), now.end(), headings_.begin(), [](auto& a, auto& b) { return a.level == b.level && a.text == b.text; });
@@ -110,7 +111,6 @@ void NoteOutline::go(int index)
 {
     if (index < 0 || index >= (int)headings_.size())
         return;
-    later_.stop();
     look();
     if (index >= (int)headings_.size())
         return;

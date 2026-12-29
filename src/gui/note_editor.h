@@ -65,6 +65,21 @@ public:
     // Renders formulas whose source is being edited (all of them, or those the
     // cursor has left).
     void commitMathEdits(bool all);
+    // While there is one, the text may get another size, or longer or shorter lines: what is at
+    // the text cursor stays where it is in the window, or, that one out of sight, what is at the
+    // top; as the text is zoomed with the wheel, what is under the pointer. One within another
+    // is the outer one's.
+    class Staying {
+    public:
+        // `height`: the viewport's before, when it has changed already
+        explicit Staying(NoteTextEdit* edit, int height = -1);
+        ~Staying();
+        Staying(const Staying&) = delete;
+        Staying& operator=(const Staying&) = delete;
+
+    private:
+        NoteTextEdit* edit_;
+    };
     // True while the editor adjusts the document itself (not a user edit).
     bool isInternalEdit() const { return internal_ > 0; }
 
@@ -159,6 +174,16 @@ private:
     void insertTextWithFormulas(const QString& text);
     bool markdown_ = false;
     int wheelZoom_ = 0;  // Ctrl+wheel turned less than a notch
+    std::optional<QPoint> zoomPoint_;  // the pointer, while the wheel zooms
+    struct {
+        int at = -1;  // the place in the text, and
+        qreal y = 0;  // its line's top in the viewport
+        bool caret = false;
+        // as it was left: nothing moved since, another change (a window's edge dragged) goes on
+        // from the same place, and back to it
+        int revision = -1, cursor = -1, scroll = -1;
+    } stay_;
+    int staying_ = 0;
     struct MathRun {
         int start = 0, end = 0;
         bool display = false;
@@ -386,7 +411,7 @@ private:
     void choosePictures();
     void buildToolbar();
     void showOutline();  // beside the note, where there is room and enough to show
-    void resizeEvent(QResizeEvent* e) override;
+    bool fitOutline(int width);  // (of the note and it together; false: as it was)
     void updateToolbar();
     void zoomBy(int steps);
     QString storeImage(const QImage& image);
