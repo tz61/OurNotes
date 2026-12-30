@@ -112,6 +112,7 @@
 #include "gui/math_text.h"
 #include "gui/note_editor.h"
 #include "gui/note_marks.h"
+#include "gui/note_numbers.h"
 #include "gui/note_tab.h"
 #include "gui/note_text.h"
 #include "gui/note_html.h"
@@ -17841,7 +17842,7 @@ TEST_CASE("formula numbers: counted down the note, and again with whatever is do
     CHECK(note.numbers() == "a (1) b (2) c (7) d - e -");
     note.edit->numberFormula(note.formulas()[1], false);
     CHECK(note.numbers() == "a (1) b - c (7) d - e -");
-    note.choose("Number All Display Formulas");
+    note.choose("Number All Formulas on Lines of Their Own");
     CHECK(note.numbers() == "a (1) b (2) c (7) d (3) e -");
     const auto all = note.html();
     // undone one by one, and done again
@@ -17892,11 +17893,44 @@ TEST_CASE("formula numbers: counted down the note, and again with whatever is do
     QMenu* menu = note.editor.findChild<QToolButton*>("noteFormula")->menu();
     emit menu->aboutToShow();
     for (auto* a : menu->actions()) {
-        if (a->text() == "Number All Display Formulas")
+        if (a->text() == "Number All Formulas on Lines of Their Own")
             CHECK_FALSE(a->isEnabled());
         if (a->text() == "Remove the Numbers")
             CHECK(a->isEnabled());
     }
+}
+
+TEST_CASE("formula numbers: one in single dollars that is a paragraph by itself has one, and is a displayed one then")
+{
+    const auto in = [](const char* latex) { return NumberedNote::inLine(latex); };
+    NumberedNote note("<p>words " + in("w") + "</p><p>" + in("\\displaystyle a = \\frac{b}{c}") + "</p><p>" + in("d") + in("e") + "</p><ul><li>" + in("l") + "</li></ul><h2>" + in("h") +
+                      "</h2><table><tr><td>" + in("t") + "</td></tr></table>" + NumberedNote::own("f") + "<p><span style=\"color: #ff6666\">" + in("\\displaystyle g") + "</span></p><blockquote><p>" + in("q") + "</p></blockquote><p>end</p>");
+    const auto before = note.html();
+    CHECK(note.numbers() == "w - \\displaystyle a = \\frac{b}{c} - d - e - l - h - t - f - \\displaystyle g - q -");
+    note.choose("Number All Formulas on Lines of Their Own");
+    CHECK(note.numbers() == "w - a = \\frac{b}{c} (1) d - e - l - h - t - f (2) g (3) q (4)");
+    const auto html = note.html();
+    for (auto* part : {"<pre class=\"math\">$$a = \\frac{b}{c} \\tag{1{}}$$</pre>", "<pre class=\"math\" style=\"color: #ff6666\">$$g \\tag{3{}}$$</pre>", "<pre class=\"math\">$$q \\tag{4{}}$$</pre>",
+                       "<p>words <span class=\"math\">$w$</span></p>"}) {
+        CAPTURE(part);
+        CHECK(html.find(part) != std::string::npos);
+    }
+    note.edit->undo();
+    CHECK(note.html() == before);
+    // one of them, where it is in the menu
+    CHECK(canHaveNumber(note.edit->document()->findBlock(note.formulas()[1])));
+    for (int other : {0, 2, 4, 5, 6})
+        CHECK_FALSE(canHaveNumber(note.edit->document()->findBlock(note.formulas()[size_t(other)])));
+    note.edit->numberFormula(note.formulas()[1], true);
+    CHECK(note.numbers() == "w - a = \\frac{b}{c} (1) d - e - l - h - t - f - \\displaystyle g - q -");
+    note.edit->undo();
+    CHECK(note.html() == before);
+    // written with one that is to be counted
+    note.caret(note.words("end") + 3);
+    QTest::keyClick(note.edit, Qt::Key_Return);
+    QTest::keyClicks(note.edit, "$n = 1 \\tag{}$");
+    note.caret(0);
+    CHECK(note.html().find("<pre class=\"math\">$$n = 1 \\tag{1{}}$$</pre>") != std::string::npos);
 }
 
 TEST_CASE("formula numbers: written in the source, by hand or to be counted, and taken out there")

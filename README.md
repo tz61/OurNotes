@@ -150,8 +150,8 @@ Windows, with an app for Android, iPhone and iPad to read, annotate, write notes
   one that could not be read on the note's background is shown lighter or darker.
   Display formulas can have a number at the end of their line, (1), (2)…: one by one (*Number* in
   a formula's context menu, the switch in the phone's formula dialog), all of a note's (*Number All
-  Display Formulas* and *Remove the Numbers* in the formula button's menu, or the note's on a
-  phone), or each new one (*Number New Formulas* there). They are counted down the note, and again
+  Formulas on Lines of Their Own* and *Remove the Numbers* in the formula button's menu, or the note's on a
+  phone; a `$…$` that is a paragraph by itself becomes `$$…$$` with it), or each new one (*Number New Formulas* there). They are counted down the note, and again
   whenever a formula is put in, moved or taken out, in the same step to undo. One written by
   hand, `\tag{7}` or `\tag{3.1}`, stays as it is. The number is in the formula's LaTeX, `\tag{1{}}`
   (the empty `{}` marks it as counted), so Zotero shows it as well. Pictures pasted or dropped in are shown small: into text, on a line of

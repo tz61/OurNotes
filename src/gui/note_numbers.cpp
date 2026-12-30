@@ -1,7 +1,10 @@
 #include "gui/note_numbers.h"
 
+#include <QRegularExpression>
 #include <QTextBlock>
 #include <QTextDocument>
+#include <QTextList>
+#include <QTextTable>
 
 #include <vector>
 
@@ -21,13 +24,23 @@ struct Displayed {
     bool open = false;  // its source is
 };
 
+// $…$ and nothing else, in a paragraph of the note's text
+bool aloneInItsLine(const QTextBlock& block)
+{
+    if (block.length() != 2 || block.textList() || block.text() != QString(QChar::ObjectReplacementCharacter))
+        return false;
+    const auto bf = block.blockFormat();
+    return block.begin().fragment().charFormat().toImageFormat().name().startsWith(QLatin1String("math:i:")) && !bf.hasProperty(kCaptionProperty) &&
+           bf.headingLevel() == 0 && !bf.nonBreakableLines() && !qobject_cast<QTextTable*>(block.document()->frameAt(block.position()));
+}
+
 // Those of the note, from the top
 std::vector<Displayed> displayed(const QTextDocument* doc)
 {
     std::vector<Displayed> out;
     for (auto block = doc->begin(); block.isValid(); block = block.next()) {
         QString latex;
-        if (isDisplayedFormula(block)) {
+        if (canHaveNumber(block)) {
             parseMathResourceName(block.begin().fragment().charFormat().toImageFormat().name(), &latex, nullptr);
             out.push_back({block.position(), readFormulaTag(ss(latex))});
             continue;
@@ -47,8 +60,16 @@ void set(QTextCursor& step, int at, const FormulaTag& tag)
     c.setPosition(at);
     c.setPosition(at + 1, QTextCursor::KeepAnchor);
     auto f = c.charFormat().toImageFormat();
-    const auto latex = qs(withFormulaTag(tag));
-    f.setName(mathResourceName(latex, true));
+    auto latex = qs(withFormulaTag(tag));
+    const bool display = tag.tagged || isDisplayedFormula(c.block());
+    if (tag.tagged && aloneInItsLine(c.block())) {  // (as large as it is there without being told)
+        static const QRegularExpression large(R"(^\s*\\displaystyle(?![A-Za-z])\s*)");
+        latex.remove(large);
+        auto bf = c.blockFormat();
+        bf.setAlignment(Qt::AlignHCenter);
+        c.setBlockFormat(bf);
+    }
+    f.setName(mathResourceName(latex, display));
     f.setToolTip(latex);
     c.setCharFormat(f);
 }
@@ -92,6 +113,8 @@ bool setFormulaNumbered(QTextCursor& step, int at, bool on)
     }
     return false;
 }
+
+bool canHaveNumber(const QTextBlock& block) { return isDisplayedFormula(block) || aloneInItsLine(block); }
 
 int setFormulasNumbered(QTextCursor& step, bool on)
 {

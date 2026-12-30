@@ -2476,6 +2476,20 @@ TEST_CASE("formula numbers on the phone: in the dialog, all of a note, new ones,
     auto own = [](const std::string& latex) { return "<pre class=\"math\">$$" + latex + "$$</pre>"; };
     auto key = jstr(rig.lib.createItem(rig.library, Json{{"itemType", "note"},
         {"note", "<div data-schema-version=\"9\"><p>Text</p>" + own("a = b") + "<p>one</p>" + own("c = d") + "<p>two</p>" + own("e = f \\tag{7}") + "<p>end</p></div>"}}), "key");
+    auto single = jstr(rig.lib.createItem(rig.library, Json{{"itemType", "note"},
+        {"note", "<div data-schema-version=\"9\"><p>Text <span class=\"math\">$t$</span></p><p><span class=\"math\">$\\displaystyle a = b$</span></p><p>end</p></div>"}}), "key");
+    // (one in single dollars that is a paragraph by itself has one, too)
+    rig.call("openNote", single);
+    REQUIRE(QTest::qWaitFor([&] { return rig.find("noteText") != nullptr; }));
+    QTest::qWait(500);
+    rig.touch("noteMore");
+    rig.waitOpened();
+    rig.touch("noteNumberAll");
+    CHECK(QTest::qWaitFor([&] { return noteOf(rig, single).find("<p>Text <span class=\"math\">$t$</span></p><pre class=\"math\">$$a = b \\tag{1{}}$$</pre>") != std::string::npos; }));
+    QTest::qWait(400);
+    rig.shot("formula-number-single");
+    rig.call("back");
+    REQUIRE(QTest::qWaitFor([&] { return rig.find("notePage") == nullptr; }));
     rig.call("openNote", key);
     REQUIRE(QTest::qWaitFor([&] { return rig.find("noteText") != nullptr; }));
     QTest::qWait(500);

@@ -1958,7 +1958,7 @@ void NoteTextEdit::contextMenuEvent(QContextMenuEvent* e)
             menu->insertAction(first, a);
         QString whole;
         bool display = false;
-        if (parseMathResourceName(math.charFormat().toImageFormat().name(), &whole, &display) && isDisplayedFormula(math.block()) && !isReadOnly()) {
+        if (parseMathResourceName(math.charFormat().toImageFormat().name(), &whole, &display) && canHaveNumber(math.block()) && !isReadOnly()) {
             auto* number = new QAction(tr("Number"), menu.get());
             number->setCheckable(true);
             number->setChecked(readFormulaTag(ss(whole)).tagged);
@@ -2814,7 +2814,7 @@ void NoteEditor::buildToolbar()
     mathMenu->addAction(tr("Display Formula ($$…$$)"), this, [this] { edit_->insertMath(true); });
     auto* nextLine = mathMenu->addAction(tr("Next Line of the Formula, Aligned at = (Ctrl+Enter)"), this, [this] { edit_->nextAlignedLine(); });
     mathMenu->addSeparator();
-    auto* numberAll = mathMenu->addAction(tr("Number All Display Formulas"), this, [this] { edit_->numberFormulas(true); });
+    auto* numberAll = mathMenu->addAction(tr("Number All Formulas on Lines of Their Own"), this, [this] { edit_->numberFormulas(true); });
     auto* numberNone = mathMenu->addAction(tr("Remove the Numbers"), this, [this] { edit_->numberFormulas(false); });
     auto* numberNew = mathMenu->addAction(tr("Number New Formulas"), this, [](bool on) { setNumbersNewFormulas(on); });
     numberNew->setCheckable(true);
