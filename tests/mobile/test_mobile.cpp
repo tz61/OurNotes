@@ -6591,7 +6591,7 @@ TEST_CASE("a long note: its contents to go to, words found in it, and the pen wh
     Rig rig;
     std::string html = "<div data-schema-version=\"9\"><h1>Whole</h1>";
     for (int i = 1; i <= 8; ++i) {
-        html += "<h2>Part " + std::to_string(i) + "</h2>";
+        html += "<h2>Part " + std::to_string(i) + (i == 2 ? ": <span class=\"math\">$\\nabla_x \\log p(x)$</span>, and why" : "") + "</h2>";
         for (int k = 0; k < 6; ++k)
             html += "<p>Line " + std::to_string(k) + " of part " + std::to_string(i) + ", with some more words so that it is long enough for two lines.</p>";
     }
@@ -6609,6 +6609,18 @@ TEST_CASE("a long note: its contents to go to, words found in it, and the pen wh
     rig.waitOpened();
     CHECK(rig.all("noteHeadingRow").size() >= 9);
     rig.shot("note-contents");
+    // a heading's formulas are drawn there, its words where the others' are
+    {
+        QList<QQuickItem*> drawn;
+        for (auto* one : rig.all("headingFormulas"))
+            if (one->isVisible())
+                drawn << one;
+        REQUIRE(drawn.size() == 1);
+        CHECK(drawn[0]->property("text") == "Part 2: $\\nabla_x \\log p(x)$, and why");
+        CHECK(drawn[0]->height() > 14);
+        CHECK(drawn[0]->height() < 40);
+        CHECK(note->headings()[2].toMap()["text"] == "Part 2: \\nabla_x \\log p(x), and why");
+    }
     rig.tap(rig.all("noteHeadingRow")[5]);
     QTest::qWait(500);
     const qreal part = seen(note->headings()[5].toMap()["y"].toReal());

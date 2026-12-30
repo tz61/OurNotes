@@ -466,7 +466,7 @@ AppPage {
                 readonly property bool here: index === headings.now
                 readonly property int depth: modelData.level - headings.least
                 width: headings.width
-                implicitHeight: Math.max(46, words.implicitHeight + 22)
+                implicitHeight: Math.max(46, (drawn.visible ? drawn : words).implicitHeight + 22)
                 Accessible.name: modelData.text
                 onClicked: {
                     contents.close()
@@ -486,12 +486,26 @@ AppPage {
                         x: 20 + entry.depth * 18
                         anchors.verticalCenter: parent.verticalCenter
                         width: parent.width - x - 20
+                        visible: !drawn.visible
                         text: entry.modelData.text
                         textFormat: Text.PlainText
                         wrapMode: Text.Wrap
                         color: entry.here ? Theme.accent : entry.depth > 1 ? Theme.soft : Theme.ink
                         font.pixelSize: entry.depth === 0 ? Theme.body : 15
                         font.weight: entry.depth === 0 ? Font.Medium : Font.Normal
+                    }
+                    FormulaText {  // with its formulas
+                        id: drawn
+                        objectName: "headingFormulas"
+                        x: words.x
+                        anchors.verticalCenter: parent.verticalCenter
+                        width: words.width
+                        height: implicitHeight
+                        visible: entry.modelData.drawn !== ""
+                        text: entry.modelData.drawn
+                        color: words.color
+                        pixelSize: words.font.pixelSize
+                        weight: words.font.weight
                     }
                 }
             }
@@ -660,21 +674,34 @@ AppPage {
                 objectName: "titleRow"
                 required property var modelData
                 width: titleList.width
-                implicitHeight: 48
+                implicitHeight: Math.max(48, titleDrawn.visible ? titleDrawn.implicitHeight + 20 : 0)
                 focusPolicy: Qt.NoFocus
                 Accessible.name: modelData.text
                 onClicked: { titles.close(); note.referToHeading(modelData.text) }
                 background: Rectangle { x: 8; width: parent.width - 16; height: parent.height; radius: 12; color: Theme.ink; opacity: title_.down ? 0.06 : 0 }
                 contentItem: Item {
                     Text {
+                        id: titleWords
                         x: 20 + (title_.modelData.level - 1) * 18
                         width: parent.width - x - 20
                         anchors.verticalCenter: parent.verticalCenter
+                        visible: !titleDrawn.visible
                         text: title_.modelData.text
                         textFormat: Text.PlainText
                         elide: Text.ElideRight
                         color: Theme.ink
                         font.pixelSize: Theme.body
+                    }
+                    FormulaText {
+                        id: titleDrawn
+                        x: titleWords.x
+                        width: titleWords.width
+                        height: implicitHeight
+                        anchors.verticalCenter: parent.verticalCenter
+                        visible: title_.modelData.drawn !== ""
+                        text: title_.modelData.drawn
+                        color: Theme.ink
+                        pixelSize: Theme.body
                     }
                 }
             }

@@ -65,7 +65,7 @@ class NoteEditing : public QObject {
     Q_PROPERTY(QVariantList wideTables READ wideTables NOTIFY tablesChanged)
     // What the text stands on or beside (gui/note_marks.h): {kind, x, y, width, height}
     Q_PROPERTY(QVariantList marks READ marks NOTIFY tablesChanged)
-    Q_PROPERTY(QVariantList headings READ headings NOTIFY tablesChanged)  // {level, text, at, y}
+    Q_PROPERTY(QVariantList headings READ headings NOTIFY tablesChanged)  // {level, text, drawn (FormulaText's, where it has formulas), at, y}
     Q_PROPERTY(qreal widest READ widest NOTIFY tablesChanged)
     // What is seen of the text, from where and how high: its formulas are drawn first
     Q_PROPERTY(qreal seenFrom READ seenFrom WRITE setSeenFrom)

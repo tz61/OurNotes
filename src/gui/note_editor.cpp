@@ -1632,6 +1632,13 @@ void NoteTextEdit::copyReference(int at)
 
 namespace {
 
+void closeMenus(QWidget* menu)  // it, and those it is in
+{
+    for (auto* w = menu; w; w = w->parentWidget())
+        if (auto* m = qobject_cast<QMenu*>(w))
+            m->close();
+}
+
 // The note's formulas in a menu, each as it looks, its number before it
 class FormulaChoice : public QListWidget {
 public:
@@ -1701,10 +1708,7 @@ void NoteTextEdit::fillFormulas(QMenu* menu, const std::function<void()>& first)
     }
     auto* list = new FormulaChoice(formulas, menu);
     list->chosen = [this, menu, first](int at) {
-        // (the menus it is in close; then it is written)
-        for (QWidget* w = menu; w; w = w->parentWidget())
-            if (auto* m = qobject_cast<QMenu*>(w))
-                m->close();
+        closeMenus(menu);  // (then it is written)
         QTimer::singleShot(0, this, [this, at, first] {
             if (first)
                 first();
@@ -1720,15 +1724,30 @@ void NoteTextEdit::fillFormulas(QMenu* menu, const std::function<void()>& first)
 void NoteTextEdit::fillHeadings(QMenu* menu, const std::function<void()>& first)
 {
     menu->clear();
-    for (auto& h : noteHeadings(document()))
-        menu->addAction(QString(4 * (h.level - 1), ' ') + fontMetrics().elidedText(h.text, Qt::ElideRight, 360).replace('&', "&&"), this,
-                        [this, words = h.text, first] {
-                            if (first)
-                                first();
-                            referToHeading(words);
-                        });
-    if (menu->isEmpty())
+    const auto headings = noteHeadings(document());
+    if (headings.empty()) {
         menu->addAction(tr("No headings yet: # and a space makes one"))->setEnabled(false);
+        return;
+    }
+    auto* list = new QListWidget(menu);
+    list->setObjectName("headingChoice");
+    showHeadings(list, headings);
+    list->setFixedSize(fontMetrics().averageCharWidth() * 56, std::min(int(headings.size()), 16) * list->sizeHintForRow(0) + 4);
+    connect(list, &QListWidget::itemEntered, list, [list](QListWidgetItem* i) { list->setCurrentItem(i); });
+    for (auto signal : {&QListWidget::itemClicked, &QListWidget::itemActivated})
+        connect(list, signal, this, [this, menu, list, first](QListWidgetItem* i) {
+            list->blockSignals(true);  // (once: a click is both where one click opens things)
+            closeMenus(menu);
+            QTimer::singleShot(0, this, [this, words = i->text(), first] {
+                if (first)
+                    first();
+                referToHeading(words);
+                setFocus();
+            });
+        });
+    auto* action = new QWidgetAction(menu);
+    action->setDefaultWidget(list);
+    menu->addAction(action);
 }
 
 void NoteTextEdit::keyPressEvent(QKeyEvent* e)
@@ -2789,6 +2808,14 @@ protected:
 
 } // namespace
 
+static void saveConfig()
+{
+    try {
+        AppContext::get().config().save();
+    } catch (const std::exception&) {
+    }
+}
+
 NoteEditor::NoteEditor(QWidget* parent) : QWidget(parent)
 {
     auto* layout = new QVBoxLayout(this);
@@ -2900,12 +2927,16 @@ NoteEditor::NoteEditor(QWidget* parent) : QWidget(parent)
     defaultZoom_ = defaultZoom();
     setZoom(defaultZoom_);
     connect(&AppContext::get(), &AppContext::appearanceChanged, this, [this] {
-        if (int d = defaultZoom(); d != defaultZoom_) {  // the default was changed: every note follows
+        if (int d = defaultZoom(); d != defaultZoom_) {  // the default was changed: every note without a size of its own follows
             defaultZoom_ = d;
-            setZoom(d);
+            if (!zoomOf(key_))
+                setZoom(d);
         }
     });
 
+    zoomTimer_.setSingleShot(true);
+    zoomTimer_.setInterval(700);
+    connect(&zoomTimer_, &QTimer::timeout, this, [] { saveConfig(); });
     saveTimer_.setSingleShot(true);
     saveTimer_.setInterval(700);
     connect(&saveTimer_, &QTimer::timeout, this, &NoteEditor::save);
@@ -3417,10 +3448,16 @@ void NoteEditor::setNote(int64_t libraryId, const QString& key)
     flush();
     libraryId_ = libraryId;
     key_ = key;
-    if (!evenLines_) {  // (with the first note: it takes a while, which the program's start has not)
-        evenLines_ = true;
-        baseFont_ = evenLines(baseFont_);
-        setZoom(zoom_);
+    const int zoom = zoomOf(key).value_or(defaultZoom_);
+    if (!evenLines_ || zoom != zoom_) {
+        if (!evenLines_) {  // (with the first note: it takes a while, which the program's start has not)
+            evenLines_ = true;
+            baseFont_ = evenLines(baseFont_);
+        }
+        loading_ = true;
+        edit_->clear();  // (the note before need not be laid out in this one's size)
+        loading_ = false;
+        setZoom(zoom);
     }
     load();
 }
@@ -3532,6 +3569,10 @@ void NoteEditor::flush()
 {
     if (saveTimer_.isActive())
         save();
+    if (zoomTimer_.isActive()) {
+        zoomTimer_.stop();
+        saveConfig();
+    }
 }
 
 void NoteEditor::appendHtml(const QString& html)
@@ -3585,10 +3626,42 @@ void NoteEditor::setZoom(int percent)
     showOutline();  // (its room is what larger letters leave)
 }
 
+// Of each note that was made larger or smaller on this computer, the last one first: as a PDF's zoom
+// it is the screen's as well, and not synced.
+static constexpr const char* kZooms = "/notes/zooms";
+static constexpr size_t kMostZooms = 500;
+
+std::optional<int> NoteEditor::zoomOf(const QString& key)
+{
+    const auto all = AppContext::get().config().get(kZooms, Json::array());
+    if (!key.isEmpty() && all.is_array())
+        for (auto& one : all)
+            if (jstr(one, "key") == ss(key) && one.contains("zoom") && one["zoom"].is_number())
+                return std::clamp(one["zoom"].get<int>(), kZoomSteps[0], std::end(kZoomSteps)[-1]);
+    return std::nullopt;
+}
+
+void NoteEditor::keepZoom(std::optional<int> percent)
+{
+    if (key_.isEmpty())
+        return;
+    auto& config = AppContext::get().config();
+    auto now = Json::array();
+    if (percent)
+        now.push_back(Json{{"key", ss(key_)}, {"zoom", *percent}});
+    if (const auto before = config.get(kZooms, Json::array()); before.is_array())
+        for (auto& one : before)
+            if (jstr(one, "key") != ss(key_) && now.size() < kMostZooms)
+                now.push_back(one);
+    config.set(kZooms, now);
+    zoomTimer_.start();  // (written once the wheel stands still)
+}
+
 void NoteEditor::zoomBy(int steps)
 {
     if (steps == 0) {
         setZoom(defaultZoom_);
+        keepZoom(std::nullopt);
         return;
     }
     int next = zoom_;
@@ -3604,6 +3677,7 @@ void NoteEditor::zoomBy(int steps)
                 next = s;
     }
     setZoom(next);
+    keepZoom(next);
 }
 
 void NoteEditor::setHeading(int level)

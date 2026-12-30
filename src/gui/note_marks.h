@@ -24,7 +24,8 @@ std::vector<NoteMark> noteMarks(QTextDocument* doc, qreal from = 0, qreal to = 1
 // The note's headings, for going to one
 struct NoteHeading {
     int level = 1;
-    QString text;  // (a formula in it as its LaTeX)
+    QString text;   // (a formula in it as its LaTeX)
+    QString drawn;  // with its formulas, as drawMathText and drawMathLine take it; empty: it has none
     int position = 0;
     qreal y = 0;
 };

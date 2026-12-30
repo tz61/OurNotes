@@ -10,6 +10,7 @@
 #include <algorithm>
 
 #include "gui/math_render.h"
+#include "gui/math_text.h"
 #include "gui/note_html.h"
 #include "gui/note_text.h"
 
@@ -126,17 +127,26 @@ std::vector<NoteHeading> noteHeadings(QTextDocument* doc)
         if (level < 1 || doc->frameAt(block.position()) != doc->rootFrame())
             continue;
         QString text;
+        std::vector<MathTextRun> runs;
+        bool formulas = false;
         for (auto it = block.begin(); !it.atEnd(); ++it) {
             QString latex;
             const auto f = it.fragment().charFormat();
-            if (!f.isImageFormat())
+            if (!f.isImageFormat()) {
                 text += it.fragment().text();
-            else if (parseMathResourceName(f.toImageFormat().name(), &latex, nullptr))
+                runs.push_back({MathTextRun::Text, it.fragment().text()});
+            } else if (parseMathResourceName(f.toImageFormat().name(), &latex, nullptr)) {
                 text += latex;
+                // (several the same side by side are one fragment)
+                for (int i = 0; i < it.fragment().length(); ++i)
+                    runs.push_back({MathTextRun::Inline, mathBody(latex)});
+                formulas = true;
+            }
         }
         text = text.simplified();
         if (!text.isEmpty())
-            out.push_back({level, text, block.position(), doc->documentLayout()->blockBoundingRect(block).top()});
+            out.push_back({level, text, formulas ? asMathText(runs).simplified() : QString(), block.position(),
+                           doc->documentLayout()->blockBoundingRect(block).top()});
     }
     return out;
 }

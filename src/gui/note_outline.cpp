@@ -11,13 +11,14 @@
 #include <algorithm>
 
 #include "gui/common.h"
+#include "gui/math_text.h"
 #include "gui/theme.h"
 
 namespace on::gui {
 
 namespace {
 
-constexpr int kLevel = Qt::UserRole + 1;
+constexpr int kLevel = Qt::UserRole + 1, kDrawn = Qt::UserRole + 2;
 
 class HeadingRow : public QStyledItemDelegate {
 public:
@@ -37,24 +38,44 @@ public:
         }
         p->setPen(here ? c.accent : over ? c.ink : c.soft);
         const auto r = option.rect.adjusted(in, 0, -10, 0);
-        p->drawText(r, Qt::AlignLeft | Qt::AlignVCenter, option.fontMetrics.elidedText(index.data().toString(), Qt::ElideRight, r.width()));
+        if (const auto drawn = index.data(kDrawn).toString(); !drawn.isEmpty())
+            drawMathLine(p, r, drawn, option.font, p->pen().color(), option.widget ? option.widget->devicePixelRatioF() : 1);
+        else
+            p->drawText(r, Qt::AlignLeft | Qt::AlignVCenter, option.fontMetrics.elidedText(index.data().toString(), Qt::ElideRight, r.width()));
         p->restore();
     }
 };
 
 } // namespace
 
+void showHeadings(QListWidget* list, const std::vector<NoteHeading>& headings)
+{
+    if (!dynamic_cast<HeadingRow*>(list->itemDelegate())) {
+        list->setItemDelegate(new HeadingRow(list));
+        list->setFrameShape(QFrame::NoFrame);
+        list->setMouseTracking(true);
+        list->setHorizontalScrollBarPolicy(Qt::ScrollBarAlwaysOff);
+        list->setVerticalScrollMode(QAbstractItemView::ScrollPerPixel);
+        list->setCursor(Qt::PointingHandCursor);
+    }
+    int least = 6;
+    for (auto& h : headings)
+        least = std::min(least, h.level);
+    list->clear();
+    for (auto& h : headings) {
+        auto* item = new QListWidgetItem(h.text, list);
+        item->setData(kLevel, std::min(4, h.level - least + 1));
+        item->setData(kDrawn, h.drawn);
+        item->setToolTip(asPlainText(h.text));
+    }
+}
+
 NoteOutline::NoteOutline(QTextEdit* edit, QWidget* parent) : QListWidget(parent), edit_(edit)
 {
     setObjectName("noteOutline");
     setAccessibleName(tr("Contents"));
-    setFrameShape(QFrame::NoFrame);
-    setItemDelegate(new HeadingRow(this));
-    setMouseTracking(true);
+    showHeadings(this, {});
     setFocusPolicy(Qt::NoFocus);  // (the text cursor stays in the note)
-    setHorizontalScrollBarPolicy(Qt::ScrollBarAlwaysOff);
-    setVerticalScrollMode(ScrollPerPixel);
-    setCursor(Qt::PointingHandCursor);
     later_.setSingleShot(true);
     later_.setInterval(250);
     connect(&later_, &QTimer::timeout, this, &NoteOutline::look);
@@ -70,18 +91,10 @@ void NoteOutline::look()
     later_.stop();
     auto now = noteHeadings(edit_->document());
     const bool same = now.size() == headings_.size() &&
-                      std::equal(now.begin(), now.end(), headings_.begin(), [](auto& a, auto& b) { return a.level == b.level && a.text == b.text; });
+                      std::equal(now.begin(), now.end(), headings_.begin(), [](auto& a, auto& b) { return a.level == b.level && a.text == b.text && a.drawn == b.drawn; });
     headings_ = std::move(now);
     if (!same) {
-        int least = 6;
-        for (auto& h : headings_)
-            least = std::min(least, h.level);
-        clear();
-        for (auto& h : headings_) {
-            auto* item = new QListWidgetItem(h.text, this);
-            item->setData(kLevel, std::min(4, h.level - least + 1));
-            item->setToolTip(asPlainText(h.text));
-        }
+        showHeadings(this, headings_);
         emit headingsChanged();
     }
     follow();

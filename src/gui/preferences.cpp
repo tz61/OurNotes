@@ -339,7 +339,7 @@ QWidget* PreferencesDialog::readingPage()
     addVoices(form, page);
 
     addHeading(form, tr("Notes"));
-    // the size notes start at; each note view also has its own −/+ (Ctrl+wheel)
+    // the size of notes that were not given one of their own with −/+ (Ctrl+wheel)
     auto* noteZoom = new QComboBox(page);
     noteZoom->setObjectName("noteZoomDefault");
     int zoom = NoteEditor::defaultZoom();
@@ -348,8 +348,8 @@ QWidget* PreferencesDialog::readingPage()
     if (noteZoom->findData(zoom) < 0)
         noteZoom->addItem(QString("%1%").arg(zoom), zoom);
     noteZoom->setCurrentIndex(noteZoom->findData(zoom));
-    noteZoom->setToolTip(tr("The text size of notes; each note view can be made larger or smaller with its "
-                            "\u2212 and + buttons or Ctrl+wheel."));
+    noteZoom->setToolTip(tr("The text size of notes; one made larger or smaller with its \u2212 and + buttons or "
+                            "Ctrl+wheel keeps its own."));
     addControl(form, tr("Text size:"), noteZoom);
     connect(noteZoom, &QComboBox::currentIndexChanged, this, [noteZoom] {
         auto& ctx = AppContext::get();

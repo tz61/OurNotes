@@ -411,6 +411,7 @@ public:
     int zoom() const { return zoom_; }
     void setZoom(int percent);
     static int defaultZoom();  // /notes/zoom
+    static std::optional<int> zoomOf(const QString& key);  // a note's own, once it was made larger or smaller
     // Find in the note: a bar at the bottom of the note, opened with Ctrl+F there and
     // closed with Esc, a search field like the others (history, Tab, Aa); the hits are
     // marked, the current one more, Enter goes to the next one and Shift+Enter back.
@@ -455,6 +456,7 @@ private:
     bool fitOutline(int width);  // (of the note and it together; false: as it was)
     void updateToolbar();
     void zoomBy(int steps);
+    void keepZoom(std::optional<int> percent);  // for the next time the note is opened
     QString storeImage(const QImage& image);
     void buildFindBar();  // (see openFind)
     void closeFind(bool focusNote);
@@ -481,6 +483,7 @@ private:
     bool evenLines_ = false;  // baseFont_ has them (see evenLines)
     int zoom_ = 100;
     int defaultZoom_ = 100;
+    QTimer zoomTimer_;
     QTimer saveTimer_;
     int64_t libraryId_ = 0;
     QString key_;

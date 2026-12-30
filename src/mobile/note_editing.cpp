@@ -435,7 +435,7 @@ void NoteEditing::lookAtTables()
         widest = std::max(widest, right);
     }
     for (auto& h : gui::noteHeadings(doc))
-        headings << QVariantMap{{"level", h.level}, {"text", h.text}, {"at", h.position}, {"y", h.y}};
+        headings << QVariantMap{{"level", h.level}, {"text", h.text}, {"drawn", h.drawn}, {"at", h.position}, {"y", h.y}};
     if (wide == wideTables_ && marks == marks_ && headings == headings_)
         return;
     marks_ = marks;

@@ -179,8 +179,9 @@ Windows, with an app for Android, iPhone and iPad to read, annotate, write notes
   tables too. Delete and Backspace stop at the edges of a cell and of a table; an empty line
   beside a table goes with either. Backspace at the start of a heading shows its `## ` to change the level;
   leaving the line makes it a heading again. Ctrl+F in a note finds in it, in a bar at
-  the bottom of the note (with the same history, Tab and Aa as the search; Esc closes it). Each note view has its own text size (− / +, Ctrl+wheel), starting at the
-  size set in Preferences.
+  the bottom of the note (with the same history, Tab and Aa as the search; Esc closes it). A note is made larger or
+  smaller with − / + or Ctrl+wheel, and opens at that size the next time on this computer; a
+  click on the percentage (Ctrl+0) gives it the size set in Preferences again.
 - **Adding items** — by DOI, ISBN, arXiv ID or PMID (arXiv PDFs are downloaded), by
   dropping PDFs (metadata is found from the identifiers or title in the file, with a
   progress window), or by importing BibTeX / RIS / CSL JSON. PDF text is read locally;

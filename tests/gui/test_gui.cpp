@@ -113,6 +113,7 @@
 #include "gui/note_editor.h"
 #include "gui/note_marks.h"
 #include "gui/note_numbers.h"
+#include "gui/note_outline.h"
 #include "gui/note_tab.h"
 #include "gui/note_text.h"
 #include "gui/note_html.h"
@@ -18553,4 +18554,163 @@ TEST_CASE("reading time: a PDF read aloud in front counts by itself; paused, in 
     c.pass(*timer, 600);
     CHECK(timer->secondsOn(day) == 1380 + 120);
     aloud->stop();
+}
+
+TEST_CASE("math text: runs put together are taken apart as they were")
+{
+    using R = MathTextRun;
+    const std::vector<std::vector<R>> cases = {
+        {{R::Text, "1. Score: "}, {R::Inline, "\\nabla_x \\log p"}, {R::Text, " of it"}},
+        {{R::Inline, "x"}, {R::Text, "2 is no formula's end"}},
+        {{R::Text, "costs $5 and $6, "}, {R::Inline, "y_1"}},
+        {{R::Text, "a backslash \\"}, {R::Inline, "z"}},
+    };
+    for (auto& runs : cases) {
+        const auto text = asMathText(runs);
+        CAPTURE(ss(text));
+        auto back = mathTextRuns(text);
+        REQUIRE(back.size() == runs.size());
+        for (size_t i = 0; i < runs.size(); ++i) {
+            CHECK(back[i].kind == runs[i].kind);
+            CHECK(back[i].text.remove(QChar(0x2060)) == runs[i].text);
+        }
+    }
+    // two side by side stay two
+    auto two = mathTextRuns(asMathText({{R::Inline, "a"}, {R::Inline, "b"}}));
+    CHECK(std::count_if(two.begin(), two.end(), [](auto& r) { return r.kind == R::Inline; }) == 2);
+}
+
+TEST_CASE("notes: a heading's formulas are drawn beside the note, and in the list of headings to link to")
+{
+    app();
+    Env env;
+    const std::string html =
+        "<h1>Title</h1><p>a</p>"
+        "<h2>1. Score <span class=\"math\">$\\nabla_x \\log p(x)$</span></h2><p>b</p>"
+        "<h3>6.2 With <span class=\"math\">$\\epsilon$</span> written anew</h3><p>c</p>"
+        "<h3>6.3 A tall one <span class=\"math\">$\\frac{\\frac{a}{b}}{\\sum_{i=1}^{n} x_i}$</span></h3><p>d</p>"
+        "<h3>6.4 One that is far too long for the room there is beside a note, whatever <span class=\"math\">$E=mc^2$</span></h3><p>e</p>"
+        "<h3>7 costs $5 &amp; more</h3><p>f</p>";
+    auto key = qs(jstr(env.library.createNote(env.lib, html), "key"));
+    NoteEditor note;
+    note.resize(1100, 700);
+    note.setNote(env.lib, key);
+    note.show();
+    auto* outline = note.findChild<NoteOutline*>();
+    REQUIRE(outline);
+    REQUIRE(outline->isVisible());
+    REQUIRE(outline->count() == 6);
+    const auto& headings = outline->headings();
+    CHECK(headings[0].drawn.isEmpty());
+    CHECK(headings[1].text == "1. Score \\nabla_x \\log p(x)");  // (the words a link leads to)
+    CHECK(headings[1].drawn == "1. Score $\\nabla_x \\log p(x)$");
+    CHECK(headings[2].drawn == "6.2 With $\\epsilon$ written anew");
+    CHECK(headings[5].drawn.isEmpty());
+    // each row alike high, whatever is in it; the ink of a row stays in it
+    const int high = outline->sizeHintForRow(0);
+    for (int i = 0; i < outline->count(); ++i)
+        CHECK(outline->visualItemRect(outline->item(i)).height() == high);
+    // drawn: as wide as its letters and its formula, not as its source
+    auto inked = [](const QString& text, QSizeF size, bool line) {
+        QImage image(size.toSize(), QImage::Format_RGB32);
+        image.fill(Qt::white);
+        QPainter p(&image);
+        QFont font = QApplication::font();
+        if (line)
+            drawMathLine(&p, QRectF({}, size), text, font, Qt::black, 1);
+        else
+            p.drawText(QRectF({}, size), Qt::AlignLeft | Qt::AlignVCenter, text);
+        p.end();
+        QRect all;
+        for (int y = 0; y < image.height(); ++y)
+            for (int x = 0; x < image.width(); ++x)
+                if (qGray(image.pixel(x, y)) < 128)
+                    all |= QRect(x, y, 1, 1);
+        return all;
+    };
+    const auto drawn = inked(headings[1].drawn, {600, 30}, true), source = inked(headings[1].text, {600, 30}, false);
+    CHECK(drawn.width() > 60);
+    CHECK(drawn.width() < source.width() * 0.8);
+    // words without a formula: where they would be without this
+    const auto plain = inked("Plain words", {600, 30}, true), as = inked("Plain words", {600, 30}, false);
+    CHECK(std::abs(plain.top() - as.top()) <= 1);
+    CHECK(std::abs(plain.width() - as.width()) <= 1);
+    // a tall one is made as low as the row
+    const auto tall = inked(headings[3].drawn, {600, 24}, true);
+    CHECK(tall.top() >= 0);
+    CHECK(tall.height() <= 24);
+    CHECK(tall.top() > 0);
+    CHECK(tall.bottom() < 23);
+    // no room: cut, within its width, with the sign for it
+    for (int width : {30, 80, 120, 200, 300}) {
+        CAPTURE(width);
+        const auto cut = inked(headings[4].drawn, {qreal(width), 30}, true);
+        CHECK(cut.right() < width);
+        CHECK(cut.width() > width / 3);
+    }
+    // the list to choose one from, to link to it
+    auto* edit = note.findChild<NoteTextEdit*>();
+    QMenu menu;
+    edit->fillHeadings(&menu);
+    auto* list = menu.findChild<QListWidget*>("headingChoice");
+    REQUIRE(list);
+    REQUIRE(list->count() == 6);
+    auto cursor = edit->textCursor();
+    cursor.movePosition(QTextCursor::End);
+    edit->setTextCursor(cursor);
+    emit list->itemClicked(list->item(2));
+    emit list->itemActivated(list->item(2));  // (one click is both, on some desktops)
+    QTest::qWait(30);
+    CHECK(edit->document()->lastBlock().text() == "f6.2 With \\epsilon written anew");
+    if (std::getenv("OURNOTES_SCREENSHOT")) {
+        QTest::qWait(300);
+        note.grab().save(QString::fromLocal8Bit(std::getenv("OURNOTES_SCREENSHOT")));
+    }
+}
+
+TEST_CASE("notes: one made larger or smaller opens so the next time; the others as the preferences say")
+{
+    app();
+    Env env;
+    auto make = [&](const char* html) { return qs(jstr(env.library.createNote(env.lib, html), "key")); };
+    const auto a = make("<h1>A</h1><p>one</p>"), b = make("<p>two</p>"), c = make("<p>three</p>");
+    {
+        NoteEditor note;
+        note.setNote(env.lib, a);
+        CHECK(note.zoom() == 100);
+        note.findChild<NoteTextEdit*>()->zoomBy(1);
+        note.findChild<NoteTextEdit*>()->zoomBy(1);
+        CHECK(note.zoom() == 125);
+        // another in the same place: its own size, not that one's
+        note.setNote(env.lib, b);
+        CHECK(note.zoom() == 100);
+        CHECK(note.findChild<QToolButton*>("noteZoom")->text() == "100%");
+        note.findChild<NoteTextEdit*>()->zoomBy(-1);
+        CHECK(note.zoom() == 90);
+        note.setNote(env.lib, a);
+        CHECK(note.zoom() == 125);
+        CHECK(note.findChild<QToolButton*>("noteZoom")->text() == "125%");
+    }
+    // written, for the next start of the program
+    Config kept(env.config.path());
+    CHECK(kept.get("/notes/zooms", Json::array()).size() == 2);
+    {
+        NoteTab tab(env.lib, a);
+        CHECK(tab.editor()->zoom() == 125);
+        NoteTab other(env.lib, b), third(env.lib, c);
+        CHECK(other.editor()->zoom() == 90);
+        CHECK(third.editor()->zoom() == 100);
+        // the preferences' size is that of those without one
+        env.config.set("/notes/zoom", 150);
+        emit AppContext::get().appearanceChanged();
+        CHECK(tab.editor()->zoom() == 125);
+        CHECK(third.editor()->zoom() == 150);
+        // the percentage clicked: as those again, from now on
+        tab.editor()->findChild<QToolButton*>("noteZoom")->click();
+        CHECK(tab.editor()->zoom() == 150);
+    }
+    CHECK_FALSE(NoteEditor::zoomOf(a));
+    CHECK(NoteEditor::zoomOf(b) == 90);
+    // and the note itself is not touched
+    CHECK(jstr(*env.library.item(env.lib, ss(a)), "note") == "<h1>A</h1><p>one</p>");
 }
