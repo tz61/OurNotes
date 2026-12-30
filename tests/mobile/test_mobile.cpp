@@ -1015,6 +1015,7 @@ TEST_CASE("reader: a PDF is read aloud: a bar in the place of the tools, a tap o
     CHECK_FALSE(shown("tools"));
     voice->say(15);
     CHECK(reader->voice() == Reader::Speaking);
+    CHECK(rig.app->property("listening").toBool());  // (time read, without a touch)
     CHECK(reader->reading()->text() == "spoken");
     CHECK(reader->spokenWord().size() == 2);  // (broken at the end of a line)
     CHECK(rig.all("spokenWord").size() == 2);
@@ -1036,8 +1037,10 @@ TEST_CASE("reader: a PDF is read aloud: a bar in the place of the tools, a tap o
     // pause, and on; a sentence on, and back
     rig.touch("readAloudPlay");
     CHECK(reader->voice() == Reader::Paused);
+    CHECK_FALSE(rig.app->property("listening").toBool());
     rig.touch("readAloudPlay");
     CHECK(reader->voice() == Reader::Speaking);
+    CHECK(rig.app->property("listening").toBool());
     rig.touch("readAloudOn");
     CHECK(reader->reading()->text() == "All");
     rig.touch("readAloudBack");
@@ -3701,7 +3704,13 @@ TEST_CASE("the page read and the time of it are shared with the user's computers
     REQUIRE(QTest::qWaitFor([&] { return rig.lib.setting(rig.library, "lastPageIndex_" + a) == Json(1); }));
     // and the time, once it is left
     CHECK(rig.app->reading().reading());
-    time += 90 * 1000;
+    auto pass = [&](int seconds) {
+        for (; seconds > 0; seconds -= 10) {
+            time += 10 * 1000;
+            rig.app->reading().check();
+        }
+    };
+    pass(90);
     QMetaObject::invokeMethod(rig.window, "back");
     REQUIRE(QTest::qWaitFor([&] { return !rig.app->reading().reading(); }));
     auto log = readingSessions(rig.lib, rig.library, "20000101", "29990101");
@@ -3714,6 +3723,55 @@ TEST_CASE("the page read and the time of it are shared with the user's computers
     CHECK(rig.find("readToday")->isVisible());
     QTest::qWait(400);
     rig.shot("read-today");
+    // as on the computer: so many minutes without a touch, the same on every device; read aloud, throughout
+    CHECK(rig.app->readingIdleMinutes() == 3);
+    rig.openPdf(a);
+    REQUIRE(QTest::qWaitFor([&] { return rig.app->reading().reading(); }));
+    pass(170);
+    CHECK(rig.app->reading().reading());
+    pass(600);
+    CHECK_FALSE(rig.app->reading().reading());
+    log = readingSessions(rig.lib, rig.library, "20000101", "29990101");
+    REQUIRE(log.size() == 3);
+    CHECK(log[2].seconds() == 180);
+    // set in the settings, by a touch; one from a computer has its place among those there are
+    rig.lib.setSetting(rig.library, "readingIdleMinutes", 4);
+    rig.call("openSettings");
+    REQUIRE(QTest::qWaitFor([&] { return rig.find("readingIdle") != nullptr; }));
+    QTest::qWait(500);
+    auto* idle = rig.find("readingIdle");
+    auto* flick = idle->parentItem();
+    while (flick && !flick->inherits("QQuickFlickable"))
+        flick = flick->parentItem();
+    REQUIRE(flick);
+    flick->setProperty("contentY", flick->property("contentY").toReal() + rig.place(idle).center().y() - 400);
+    QTest::qWait(200);
+    rig.shot("read-settings");
+    CHECK(idle->property("model").toList().size() == 6);
+    CHECK(idle->property("current").toInt() == 3);
+    const auto box = rig.place(idle);
+    rig.touch(QPointF(box.left() + box.width() * 4.5 / 6, box.center().y()).toPoint());
+    CHECK(QTest::qWaitFor([&] { return rig.lib.setting(rig.library, "readingIdleMinutes") == Json(5); }));
+    CHECK(rig.app->readingIdleMinutes() == 5);
+    CHECK(idle->property("model").toList().size() == 5);
+    CHECK(idle->property("current").toInt() == 3);
+    rig.call("back");
+    QTest::qWait(500);
+    REQUIRE(rig.app->reading().reading());
+    pass(900);
+    log = readingSessions(rig.lib, rig.library, "20000101", "29990101");
+    REQUIRE(log.size() == 4);
+    CHECK(log[3].seconds() == 300);
+    rig.app->setProperty("listening", true);
+    rig.app->reading().activity();
+    pass(900);
+    CHECK(rig.app->reading().reading());
+    rig.app->setProperty("listening", false);
+    QMetaObject::invokeMethod(rig.window, "back");
+    REQUIRE(QTest::qWaitFor([&] { return !rig.app->reading().reading(); }));
+    log = readingSessions(rig.lib, rig.library, "20000101", "29990101");
+    REQUIRE(log.size() == 5);
+    CHECK(log[4].seconds() == 900);
     // not counted, when that is chosen
     rig.app->setCountsReading(false);
     CHECK(rig.app->readToday() == "");
@@ -6749,7 +6807,10 @@ TEST_CASE("the time a note is read or written is counted, as its paper's where i
     CHECK(rig.app->reading().session()->note);
     CHECK(rig.app->reading().session()->item == paper);
     CHECK(rig.app->reading().session()->title == "On the paper");
-    time += 70 * 1000;
+    for (int i = 0; i < 7; ++i) {
+        time += 10 * 1000;
+        rig.app->reading().check();
+    }
     QTest::qWait(500);
     rig.call("back");
     REQUIRE(QTest::qWaitFor([&] { return !rig.app->reading().reading(); }));

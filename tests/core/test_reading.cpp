@@ -140,3 +140,30 @@ TEST_CASE("reading log: a paper's notes are the paper's; sessions with a short l
     CHECK(papers[1].seconds == 300);
     CHECK(papers[1].notes == 0);
 }
+
+TEST_CASE("reading log: a paper open on two computers at once has its time once, and its notes theirs")
+{
+    const int64_t t = 1'800'000'000;
+    auto at = [&](int64_t from, int64_t to, const char* attachment, const char* item, bool note, const char* device) {
+        ReadingSession s;
+        s.start = t + from;
+        s.end = t + to;
+        s.library = "LIB1";
+        s.attachment = attachment;
+        s.item = item;
+        s.note = note;
+        s.device = device;
+        return s;
+    };
+    // the PDF on one, its note on the other for a part of it, and another paper there after
+    auto papers = papersRead({at(0, 600, "PDF1", "ITEM1", false, "desk"), at(300, 700, "NOTE1", "ITEM1", true, "laptop"),
+                              at(400, 500, "NOTE1", "ITEM1", true, "desk"), at(650, 900, "PDF2", "ITEM2", false, "desk")},
+                             t, t + 3600);
+    REQUIRE(papers.size() == 2);
+    CHECK(papers[0].seconds == 700);
+    CHECK(papers[0].notes == 400);
+    CHECK(papers[0].sessions == 3);
+    CHECK(papers[0].last == t + 700);
+    CHECK(papers[1].seconds == 250);
+    CHECK(papers[1].notes == 0);
+}

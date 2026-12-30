@@ -36,6 +36,11 @@ struct ReadingSession {
 
 inline constexpr const char* kReadingLogPrefix = "readingLog_";
 
+// How many minutes without an input count as reading: a setting of the same library, so that every
+// computer, phone and tablet counts alike. 1 to 30; none: not set.
+std::optional<int> readingIdleMinutes(Library& lib);
+void setReadingIdleMinutes(Library& lib, int minutes);
+
 // The library reading time is kept in: the first of type "user"; none without one.
 std::optional<int64_t> readingLogLibrary(Library& lib);
 

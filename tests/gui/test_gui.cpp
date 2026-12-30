@@ -14173,6 +14173,14 @@ struct ReadingClock {
         timer.clock = [this] { return now; };
         timer.target = [this] { return shown; };
     }
+    // Time going by, the timer checking as it does
+    void pass(ReadingTimer& timer, int seconds)
+    {
+        for (int64_t left = seconds * 1000LL; left > 0; left -= ReadingTimer::kCheckEveryMs) {
+            now += std::min<int64_t>(left, ReadingTimer::kCheckEveryMs);
+            timer.check();
+        }
+    }
 };
 
 std::vector<ReadingSession> writtenSessions(Env& env)
@@ -14182,7 +14190,7 @@ std::vector<ReadingSession> writtenSessions(Env& env)
 
 } // namespace
 
-TEST_CASE("reading time: from the first input to the last before a pause; leaving the PDF ends it there")
+TEST_CASE("reading time: three minutes without input count, no more; leaving the PDF ends it there")
 {
     app();
     Env env;
@@ -14195,22 +14203,20 @@ TEST_CASE("reading time: from the first input to the last before a pause; leavin
     c.shown = ReadingTimer::Target{env.lib, "ATTACH01", "A Paper"};
     timer.activity();
     CHECK(timer.reading());
-    c.now += 90'000;  // a minute and a half later: still reading (the pause is 2 minutes)
+    c.pass(timer, 90);
     timer.activity();
-    c.now += 100'000;
+    c.pass(timer, 100);
     timer.activity();
-    c.now += 119'000;
-    timer.check();
+    c.pass(timer, 179);  // looked at without a touch: read all the while
     CHECK(timer.reading());
     REQUIRE(timer.session());
-    CHECK(timer.session()->seconds() == 190);
-    c.now += 2'000;  // two minutes without input: ended at the last
-    timer.check();
+    CHECK(timer.session()->seconds() == 369);
+    c.pass(timer, 600);  // and gone away: up to three minutes after the last input
     CHECK_FALSE(timer.reading());
     auto s = writtenSessions(env);
     REQUIRE(s.size() == 1);
     CHECK(s[0].start == t0);
-    CHECK(s[0].end == t0 + 190);
+    CHECK(s[0].end == t0 + 370);
     CHECK(s[0].library == env.library.library(env.lib)->uid);
     CHECK(s[0].attachment == "ATTACH01");
     CHECK(s[0].title == "A Paper");
@@ -14218,7 +14224,6 @@ TEST_CASE("reading time: from the first input to the last before a pause; leavin
 
     // input again: another session; another PDF shown ends it then and there and starts that
     // one's; another program in front ends that
-    c.now += 600'000;
     auto t1 = c.now / 1000;
     timer.activity();
     c.now += 30'000;
@@ -14236,7 +14241,66 @@ TEST_CASE("reading time: from the first input to the last before a pause; leavin
     CHECK(s[1].end == t1 + 80);
     CHECK(s[2].attachment == "ATTACH02");
     CHECK(s[2].seconds() == 20);
-    CHECK(timer.secondsOn(QDate(2026, 11, 7)) == 190 + 80 + 20);
+    CHECK(timer.secondsOn(QDate(2026, 11, 7)) == 370 + 80 + 20);
+}
+
+TEST_CASE("reading time: pages turned every few minutes, nothing touched between; read aloud; the computer asleep")
+{
+    app();
+    Env env;
+    ReadingTimer timer;
+    ReadingClock c;
+    c.attach(timer);
+    const auto day = QDate(2026, 11, 7);
+    c.shown = ReadingTimer::Target{env.lib, "ATTACH01", "A Paper"};
+    // two and a half minutes a page: all of it
+    for (int i = 0; i < 4; ++i) {
+        timer.activity();
+        c.pass(timer, 150);
+    }
+    CHECK(timer.secondsOn(day) == 600);
+    // five a page: three of each
+    for (int i = 0; i < 2; ++i) {
+        timer.activity();
+        c.pass(timer, 300);
+    }
+    CHECK_FALSE(timer.reading());
+    CHECK(timer.secondsOn(day) == 600 + 360);
+
+    // read aloud: throughout, and then as without
+    bool aloud = true;
+    timer.listening = [&] { return aloud; };
+    timer.activity();
+    c.pass(timer, 1200);
+    CHECK(timer.reading());
+    CHECK(timer.secondsOn(day) == 960 + 1200);
+    aloud = false;
+    c.pass(timer, 600);
+    CHECK_FALSE(timer.reading());
+    CHECK(timer.secondsOn(day) == 2160 + 180);
+    // read aloud behind another window: not
+    aloud = true;
+    timer.activity();
+    c.pass(timer, 100);
+    c.shown.reset();
+    timer.activity();
+    CHECK_FALSE(timer.reading());
+    c.pass(timer, 300);
+    CHECK_FALSE(timer.reading());
+    CHECK(timer.secondsOn(day) == 2340 + 100);
+
+    // the computer slept: up to then
+    c.shown = ReadingTimer::Target{env.lib, "ATTACH01", "A Paper"};
+    for (bool on : {false, true}) {
+        aloud = on;
+        const auto before = timer.secondsOn(day);
+        timer.activity();
+        c.pass(timer, 40);
+        c.now += 100'000;
+        timer.check();
+        CHECK(timer.secondsOn(day) == before + 40);
+        timer.stop();
+    }
 }
 
 TEST_CASE("reading time: a glance is not kept, a long session is written as it goes, the clock set back ends it")
@@ -14258,7 +14322,7 @@ TEST_CASE("reading time: a glance is not kept, a long session is written as it g
     auto t1 = c.now / 1000;
     timer.activity();
     for (int i = 0; i < 6; ++i) {
-        c.now += 60'000;
+        c.pass(timer, 60);
         timer.activity();
     }
     auto s = writtenSessions(env);  // written at five minutes, while it goes on
@@ -14266,6 +14330,7 @@ TEST_CASE("reading time: a glance is not kept, a long session is written as it g
     CHECK(s[0].end == t1 + 300);
     CHECK(timer.reading());
     CHECK(timer.secondsOn(QDate(2026, 11, 7)) == 360);  // (with the session going on)
+    c.now += 1000;
     c.now -= 3'600'000;  // the clock set back an hour: ended at the last input, written once
     timer.activity();
     s = writtenSessions(env);
@@ -14291,14 +14356,13 @@ TEST_CASE("reading time: the pause set, and nothing counted while it is turned o
     c.attach(timer);
     c.shown = ReadingTimer::Target{env.lib, "ATTACH01", "A Paper"};
     timer.activity();
-    c.now += 30'000;
+    c.pass(timer, 30);
     timer.activity();
-    c.now += 61'000;
-    timer.check();
+    c.pass(timer, 70);
     CHECK_FALSE(timer.reading());
     auto s = writtenSessions(env);
     REQUIRE(s.size() == 1);
-    CHECK(s[0].seconds() == 30);
+    CHECK(s[0].seconds() == 90);
 
     env.config.set("/reading/enabled", false);
     c.now += 1000;
@@ -14351,6 +14415,17 @@ TEST_CASE("reading time: a note's tab counts, and one written in beside the libr
     window.openNote(env.lib, qs(alone));
     timer->activity();
     REQUIRE(timer->reading());
+    {  // another window in front: ended at once, and begun again back in this one, without an input
+        QWidget other;
+        other.show();
+        other.activateWindow();
+        REQUIRE(QTest::qWaitFor([&] { return QApplication::activeWindow() == &other; }));
+        CHECK_FALSE(timer->reading());
+        window.activateWindow();
+        REQUIRE(QTest::qWaitFor([&] { return QApplication::activeWindow() == &window; }));
+        CHECK(timer->reading());
+    }
+    timer->activity();
     CHECK(timer->session()->note);
     CHECK(timer->session()->attachment == alone);
     CHECK(timer->session()->item == alone);
@@ -14512,8 +14587,11 @@ TEST_CASE("reading time: today's at the right of the status bar; the window has 
     shown->setChecked(false);
     CHECK_FALSE(button->isVisible());
     CHECK(env.config.get("/reading/showInStatusBar") == false);
-    prefs.findChild<QSpinBox*>("readingIdleMinutes")->setValue(3);
+    CHECK(prefs.findChild<QSpinBox*>("readingIdleMinutes")->value() == 3);
     CHECK(ReadingTimer::idleSeconds() == 180);
+    prefs.findChild<QSpinBox*>("readingIdleMinutes")->setValue(5);
+    CHECK(ReadingTimer::idleSeconds() == 300);
+    CHECK(env.library.setting(env.lib, "readingIdleMinutes") == Json(5));  // (synced: on every device)
     shown->setChecked(true);
     CHECK(button->isVisible());
     prefs.findChild<QCheckBox*>("readingEnabled")->setChecked(false);
@@ -18416,4 +18494,63 @@ TEST_CASE("references, numbers: what is done in a formula's menu leaves the note
     note.caret(note.words("top") + 3);
     edit->paste();
     CHECK(edit->document()->begin().text() == "top(1)");
+}
+
+TEST_CASE("reading time: a PDF read aloud in front counts by itself; paused, in another tab or behind a window it does not")
+{
+    app();
+    FakeSpeaker::InTests fake;
+    Env env;
+    TempDir tmp;
+    auto file = tmp.path / "paper.pdf";
+    writeSamplePdf(file);
+    auto parent = env.library.createItem(env.lib, Json{{"itemType", "journalArticle"}, {"title", "Paper"}});
+    auto key = jstr(env.library.importAttachment(env.lib, file, jstr(parent, "key")), "key");
+    MainWindow window;
+    window.resize(1200, 800);
+    window.show();
+    window.activateWindow();
+    REQUIRE(QTest::qWaitFor([&] { return QApplication::activeWindow() == &window && qApp->applicationState() == Qt::ApplicationActive; }));
+    auto* timer = window.findChild<ReadingTimer*>();
+    REQUIRE(timer);
+    ReadingClock c;
+    timer->clock = [&] { return c.now; };
+    const auto day = QDate(2026, 11, 7);
+    window.openAttachment(env.lib, qs(key));
+    auto* tabs = window.findChild<QTabWidget*>("mainTabs");
+    auto* reader = qobject_cast<ReaderTab*>(tabs->currentWidget());
+    REQUIRE(reader);
+    timer->activity();
+    REQUIRE(timer->reading());
+    auto* aloud = reader->view()->readAloud();
+    REQUIRE(aloud->start(0, 0));
+    FakeSpeaker::last()->say(0);
+    REQUIRE(aloud->state() == ReadAloud::Reading);
+    CHECK(timer->listening());
+    c.pass(*timer, 1200);  // twenty minutes, nothing touched
+    CHECK(timer->reading());
+    CHECK(timer->secondsOn(day) == 1200);
+    aloud->pause();
+    CHECK_FALSE(timer->listening());
+    c.pass(*timer, 600);
+    CHECK_FALSE(timer->reading());
+    CHECK(timer->secondsOn(day) == 1200 + 180);
+    // the library in front, and another window: at once
+    aloud->resume();
+    timer->activity();
+    c.pass(*timer, 60);
+    tabs->setCurrentIndex(0);
+    CHECK_FALSE(timer->reading());
+    CHECK_FALSE(timer->listening());
+    tabs->setCurrentWidget(reader);
+    CHECK(timer->reading());
+    c.pass(*timer, 60);
+    QWidget other;
+    other.show();
+    other.activateWindow();
+    REQUIRE(QTest::qWaitFor([&] { return QApplication::activeWindow() == &other; }));
+    CHECK_FALSE(timer->reading());
+    c.pass(*timer, 600);
+    CHECK(timer->secondsOn(day) == 1380 + 120);
+    aloud->stop();
 }

@@ -75,6 +75,8 @@ App::App(QObject* parent) : QObject(parent), items_(this)
         // (a page read or the time of it changes nothing that is listed)
         if (type != "setting" || keys.contains("tagColors"))
             refreshTimer_.start();
+        if (type == "setting" && keys.contains("readingIdleMinutes"))
+            emit settingsChanged();  // (set on another device)
         if (!sync_.isRunning())
             unsent_ = true;
     });
@@ -172,6 +174,7 @@ App::App(QObject* parent) : QObject(parent), items_(this)
             return std::nullopt;
         return readNow_;
     };
+    reading_.listening = [this] { return listening_; };
     if (auto* app = qobject_cast<QGuiApplication*>(QCoreApplication::instance()))
         connect(app, &QGuiApplication::applicationStateChanged, &reading_, &gui::ReadingTimer::activity);
     connect(&reading_, &gui::ReadingTimer::changed, this, &App::readingChanged);
@@ -593,6 +596,14 @@ QString App::readToday() const
 {
     auto seconds = countsReading() ? reading_.secondsOn(QDate::currentDate()) : 0;
     return seconds < 60 ? QString() : gui::readingDuration(seconds);
+}
+
+void App::setReadingIdleMinutes(int minutes)
+{
+    if (minutes == readingIdleMinutes())
+        return;
+    gui::ReadingTimer::setIdleMinutes(minutes);
+    emit settingsChanged();
 }
 
 void App::setCountsReading(bool on)

@@ -17,6 +17,22 @@ std::optional<int64_t> readingLogLibrary(Library& lib)
     return std::nullopt;
 }
 
+static constexpr const char* kIdleMinutes = "readingIdleMinutes";
+
+std::optional<int> readingIdleMinutes(Library& lib)
+{
+    if (auto id = readingLogLibrary(lib))
+        if (auto minutes = lib.setting(*id, kIdleMinutes); minutes.is_number())
+            return int(std::clamp(minutes.get<double>(), 1.0, 30.0));
+    return std::nullopt;
+}
+
+void setReadingIdleMinutes(Library& lib, int minutes)
+{
+    if (auto id = readingLogLibrary(lib))
+        lib.setSetting(*id, kIdleMinutes, std::clamp(minutes, 1, 30));
+}
+
 std::string readingLogKey(const std::string& day, const std::string& deviceId)
 {
     return kReadingLogPrefix + day + "_" + deviceId;
@@ -24,14 +40,19 @@ std::string readingLogKey(const std::string& day, const std::string& deviceId)
 
 std::vector<PaperRead> papersRead(const std::vector<ReadingSession>& sessions, int64_t from, int64_t to)
 {
-    std::map<std::pair<std::string, std::string>, PaperRead> papers;
+    struct Read {
+        PaperRead paper;
+        std::vector<ReadingSession> all, notes;
+    };
+    std::map<std::pair<std::string, std::string>, Read> papers;
     for (auto& s : sessions) {
-        const auto seconds = readingSeconds({s}, from, to);
-        if (!seconds)
+        if (!readingSeconds({s}, from, to))
             continue;
-        auto& p = papers[{s.library, s.item}];
-        p.seconds += seconds;
-        p.notes += s.note ? seconds : 0;
+        auto& read = papers[{s.library, s.item}];
+        read.all.push_back(s);
+        if (s.note)
+            read.notes.push_back(s);
+        auto& p = read.paper;
         ++p.sessions;
         if (s.end >= p.last) {
             p.last = s.end;
@@ -39,8 +60,11 @@ std::vector<PaperRead> papersRead(const std::vector<ReadingSession>& sessions, i
         }
     }
     std::vector<PaperRead> out;
-    for (auto& [key, p] : papers)
-        out.push_back(p);
+    for (auto& [key, read] : papers) {
+        read.paper.seconds = readingSeconds(read.all, from, to);  // (on two computers at once: once)
+        read.paper.notes = readingSeconds(read.notes, from, to);
+        out.push_back(read.paper);
+    }
     std::stable_sort(out.begin(), out.end(), [](const PaperRead& a, const PaperRead& b) { return a.seconds > b.seconds; });
     return out;
 }

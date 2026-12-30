@@ -329,7 +329,7 @@ AppPage {
             }
             Card {
                 title: qsTr("Reading")
-                remark: qsTr("With a pen only: a finger scrolls with any tool, and a palm on the screen draws nothing. The time you read is kept in your own library, with your computers'.")
+                remark: qsTr("With a pen only: a finger scrolls with any tool, and a palm on the screen draws nothing. The time you read is kept in your own library, with your computers', and counted as there: a page takes its time without a touch, a PDF read aloud counts throughout, and leaving the app ends it at once.")
                 CardRow {
                     icon_: "pen"
                     text: qsTr("Draw with a pen only")
@@ -343,6 +343,32 @@ AppPage {
                     text: qsTr("Count the time I read")
                     onClicked: App.countsReading = !App.countsReading
                     Toggle { Accessible.name: qsTr("Count the time I read"); checked: App.countsReading; onToggled: App.countsReading = checked }
+                }
+                Column {
+                    visible: App.countsReading
+                    width: parent.width
+                    topPadding: 4
+                    bottomPadding: 14
+                    spacing: 10
+                    Text {
+                        x: 56
+                        width: parent.width - x - 14
+                        text: qsTr("Without a touch it counts for up to")
+                        color: Theme.soft
+                        font.pixelSize: 13
+                        wrapMode: Text.Wrap
+                    }
+                    Segments {
+                        id: minutes
+                        objectName: "readingIdle"
+                        // (one that was set on a computer has its place among them)
+                        readonly property var choices: [1, 2, 3, 5, 10].concat([1, 2, 3, 5, 10].includes(App.readingIdleMinutes) ? [] : [App.readingIdleMinutes]).sort((a, b) => a - b)
+                        x: 14
+                        width: parent.width - 28
+                        model: choices.map(m => qsTr("%1 min").arg(m))
+                        current: choices.indexOf(App.readingIdleMinutes)
+                        onChosen: index => App.readingIdleMinutes = choices[index]
+                    }
                 }
             }
 

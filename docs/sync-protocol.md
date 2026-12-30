@@ -58,8 +58,10 @@ its title at the time. For a note (from 0.3.12 on) `attachment` is the note, and
 the session has `"type": "note"`; `item` is the item the note is under, or the
 note itself. A session going on is written every few minutes and when
 it ends, each time in place of itself (the same `start` and `attachment`). A
-session counts from the first input to the last before a pause (2 minutes unless
-set otherwise), with the app in front and a PDF or a note shown.
+session counts from the first input on, with the app in front and a PDF or a note
+shown, and ends when that is no more so, or 3 minutes after the last input (the
+library's `setting` object `readingIdleMinutes`, a number from 1 to 30, says
+otherwise). A PDF read aloud needs none.
 
 ## Client algorithm
 

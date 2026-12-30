@@ -279,13 +279,9 @@ AppPage {
                 stop()
         }
     }
-    Timer {  // listened to with the page in front, it is being read
-        interval: 20000
-        running: view.inFront && pdf.voice === Reader.Speaking
-        repeat: true
-        triggeredOnStart: true
-        onTriggered: App.stillReading()
-    }
+    // Listened to with the page in front, it is being read
+    readonly property bool listenedTo: inFront && pdf.voice === Reader.Speaking
+    onListenedToChanged: App.listening = listenedTo
 
     // --- the bars ----------------------------------------------------------------------------
     // Away while one reads: a scroll, up or down, takes them away and never brings them back. A
@@ -493,7 +489,7 @@ AppPage {
     }
     // where it is read, for the library's "Continue Reading"
     function remember() { if (pdf.ready) App.reading(key, page, pdf.pageCount) }
-    Component.onDestruction: { remember(); if (inFront) App.readNow("", "") }
+    Component.onDestruction: { remember(); if (listenedTo) App.listening = false; if (inFront) App.readNow("", "") }
     // and the time of it
     readonly property bool inFront: pdf.ready && T.StackView.status === T.StackView.Active
     onInFrontChanged: {

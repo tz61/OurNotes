@@ -71,6 +71,8 @@ class App : public QObject {
     Q_PROPERTY(QVariantList recent READ recent NOTIFY recentChanged)  // what was read last
     Q_PROPERTY(QString readToday READ readToday NOTIFY readingChanged)  // "23 min", on every device; empty: nothing yet
     Q_PROPERTY(bool countsReading READ countsReading WRITE setCountsReading NOTIFY settingsChanged)
+    Q_PROPERTY(int readingIdleMinutes READ readingIdleMinutes WRITE setReadingIdleMinutes NOTIFY settingsChanged)  // without a touch, that count: on every device
+    Q_PROPERTY(bool listening MEMBER listening_ NOTIFY listeningChanged)  // the PDF in front is read aloud
     Q_PROPERTY(QString version READ version CONSTANT)
     Q_PROPERTY(QString built READ built CONSTANT)  // when, in local time; empty: not known
 
@@ -121,6 +123,8 @@ public:
     QString readToday() const;
     bool countsReading() const { return gui::ReadingTimer::enabled(); }
     void setCountsReading(bool on);
+    int readingIdleMinutes() const { return gui::ReadingTimer::idleMinutes(); }
+    void setReadingIdleMinutes(int minutes);
     gui::ReadingTimer& reading() { return reading_; }
     // The item as a reference (in the style of the computer's Copy Bibliography), to the clipboard
     Q_INVOKABLE bool copyReference(const QString& key);
@@ -205,7 +209,6 @@ public:
     qreal readAloudSpeed() const;
     void setReadAloudSpeed(qreal speed);
     QVariantList readAloudSpeeds() const;
-    Q_INVOKABLE void stillReading() { reading_.activity(); }  // without a touch: it is read aloud
     bool numbersFormulas() const;
     void setNumbersFormulas(bool on);
     // A formula's number in its LaTeX: {body: without it, tagged, counted}
@@ -239,6 +242,7 @@ signals:
     void settingsChanged();
     void recentChanged();
     void readingChanged();
+    void listeningChanged();
     void fileReady(const QString& key);
     void fileFailed(const QString& key, const QString& message);
 
@@ -255,6 +259,7 @@ private:
     gui::SyncController sync_;
     gui::ReadingTimer reading_;
     gui::ReadingTimer::Target readNow_;
+    bool listening_ = false;
     ItemsModel items_;
     QTimer refreshTimer_, searchTimer_;
     qint64 libraryId_ = 0;

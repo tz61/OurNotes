@@ -51,8 +51,8 @@ QIcon kindIcon(bool note) { return icon(note ? "type-note" : "type-pdf"); }
 QString howCounted()
 {
     int minutes = ReadingTimer::idleSeconds() / 60;
-    return QObject::tr("Reading counts while a PDF or a note is shown in OurNotes, in front, until %1 pass without mouse "
-                       "or keyboard input; the time after the last input is not counted.")
+    return QObject::tr("Reading counts while a PDF or a note is shown in OurNotes, in front, and up to %1 without mouse "
+                       "or keyboard input; a PDF read aloud counts throughout.")
         .arg(minutes == 1 ? QObject::tr("a minute") : QObject::tr("%1 minutes").arg(minutes));
 }
 

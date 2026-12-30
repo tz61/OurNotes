@@ -60,6 +60,7 @@
 #include "gui/note_tab.h"
 #include "gui/preferences.h"
 #include "gui/reader/reader_tab.h"
+#include "gui/read_aloud.h"
 #include "gui/reading_timer.h"
 #include "gui/reading_window.h"
 #include "gui/theme.h"
@@ -228,6 +229,11 @@ MainWindow::MainWindow()
             if (auto* e = qobject_cast<NoteEditor*>(w); e && !e->key().isEmpty())
                 return ReadingTimer::Target{e->libraryId(), e->key(), {}};
         return std::nullopt;
+    };
+    reading_->listening = [this] {
+        auto* r = qobject_cast<ReaderTab*>(tabs_->currentWidget());
+        auto* aloud = r ? r->view()->readAloud() : nullptr;
+        return aloud && aloud->state() == ReadAloud::Reading && !aloud->isGettingReady();
     };
     connect(qApp, &QGuiApplication::applicationStateChanged, reading_, &ReadingTimer::activity);
     connect(qApp, &QGuiApplication::focusWindowChanged, reading_, &ReadingTimer::activity);

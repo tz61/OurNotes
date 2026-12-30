@@ -38,6 +38,7 @@
 #include "gui/note_editor.h"
 #include "gui/note_numbers.h"
 #include "gui/read_aloud.h"
+#include "gui/reading_timer.h"
 #include "gui/reader/translation_popup.h"
 #include "gui/speaker_google.h"
 #include "gui/server_dialogs.h"
@@ -382,15 +383,16 @@ QWidget* PreferencesDialog::readingPage()
     idle->setObjectName("readingIdleMinutes");
     idle->setRange(1, 30);
     idle->setSuffix(tr(" min"));
-    idle->setValue(std::clamp(cfg.get("/reading/idleMinutes", 2).get<int>(), 1, 30));
+    idle->setValue(ReadingTimer::idleMinutes());
     auto* idleRow = new QWidget(page);
     auto* idleLayout = new QHBoxLayout(idleRow);
     idleLayout->setContentsMargins(0, 0, 0, 0);
-    idleLayout->addWidget(new QLabel(tr("Pause after"), idleRow));
+    idleLayout->addWidget(new QLabel(tr("Count up to"), idleRow));
     idleLayout->addWidget(idle);
     idleLayout->addWidget(new QLabel(tr("without mouse or keyboard input"), idleRow), 1);
-    idleRow->setToolTip(tr("The time after the last input is not counted. Reading a page can take a minute or two "
-                           "without touching anything."));
+    idleRow->setToolTip(tr("A page is read without touching anything: so long counts as well, and what is beyond it does "
+                           "not, until the next input. A PDF read aloud counts throughout. In another window or program, "
+                           "or minimized, nothing counts. The same on all your devices."));
     form->addRow(QString(), idleRow);
     auto* showReading = new QCheckBox(tr("Show today's reading time in the status bar"), page);
     showReading->setObjectName("readingInStatusBar");
@@ -405,7 +407,10 @@ QWidget* PreferencesDialog::readingPage()
         changedReading("/reading/enabled", on);
         follow();
     });
-    connect(idle, &QSpinBox::valueChanged, this, [changedReading](int v) { changedReading("/reading/idleMinutes", v); });
+    connect(idle, &QSpinBox::valueChanged, this, [](int v) {
+        ReadingTimer::setIdleMinutes(v);
+        emit AppContext::get().readingSettingsChanged();
+    });
     connect(showReading, &QCheckBox::toggled, this,
             [changedReading](bool on) { changedReading("/reading/showInStatusBar", on); });
 

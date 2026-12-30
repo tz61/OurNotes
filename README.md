@@ -99,9 +99,11 @@ Windows, with an app for Android, iPhone and iPad to read, annotate, write notes
 - **Updates** — at each start OurNotes asks GitHub for the latest release, and says so if there
   is a newer one, with its download page. "Don't Remind Me Again" there, or Preferences, turns
   this off; Help → Check for Updates… looks at any time. Nothing is installed by itself.
-- **Reading time** — counted while OurNotes is in front with a PDF or a note shown, up to the
-  last mouse or keyboard input before a pause of 2 minutes (set in Preferences); the time after
-  that input is not counted, nor is time in the library or another program. Today's total
+- **Reading time** — counted while OurNotes is in front with a PDF or a note shown. A page is read
+  without touching anything, so up to 3 minutes without input count as well (set in Preferences or
+  a phone's settings, for all your devices at once), and a PDF read aloud counts throughout. Another
+  window or program in front, or OurNotes minimized, ends it at once, and time in the library is not
+  counted: the same on computers, phones and tablets. Today's total
   is at the right of the status bar, dimmed while not counting. *Tools → Reading Time* (or
   a click on it) shows the last two weeks as bars and, for the day picked, what the time went
   to: each paper (with its notes) and note, how long, and in which hours, each in its colour;
