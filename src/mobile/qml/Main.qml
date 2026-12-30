@@ -139,9 +139,11 @@ ApplicationWindow {
         }
         if (App.libraryId !== to.library)
             App.libraryId = to.library
-        if (to.kind === "note")
-            openNote(to.key)
-        else if (to.kind === "annotation")
+        if (to.kind === "note") {
+            const front = stack.currentItem
+            if (!front || front.objectName !== "notePage" || !front.follow(url))
+                stack.push("NotePage.qml", { key: to.key, place: url })
+        } else if (to.kind === "annotation")
             openPlace(to.parent, { mark: to.key })
         else if (to.kind === "attachment" && App.pdfOf(to.key) === to.key)
             openPlace(to.key, to.mark !== "" ? { mark: to.mark } : to.page > 0 ? { place: { page: to.page - 1, y: to.y } } : {})

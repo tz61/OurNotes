@@ -459,6 +459,25 @@ bool deleteFormula(QTextCursor& cursor, const QKeyEvent* key)
     const bool on = key->matches(QKeySequence::Delete), back = key->key() == Qt::Key_Backspace && !(key->modifiers() & ~Qt::ShiftModifier);
     if (on == back || cursor.hasSelection())
         return false;
+    if (const auto beside = [&] {
+            QTextCursor c(cursor.document());
+            c.setPosition(std::min(cursor.position() + (on ? 1 : 0), cursor.document()->characterCount() - 1));
+            return c.charFormat().anchorHref();
+        }(); beside.contains(QLatin1String("?formula="))) {
+        const auto text = cursor.block().text();
+        const int at = cursor.positionInBlock();
+        const int other = on ? int(text.indexOf(')', at)) + 1 : at > 0 ? int(text.lastIndexOf('(', at - 1)) : -1;
+        const auto number = on ? text.mid(at, other - at) : text.mid(std::max(0, other), at - other);
+        static const QRegularExpression whole(R"(^\([^()]*\)$)");
+        if (other >= 0 && whole.match(number).hasMatch()) {
+            QTextCursor reference(cursor);
+            reference.setPosition(cursor.block().position() + other, QTextCursor::KeepAnchor);
+            cursor.beginEditBlock();
+            reference.removeSelectedText();
+            cursor.endEditBlock();
+            return true;
+        }
+    }
     QTextCursor formula(cursor);
     if (!formula.movePosition(on ? QTextCursor::NextCharacter : QTextCursor::PreviousCharacter, QTextCursor::KeepAnchor) ||
         formula.selectedText() != QString(QChar::ObjectReplacementCharacter))
@@ -508,7 +527,7 @@ void prepareNote(QTextDocument* doc)
         }
     styleNoteTables(doc);
     markCaptions(doc);
-    countFormulas(doc, [&] { return all; });  // (changed elsewhere, by a program that does not count)
+    countFormulas(doc, [&] { return all; }, true);  // (changed elsewhere, by a program that does not count)
     all.endEditBlock();
 }
 

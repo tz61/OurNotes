@@ -117,6 +117,12 @@ public:
     // The numbers of the note's displayed formulas (gui/note_numbers.h): {without, counted, written}
     Q_INVOKABLE QVariantMap formulaNumbers() const;
     Q_INVOKABLE void numberFormulas(bool on);  // all of them; also while it is only read
+    // Links to formulas and headings of the note (gui/note_numbers.h)
+    Q_INVOKABLE QVariantList formulas() const;  // {at, latex, number}: those that can be referred to
+    Q_INVOKABLE void referToFormula(int at);    // a link to it where the cursor is: its number
+    Q_INVOKABLE void referToHeading(const QString& words);
+    // Where a link leads in the note: y in the text; -1: it is not there any more; -2: it leads elsewhere
+    Q_INVOKABLE qreal placeOf(const QString& url) const;
     QString link() const;
     Q_INVOKABLE void setLink(const QString& address);
     Q_INVOKABLE void addPicture(const QUrl& file);
@@ -157,6 +163,8 @@ private:
     void count();
     void settle();  // after what was typed
     void countAgain();  // the formulas' numbers, with the step before
+    void finishLine(bool leaving = false);
+    QTextCursor written_;  // at a $…$ just written: its line left with nothing else in it, it is $$…$$
     void lookAtTables();
     void dressTyped(int length);  // in what was chosen for it
     std::vector<QTextCharFormat> formatsOf(int from, int to) const;

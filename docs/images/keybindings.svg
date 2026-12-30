@@ -1,6 +1,6 @@
-<svg xmlns="http://www.w3.org/2000/svg" width="1272" height="1262" viewBox="0 0 1272 1262" font-family="-apple-system, 'Segoe UI', 'Noto Sans', Helvetica, Arial, sans-serif">
+<svg xmlns="http://www.w3.org/2000/svg" width="1272" height="1292" viewBox="0 0 1272 1292" font-family="-apple-system, 'Segoe UI', 'Noto Sans', Helvetica, Arial, sans-serif">
 <!-- drawn by scripts/keybindings-figure.py -->
-<rect x="0.5" y="0.5" width="1271" height="1261" rx="12" fill="#ffffff" stroke="#d1d9e0"/>
+<rect x="0.5" y="0.5" width="1271" height="1291" rx="12" fill="#ffffff" stroke="#d1d9e0"/>
 <text x="28" y="48" font-size="20" font-weight="700" fill="#1f2328">OurNotes key bindings</text>
 <text x="1244" y="48" text-anchor="end" font-size="12.5" fill="#59636e">On macOS, Ctrl is ⌘ Command</text>
 <text x="28" y="90" font-size="15" font-weight="600" fill="#3d74d6">PDF reader, on the page</text>
@@ -525,87 +525,104 @@
 <text x="744.1" y="977" text-anchor="middle" font-family="ui-monospace, 'SF Mono', 'Cascadia Mono', 'DejaVu Sans Mono', Menlo, Consolas, monospace" font-size="12.5" fill="#1f2328">Enter</text>
 <text x="944.0" y="977" font-size="13.5" fill="#1f2328">In a formula: the next line, aligned at =</text>
 <line x1="664" y1="988.5" x2="1244" y2="988.5" stroke="#d1d9e0" stroke-width="0.6"/>
-<rect x="664.0" y="992" width="22.0" height="21" rx="4" fill="#f6f8fa" stroke="#c4ccd4"/>
-<rect x="664.0" y="1011" width="22.0" height="2" rx="1" fill="#c4ccd4"/>
-<text x="675.0" y="1007" text-anchor="middle" font-family="ui-monospace, 'SF Mono', 'Cascadia Mono', 'DejaVu Sans Mono', Menlo, Consolas, monospace" font-size="12.5" fill="#1f2328">#</text>
-<text x="692.0" y="1007" fill="#59636e" font-size="12">/</text>
-<rect x="703.0" y="992" width="22.0" height="21" rx="4" fill="#f6f8fa" stroke="#c4ccd4"/>
-<rect x="703.0" y="1011" width="22.0" height="2" rx="1" fill="#c4ccd4"/>
-<text x="714.0" y="1007" text-anchor="middle" font-family="ui-monospace, 'SF Mono', 'Cascadia Mono', 'DejaVu Sans Mono', Menlo, Consolas, monospace" font-size="12.5" fill="#1f2328">-</text>
-<text x="731.0" y="1007" fill="#59636e" font-size="12">/</text>
-<rect x="742.0" y="992" width="26.8" height="21" rx="4" fill="#f6f8fa" stroke="#c4ccd4"/>
-<rect x="742.0" y="1011" width="26.8" height="2" rx="1" fill="#c4ccd4"/>
-<text x="755.4" y="1007" text-anchor="middle" font-family="ui-monospace, 'SF Mono', 'Cascadia Mono', 'DejaVu Sans Mono', Menlo, Consolas, monospace" font-size="12.5" fill="#1f2328">1.</text>
-<text x="774.8" y="1007" fill="#59636e" font-size="12">/</text>
-<rect x="785.8" y="992" width="22.0" height="21" rx="4" fill="#f6f8fa" stroke="#c4ccd4"/>
-<rect x="785.8" y="1011" width="22.0" height="2" rx="1" fill="#c4ccd4"/>
-<text x="796.8" y="1007" text-anchor="middle" font-family="ui-monospace, 'SF Mono', 'Cascadia Mono', 'DejaVu Sans Mono', Menlo, Consolas, monospace" font-size="12.5" fill="#1f2328">&gt;</text>
-<text x="944.0" y="1007" font-size="13.5" fill="#1f2328">Line start, then space: heading, lists, quote</text>
+<rect x="664.0" y="992" width="41.6" height="21" rx="4" fill="#f6f8fa" stroke="#c4ccd4"/>
+<rect x="664.0" y="1011" width="41.6" height="2" rx="1" fill="#c4ccd4"/>
+<text x="684.8" y="1007" text-anchor="middle" font-family="ui-monospace, 'SF Mono', 'Cascadia Mono', 'DejaVu Sans Mono', Menlo, Consolas, monospace" font-size="12.5" fill="#1f2328">Ctrl</text>
+<text x="709.6" y="1007" fill="#59636e" font-size="11">+</text>
+<rect x="719.6" y="992" width="41.6" height="21" rx="4" fill="#f6f8fa" stroke="#c4ccd4"/>
+<rect x="719.6" y="1011" width="41.6" height="2" rx="1" fill="#c4ccd4"/>
+<text x="740.4" y="1007" text-anchor="middle" font-family="ui-monospace, 'SF Mono', 'Cascadia Mono', 'DejaVu Sans Mono', Menlo, Consolas, monospace" font-size="12.5" fill="#1f2328">Left</text>
+<text x="767.2" y="1007" fill="#59636e" font-size="12">/</text>
+<rect x="778.2" y="992" width="41.6" height="21" rx="4" fill="#f6f8fa" stroke="#c4ccd4"/>
+<rect x="778.2" y="1011" width="41.6" height="2" rx="1" fill="#c4ccd4"/>
+<text x="799.0" y="1007" text-anchor="middle" font-family="ui-monospace, 'SF Mono', 'Cascadia Mono', 'DejaVu Sans Mono', Menlo, Consolas, monospace" font-size="12.5" fill="#1f2328">Ctrl</text>
+<text x="823.8" y="1007" fill="#59636e" font-size="11">+</text>
+<rect x="833.8" y="992" width="49.0" height="21" rx="4" fill="#f6f8fa" stroke="#c4ccd4"/>
+<rect x="833.8" y="1011" width="49.0" height="2" rx="1" fill="#c4ccd4"/>
+<text x="858.3" y="1007" text-anchor="middle" font-family="ui-monospace, 'SF Mono', 'Cascadia Mono', 'DejaVu Sans Mono', Menlo, Consolas, monospace" font-size="12.5" fill="#1f2328">Right</text>
+<text x="944.0" y="1007" font-size="13.5" fill="#1f2328">After a link in the note: back / there again</text>
 <line x1="664" y1="1018.5" x2="1244" y2="1018.5" stroke="#d1d9e0" stroke-width="0.6"/>
-<rect x="664.0" y="1022" width="78.6" height="21" rx="4" fill="#f6f8fa" stroke="#c4ccd4"/>
-<rect x="664.0" y="1041" width="78.6" height="2" rx="1" fill="#c4ccd4"/>
-<text x="703.3" y="1037" text-anchor="middle" font-family="ui-monospace, 'SF Mono', 'Cascadia Mono', 'DejaVu Sans Mono', Menlo, Consolas, monospace" font-size="12.5" fill="#1f2328">Backspace</text>
-<text x="944.0" y="1037" font-size="13.5" fill="#1f2328">At a heading's start: its #s, to edit</text>
+<rect x="664.0" y="1022" width="22.0" height="21" rx="4" fill="#f6f8fa" stroke="#c4ccd4"/>
+<rect x="664.0" y="1041" width="22.0" height="2" rx="1" fill="#c4ccd4"/>
+<text x="675.0" y="1037" text-anchor="middle" font-family="ui-monospace, 'SF Mono', 'Cascadia Mono', 'DejaVu Sans Mono', Menlo, Consolas, monospace" font-size="12.5" fill="#1f2328">#</text>
+<text x="692.0" y="1037" fill="#59636e" font-size="12">/</text>
+<rect x="703.0" y="1022" width="22.0" height="21" rx="4" fill="#f6f8fa" stroke="#c4ccd4"/>
+<rect x="703.0" y="1041" width="22.0" height="2" rx="1" fill="#c4ccd4"/>
+<text x="714.0" y="1037" text-anchor="middle" font-family="ui-monospace, 'SF Mono', 'Cascadia Mono', 'DejaVu Sans Mono', Menlo, Consolas, monospace" font-size="12.5" fill="#1f2328">-</text>
+<text x="731.0" y="1037" fill="#59636e" font-size="12">/</text>
+<rect x="742.0" y="1022" width="26.8" height="21" rx="4" fill="#f6f8fa" stroke="#c4ccd4"/>
+<rect x="742.0" y="1041" width="26.8" height="2" rx="1" fill="#c4ccd4"/>
+<text x="755.4" y="1037" text-anchor="middle" font-family="ui-monospace, 'SF Mono', 'Cascadia Mono', 'DejaVu Sans Mono', Menlo, Consolas, monospace" font-size="12.5" fill="#1f2328">1.</text>
+<text x="774.8" y="1037" fill="#59636e" font-size="12">/</text>
+<rect x="785.8" y="1022" width="22.0" height="21" rx="4" fill="#f6f8fa" stroke="#c4ccd4"/>
+<rect x="785.8" y="1041" width="22.0" height="2" rx="1" fill="#c4ccd4"/>
+<text x="796.8" y="1037" text-anchor="middle" font-family="ui-monospace, 'SF Mono', 'Cascadia Mono', 'DejaVu Sans Mono', Menlo, Consolas, monospace" font-size="12.5" fill="#1f2328">&gt;</text>
+<text x="944.0" y="1037" font-size="13.5" fill="#1f2328">Line start, then space: heading, lists, quote</text>
 <line x1="664" y1="1048.5" x2="1244" y2="1048.5" stroke="#d1d9e0" stroke-width="0.6"/>
-<rect x="664.0" y="1052" width="41.6" height="21" rx="4" fill="#f6f8fa" stroke="#c4ccd4"/>
-<rect x="664.0" y="1071" width="41.6" height="2" rx="1" fill="#c4ccd4"/>
-<text x="684.8" y="1067" text-anchor="middle" font-family="ui-monospace, 'SF Mono', 'Cascadia Mono', 'DejaVu Sans Mono', Menlo, Consolas, monospace" font-size="12.5" fill="#1f2328">Ctrl</text>
-<text x="709.6" y="1067" fill="#59636e" font-size="11">+</text>
-<rect x="719.6" y="1052" width="22.0" height="21" rx="4" fill="#f6f8fa" stroke="#c4ccd4"/>
-<rect x="719.6" y="1071" width="22.0" height="2" rx="1" fill="#c4ccd4"/>
-<text x="730.6" y="1067" text-anchor="middle" font-family="ui-monospace, 'SF Mono', 'Cascadia Mono', 'DejaVu Sans Mono', Menlo, Consolas, monospace" font-size="12.5" fill="#1f2328">=</text>
-<text x="747.6" y="1067" fill="#59636e" font-size="12">/</text>
-<rect x="758.6" y="1052" width="41.6" height="21" rx="4" fill="#f6f8fa" stroke="#c4ccd4"/>
-<rect x="758.6" y="1071" width="41.6" height="2" rx="1" fill="#c4ccd4"/>
-<text x="779.4" y="1067" text-anchor="middle" font-family="ui-monospace, 'SF Mono', 'Cascadia Mono', 'DejaVu Sans Mono', Menlo, Consolas, monospace" font-size="12.5" fill="#1f2328">Ctrl</text>
-<text x="804.2" y="1067" fill="#59636e" font-size="11">+</text>
-<rect x="814.2" y="1052" width="22.0" height="21" rx="4" fill="#f6f8fa" stroke="#c4ccd4"/>
-<rect x="814.2" y="1071" width="22.0" height="2" rx="1" fill="#c4ccd4"/>
-<text x="825.2" y="1067" text-anchor="middle" font-family="ui-monospace, 'SF Mono', 'Cascadia Mono', 'DejaVu Sans Mono', Menlo, Consolas, monospace" font-size="12.5" fill="#1f2328">-</text>
-<text x="842.2" y="1067" fill="#59636e" font-size="12">/</text>
-<rect x="853.2" y="1052" width="41.6" height="21" rx="4" fill="#f6f8fa" stroke="#c4ccd4"/>
-<rect x="853.2" y="1071" width="41.6" height="2" rx="1" fill="#c4ccd4"/>
-<text x="874.0" y="1067" text-anchor="middle" font-family="ui-monospace, 'SF Mono', 'Cascadia Mono', 'DejaVu Sans Mono', Menlo, Consolas, monospace" font-size="12.5" fill="#1f2328">Ctrl</text>
-<text x="898.8" y="1067" fill="#59636e" font-size="11">+</text>
-<rect x="908.8" y="1052" width="22.0" height="21" rx="4" fill="#f6f8fa" stroke="#c4ccd4"/>
-<rect x="908.8" y="1071" width="22.0" height="2" rx="1" fill="#c4ccd4"/>
-<text x="919.8" y="1067" text-anchor="middle" font-family="ui-monospace, 'SF Mono', 'Cascadia Mono', 'DejaVu Sans Mono', Menlo, Consolas, monospace" font-size="12.5" fill="#1f2328">0</text>
-<text x="944.0" y="1067" font-size="13.5" fill="#1f2328">Text size (also Ctrl+wheel)</text>
+<rect x="664.0" y="1052" width="78.6" height="21" rx="4" fill="#f6f8fa" stroke="#c4ccd4"/>
+<rect x="664.0" y="1071" width="78.6" height="2" rx="1" fill="#c4ccd4"/>
+<text x="703.3" y="1067" text-anchor="middle" font-family="ui-monospace, 'SF Mono', 'Cascadia Mono', 'DejaVu Sans Mono', Menlo, Consolas, monospace" font-size="12.5" fill="#1f2328">Backspace</text>
+<text x="944.0" y="1067" font-size="13.5" fill="#1f2328">At a heading's start: its #s, to edit</text>
 <line x1="664" y1="1078.5" x2="1244" y2="1078.5" stroke="#d1d9e0" stroke-width="0.6"/>
 <rect x="664.0" y="1082" width="41.6" height="21" rx="4" fill="#f6f8fa" stroke="#c4ccd4"/>
 <rect x="664.0" y="1101" width="41.6" height="2" rx="1" fill="#c4ccd4"/>
 <text x="684.8" y="1097" text-anchor="middle" font-family="ui-monospace, 'SF Mono', 'Cascadia Mono', 'DejaVu Sans Mono', Menlo, Consolas, monospace" font-size="12.5" fill="#1f2328">Ctrl</text>
 <text x="709.6" y="1097" fill="#59636e" font-size="11">+</text>
-<rect x="719.6" y="1082" width="49.0" height="21" rx="4" fill="#f6f8fa" stroke="#c4ccd4"/>
-<rect x="719.6" y="1101" width="49.0" height="2" rx="1" fill="#c4ccd4"/>
-<text x="744.1" y="1097" text-anchor="middle" font-family="ui-monospace, 'SF Mono', 'Cascadia Mono', 'DejaVu Sans Mono', Menlo, Consolas, monospace" font-size="12.5" fill="#1f2328">Shift</text>
-<text x="772.6" y="1097" fill="#59636e" font-size="11">+</text>
-<rect x="782.6" y="1082" width="22.0" height="21" rx="4" fill="#f6f8fa" stroke="#c4ccd4"/>
-<rect x="782.6" y="1101" width="22.0" height="2" rx="1" fill="#c4ccd4"/>
-<text x="793.6" y="1097" text-anchor="middle" font-family="ui-monospace, 'SF Mono', 'Cascadia Mono', 'DejaVu Sans Mono', Menlo, Consolas, monospace" font-size="12.5" fill="#1f2328">V</text>
-<text x="944.0" y="1097" font-size="13.5" fill="#1f2328">Paste as plain text</text>
+<rect x="719.6" y="1082" width="22.0" height="21" rx="4" fill="#f6f8fa" stroke="#c4ccd4"/>
+<rect x="719.6" y="1101" width="22.0" height="2" rx="1" fill="#c4ccd4"/>
+<text x="730.6" y="1097" text-anchor="middle" font-family="ui-monospace, 'SF Mono', 'Cascadia Mono', 'DejaVu Sans Mono', Menlo, Consolas, monospace" font-size="12.5" fill="#1f2328">=</text>
+<text x="747.6" y="1097" fill="#59636e" font-size="12">/</text>
+<rect x="758.6" y="1082" width="41.6" height="21" rx="4" fill="#f6f8fa" stroke="#c4ccd4"/>
+<rect x="758.6" y="1101" width="41.6" height="2" rx="1" fill="#c4ccd4"/>
+<text x="779.4" y="1097" text-anchor="middle" font-family="ui-monospace, 'SF Mono', 'Cascadia Mono', 'DejaVu Sans Mono', Menlo, Consolas, monospace" font-size="12.5" fill="#1f2328">Ctrl</text>
+<text x="804.2" y="1097" fill="#59636e" font-size="11">+</text>
+<rect x="814.2" y="1082" width="22.0" height="21" rx="4" fill="#f6f8fa" stroke="#c4ccd4"/>
+<rect x="814.2" y="1101" width="22.0" height="2" rx="1" fill="#c4ccd4"/>
+<text x="825.2" y="1097" text-anchor="middle" font-family="ui-monospace, 'SF Mono', 'Cascadia Mono', 'DejaVu Sans Mono', Menlo, Consolas, monospace" font-size="12.5" fill="#1f2328">-</text>
+<text x="842.2" y="1097" fill="#59636e" font-size="12">/</text>
+<rect x="853.2" y="1082" width="41.6" height="21" rx="4" fill="#f6f8fa" stroke="#c4ccd4"/>
+<rect x="853.2" y="1101" width="41.6" height="2" rx="1" fill="#c4ccd4"/>
+<text x="874.0" y="1097" text-anchor="middle" font-family="ui-monospace, 'SF Mono', 'Cascadia Mono', 'DejaVu Sans Mono', Menlo, Consolas, monospace" font-size="12.5" fill="#1f2328">Ctrl</text>
+<text x="898.8" y="1097" fill="#59636e" font-size="11">+</text>
+<rect x="908.8" y="1082" width="22.0" height="21" rx="4" fill="#f6f8fa" stroke="#c4ccd4"/>
+<rect x="908.8" y="1101" width="22.0" height="2" rx="1" fill="#c4ccd4"/>
+<text x="919.8" y="1097" text-anchor="middle" font-family="ui-monospace, 'SF Mono', 'Cascadia Mono', 'DejaVu Sans Mono', Menlo, Consolas, monospace" font-size="12.5" fill="#1f2328">0</text>
+<text x="944.0" y="1097" font-size="13.5" fill="#1f2328">Text size (also Ctrl+wheel)</text>
 <line x1="664" y1="1108.5" x2="1244" y2="1108.5" stroke="#d1d9e0" stroke-width="0.6"/>
 <rect x="664.0" y="1112" width="41.6" height="21" rx="4" fill="#f6f8fa" stroke="#c4ccd4"/>
 <rect x="664.0" y="1131" width="41.6" height="2" rx="1" fill="#c4ccd4"/>
 <text x="684.8" y="1127" text-anchor="middle" font-family="ui-monospace, 'SF Mono', 'Cascadia Mono', 'DejaVu Sans Mono', Menlo, Consolas, monospace" font-size="12.5" fill="#1f2328">Ctrl</text>
 <text x="709.6" y="1127" fill="#59636e" font-size="11">+</text>
-<rect x="719.6" y="1112" width="22.0" height="21" rx="4" fill="#f6f8fa" stroke="#c4ccd4"/>
-<rect x="719.6" y="1131" width="22.0" height="2" rx="1" fill="#c4ccd4"/>
-<text x="730.6" y="1127" text-anchor="middle" font-family="ui-monospace, 'SF Mono', 'Cascadia Mono', 'DejaVu Sans Mono', Menlo, Consolas, monospace" font-size="12.5" fill="#1f2328">F</text>
-<text x="944.0" y="1127" font-size="13.5" fill="#1f2328">Find in the note (a bar under it; Esc closes)</text>
+<rect x="719.6" y="1112" width="49.0" height="21" rx="4" fill="#f6f8fa" stroke="#c4ccd4"/>
+<rect x="719.6" y="1131" width="49.0" height="2" rx="1" fill="#c4ccd4"/>
+<text x="744.1" y="1127" text-anchor="middle" font-family="ui-monospace, 'SF Mono', 'Cascadia Mono', 'DejaVu Sans Mono', Menlo, Consolas, monospace" font-size="12.5" fill="#1f2328">Shift</text>
+<text x="772.6" y="1127" fill="#59636e" font-size="11">+</text>
+<rect x="782.6" y="1112" width="22.0" height="21" rx="4" fill="#f6f8fa" stroke="#c4ccd4"/>
+<rect x="782.6" y="1131" width="22.0" height="2" rx="1" fill="#c4ccd4"/>
+<text x="793.6" y="1127" text-anchor="middle" font-family="ui-monospace, 'SF Mono', 'Cascadia Mono', 'DejaVu Sans Mono', Menlo, Consolas, monospace" font-size="12.5" fill="#1f2328">V</text>
+<text x="944.0" y="1127" font-size="13.5" fill="#1f2328">Paste as plain text</text>
 <line x1="664" y1="1138.5" x2="1244" y2="1138.5" stroke="#d1d9e0" stroke-width="0.6"/>
-<text x="664" y="1176" font-size="15" font-weight="600" fill="#3d74d6">Browser (OurNotes Connector)</text>
-<rect x="664.0" y="1194" width="34.2" height="21" rx="4" fill="#f6f8fa" stroke="#c4ccd4"/>
-<rect x="664.0" y="1213" width="34.2" height="2" rx="1" fill="#c4ccd4"/>
-<text x="681.1" y="1209" text-anchor="middle" font-family="ui-monospace, 'SF Mono', 'Cascadia Mono', 'DejaVu Sans Mono', Menlo, Consolas, monospace" font-size="12.5" fill="#1f2328">Alt</text>
-<text x="702.2" y="1209" fill="#59636e" font-size="11">+</text>
-<rect x="712.2" y="1194" width="49.0" height="21" rx="4" fill="#f6f8fa" stroke="#c4ccd4"/>
-<rect x="712.2" y="1213" width="49.0" height="2" rx="1" fill="#c4ccd4"/>
-<text x="736.7" y="1209" text-anchor="middle" font-family="ui-monospace, 'SF Mono', 'Cascadia Mono', 'DejaVu Sans Mono', Menlo, Consolas, monospace" font-size="12.5" fill="#1f2328">Shift</text>
-<text x="765.2" y="1209" fill="#59636e" font-size="11">+</text>
-<rect x="775.2" y="1194" width="22.0" height="21" rx="4" fill="#f6f8fa" stroke="#c4ccd4"/>
-<rect x="775.2" y="1213" width="22.0" height="2" rx="1" fill="#c4ccd4"/>
-<text x="786.2" y="1209" text-anchor="middle" font-family="ui-monospace, 'SF Mono', 'Cascadia Mono', 'DejaVu Sans Mono', Menlo, Consolas, monospace" font-size="12.5" fill="#1f2328">O</text>
-<text x="944.0" y="1209" font-size="13.5" fill="#1f2328">Save the page, with its PDF, to OurNotes</text>
-<line x1="664" y1="1220.5" x2="1244" y2="1220.5" stroke="#d1d9e0" stroke-width="0.6"/>
+<rect x="664.0" y="1142" width="41.6" height="21" rx="4" fill="#f6f8fa" stroke="#c4ccd4"/>
+<rect x="664.0" y="1161" width="41.6" height="2" rx="1" fill="#c4ccd4"/>
+<text x="684.8" y="1157" text-anchor="middle" font-family="ui-monospace, 'SF Mono', 'Cascadia Mono', 'DejaVu Sans Mono', Menlo, Consolas, monospace" font-size="12.5" fill="#1f2328">Ctrl</text>
+<text x="709.6" y="1157" fill="#59636e" font-size="11">+</text>
+<rect x="719.6" y="1142" width="22.0" height="21" rx="4" fill="#f6f8fa" stroke="#c4ccd4"/>
+<rect x="719.6" y="1161" width="22.0" height="2" rx="1" fill="#c4ccd4"/>
+<text x="730.6" y="1157" text-anchor="middle" font-family="ui-monospace, 'SF Mono', 'Cascadia Mono', 'DejaVu Sans Mono', Menlo, Consolas, monospace" font-size="12.5" fill="#1f2328">F</text>
+<text x="944.0" y="1157" font-size="13.5" fill="#1f2328">Find in the note (a bar under it; Esc closes)</text>
+<line x1="664" y1="1168.5" x2="1244" y2="1168.5" stroke="#d1d9e0" stroke-width="0.6"/>
+<text x="664" y="1206" font-size="15" font-weight="600" fill="#3d74d6">Browser (OurNotes Connector)</text>
+<rect x="664.0" y="1224" width="34.2" height="21" rx="4" fill="#f6f8fa" stroke="#c4ccd4"/>
+<rect x="664.0" y="1243" width="34.2" height="2" rx="1" fill="#c4ccd4"/>
+<text x="681.1" y="1239" text-anchor="middle" font-family="ui-monospace, 'SF Mono', 'Cascadia Mono', 'DejaVu Sans Mono', Menlo, Consolas, monospace" font-size="12.5" fill="#1f2328">Alt</text>
+<text x="702.2" y="1239" fill="#59636e" font-size="11">+</text>
+<rect x="712.2" y="1224" width="49.0" height="21" rx="4" fill="#f6f8fa" stroke="#c4ccd4"/>
+<rect x="712.2" y="1243" width="49.0" height="2" rx="1" fill="#c4ccd4"/>
+<text x="736.7" y="1239" text-anchor="middle" font-family="ui-monospace, 'SF Mono', 'Cascadia Mono', 'DejaVu Sans Mono', Menlo, Consolas, monospace" font-size="12.5" fill="#1f2328">Shift</text>
+<text x="765.2" y="1239" fill="#59636e" font-size="11">+</text>
+<rect x="775.2" y="1224" width="22.0" height="21" rx="4" fill="#f6f8fa" stroke="#c4ccd4"/>
+<rect x="775.2" y="1243" width="22.0" height="2" rx="1" fill="#c4ccd4"/>
+<text x="786.2" y="1239" text-anchor="middle" font-family="ui-monospace, 'SF Mono', 'Cascadia Mono', 'DejaVu Sans Mono', Menlo, Consolas, monospace" font-size="12.5" fill="#1f2328">O</text>
+<text x="944.0" y="1239" font-size="13.5" fill="#1f2328">Save the page, with its PDF, to OurNotes</text>
+<line x1="664" y1="1250.5" x2="1244" y2="1250.5" stroke="#d1d9e0" stroke-width="0.6"/>
 </svg>

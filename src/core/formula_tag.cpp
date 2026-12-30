@@ -26,6 +26,8 @@ size_t afterGroup(std::string_view tex, size_t at)
     return std::string_view::npos;
 }
 
+constexpr std::string_view kName = "\\vphantom{";
+
 // Taken out, what was beside it is still apart ("a \tag{1} b", "\alpha\tag{1}b")
 void join(std::string& out, std::string_view rest)
 {
@@ -70,6 +72,14 @@ FormulaTag readFormulaTag(std::string_view latex)
         auto number = trim(std::string(latex.substr(end + 1, after - end - 2)));
         tag.tagged = true;
         tag.bare = bare;
+        tag.name.clear();
+        if (const auto at = number.rfind(kName); at != std::string::npos && number.back() == '}') {
+            const auto name = number.substr(at + kName.size(), number.size() - at - kName.size() - 1);
+            if (!name.empty() && std::all_of(name.begin(), name.end(), [](char c) { return ascii::isalnum((unsigned char)c) || c == '-'; })) {
+                tag.name = name;
+                number = trim(number.substr(0, at));
+            }
+        }
         tag.counted = number.empty();
         if (number.size() >= 2 && number.compare(number.size() - 2, 2, "{}") == 0) {
             auto digits = trim(number.substr(0, number.size() - 2));
@@ -91,7 +101,8 @@ std::string withFormulaTag(const FormulaTag& tag)
 {
     if (!tag.tagged)
         return tag.body;
-    return tag.body + (tag.body.empty() ? "" : " ") + (tag.bare ? "\\tag*{" : "\\tag{") + tag.number + (tag.counted && !tag.number.empty() ? "{}" : "") + "}";
+    return tag.body + (tag.body.empty() ? "" : " ") + (tag.bare ? "\\tag*{" : "\\tag{") + tag.number + (tag.counted && !tag.number.empty() ? "{}" : "") +
+           (tag.name.empty() ? "" : std::string(kName) + tag.name + "}") + "}";
 }
 
 std::string withCountedTag(std::string_view latex, int number)
@@ -112,6 +123,29 @@ std::string shownFormulaNumber(const FormulaTag& tag)
     if (!tag.tagged || tag.number.empty())
         return {};
     return tag.bare ? tag.number : "(" + tag.number + ")";
+}
+
+std::string referenceWords(std::string_view said, const std::string& number)
+{
+    std::string out;
+    while (!said.empty()) {
+        const auto close = said.find(')'), open = close == std::string_view::npos ? close : said.rfind('(', close);
+        if (open == std::string_view::npos)
+            return out + std::string(said);
+        out += std::string(said.substr(0, open)) + number;
+        said.remove_prefix(close + 1);
+    }
+    return out;
+}
+
+std::string newFormulaName()
+{
+    // (letters and digits no higher or lower than a bracket: they make its line no higher)
+    static const std::string signs = "acemnorsuvwxz0123456789";
+    std::string out;
+    for (const auto& key = newKey() + newKey(); out.size() < 5;)
+        out += signs[((unsigned char)key[2 * out.size()] * 31 + (unsigned char)key[2 * out.size() + 1]) % signs.size()];
+    return out;
 }
 
 } // namespace on

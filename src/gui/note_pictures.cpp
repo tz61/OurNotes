@@ -611,6 +611,13 @@ void NoteTextEdit::paintEvent(QPaintEvent* e)
 {
     {
         QPainter under(viewport());
+        if (marked_ >= 0) {  // (where a link has led)
+            const auto r = document()->documentLayout()->blockBoundingRect(document()->findBlock(marked_)).translated(-horizontalScrollBar()->value(), -verticalScrollBar()->value());
+            under.setRenderHint(QPainter::Antialiasing);
+            under.setPen(Qt::NoPen);
+            under.setBrush(colors().tint);
+            under.drawRoundedRect(r.adjusted(0, -2, 0, 2), 8, 8);
+        }
         drawMarks(under, e->rect());
     }
     // Qt leaves out what is selected as it draws the other words, by a path that ends where the

@@ -289,7 +289,7 @@ int cmdUndo(Library& lib, Args& args)
 static const std::map<std::string, const char*>& keptTools()
 {
     static const std::map<std::string, const char*> kTools = {
-        {"edit_note", "note_key"}, {"set_fields", "key"}, {"edit_annotation", "key"}, {"delete_annotations", "keys"}, {"undo_change", ""},
+        {"edit_note", "note_key"}, {"number_formulas", "note_key"}, {"set_fields", "key"}, {"edit_annotation", "key"}, {"delete_annotations", "keys"}, {"undo_change", ""},
         {"tag_items", "keys"}, {"file_items", "keys"}, {"add_related", "keys"},
         {"add_note", nullptr}, {"add_items", nullptr}, {"annotate_pdf", nullptr}, {"create_collection", nullptr}};
     return kTools;

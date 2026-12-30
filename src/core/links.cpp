@@ -62,6 +62,10 @@ std::string itemLinkUrl(const ItemLink& link)
                         number((*link.rect)[3]));
     if (!link.annotation.empty())
         add("annotation", urlEncode(link.annotation));
+    if (!link.formula.empty())
+        add("formula", urlEncode(link.formula));
+    if (!link.heading.empty())
+        add("heading", urlEncode(link.heading));
     return url + query;
 }
 
@@ -110,6 +114,10 @@ std::optional<ItemLink> parseItemLink(std::string_view url)
                 link.rect = r;
             } else if (name == "annotation" && isValidKey(value)) {
                 link.annotation = value;
+            } else if (name == "formula") {
+                link.formula = value;
+            } else if (name == "heading") {
+                link.heading = value;
             }
         } catch (const std::exception&) {
             // (a part that does not read: without it)

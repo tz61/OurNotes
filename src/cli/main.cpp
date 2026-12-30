@@ -104,6 +104,8 @@ Notes and attachments:
                                     in Markdown puts a picture in (a file, web address, data:)
   edit-note NOTE --old TEXT [NEW|-] these words of its Markdown (once in it) by others; the rest
                                     of the note stays as it is
+  number-formulas NOTE [--off]      a number, (1), (2)..., for each formula on a line of its own
+                                    (--off: none for those that are counted)
   add-image NOTE PICTURE... [--row] [--caption TEXT] [--width PX | --height PX]
                                     pictures at the end of a note, each on a line of its
                                     own or side by side (--row), a caption under them

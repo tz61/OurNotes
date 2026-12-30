@@ -11,6 +11,7 @@ AppPage {
     property string parentKey: ""   // of a new one: what it is about
     property string collection: ""  // or where it is put
     property real at: 0  // how far down it is opened
+    property string place: ""  // or at which formula or heading: the link to it
     function again() { return note.key === "" ? null : ["NotePage", { key: note.key, at: flick.gone }] }
     ground: Theme.paper
     title: { App.revision; return note.key === "" ? qsTr("New Note") : App.noteTitle(note.key) }
@@ -35,6 +36,8 @@ AppPage {
         note.key = page.key
         if (at > 0)
             Qt.callLater(() => flick.contentY = Math.max(0, Math.min(at, flick.contentHeight - flick.height + flick.topMargin)) - flick.topMargin)
+        else if (place !== "")
+            Qt.callLater(() => { const y = note.placeOf(place); if (y >= 0) lead(y) })
     }
     T.StackView.onActivated: if (page.key === "" && note.key === "" && !note.active) edit(0)
     // the time it is read, or written
@@ -108,9 +111,33 @@ AppPage {
             flick.contentY = Math.max(-flick.topMargin, Math.min(y - bar.height - 90, flick.contentHeight - flick.height))
     }
     onFindingChanged: if (!finding) { found = []; here = -1; text.deselect() }
+    // A link to a formula or a heading of this note: gone to, and Back leads to where one was
+    property var places: []
+    function follow(link) {
+        const y = note.placeOf(link)
+        if (y === -2)
+            return false
+        if (y < 0) {
+            window.say(qsTr("That is not in the note any more"))
+            return true
+        }
+        places = places.concat([flick.contentY])
+        lead(y)
+        return true
+    }
+    function lead(y) {
+        goTo(Math.max(0, y - 60))
+        glow.y = text.y + y - 4
+        glowing.restart()
+    }
     function goBack() {
         if (finding) {
             finding = false
+            return true
+        }
+        if (!note.active && places.length > 0) {
+            flick.contentY = Math.max(-flick.topMargin, Math.min(places[places.length - 1], flick.contentHeight - flick.height))
+            places = places.slice(0, -1)
             return true
         }
         if (!note.active)
@@ -169,6 +196,21 @@ AppPage {
             enabled: note.active
             onClicked: { text.forceActiveFocus(); text.cursorPosition = text.length; Qt.inputMethod.show() }
         }
+        Rectangle {  // where a link has led, for a moment
+            id: glow
+            x: text.x - 8
+            width: text.width + 16
+            height: 44
+            radius: 10
+            color: Theme.tint
+            opacity: 0
+            SequentialAnimation {
+                id: glowing
+                NumberAnimation { target: glow; property: "opacity"; to: 1; duration: 120 }
+                PauseAnimation { duration: 900 }
+                NumberAnimation { target: glow; property: "opacity"; to: 0; duration: 500 }
+            }
+        }
         // What the words stand on, or beside: a quote's line, the ground of code and of a table's head
         Repeater {
             model: note.marks
@@ -199,7 +241,7 @@ AppPage {
             selectionColor: Theme.accent
             selectedTextColor: Theme.overAccent
             font.pixelSize: Theme.body
-            onLinkActivated: link => { if (!note.active) window.openAddress(link) }
+            onLinkActivated: link => { if (!note.active && !page.follow(link)) window.openAddress(link) }
             onCursorRectangleChanged: if (note.active) flick.follow()
             Keys.priority: Keys.BeforeItem
             Keys.onPressed: event => event.accepted = page.keyed(event)
@@ -531,7 +573,20 @@ AppPage {
             Tool {
                 objectName: "noteLink"
                 name: "link"; label: qsTr("Link"); on: note.link !== ""
-                onClicked: line.ask(qsTr("Link"), note.link, "https://", address => note.setLink(address))
+                onClicked: note.link === "" && (note.formulas().length > 0 || note.headings.length > 0) ? kinds.open() : ask()
+                function ask() { line.ask(qsTr("Link"), note.link, "https://", address => note.setLink(address)) }
+                PopMenu {
+                    id: kinds
+                    y: -height - 8
+                    x: Math.min(0, row.width - parent.x - width)
+                    transformOrigin: T.Popup.Bottom
+                    focus: false
+                    property int count: 0
+                    onAboutToShow: count = note.formulas().length
+                    MenuRow { objectName: "linkFormula"; menu: kinds; visible: kinds.count > 0; icon_: "formula"; text: qsTr("Formula in This Note…"); onClicked: { formulas.look(); formulas.open() } }
+                    MenuRow { objectName: "linkHeading"; menu: kinds; visible: note.headings.length > 0; icon_: "outline"; text: qsTr("Heading in This Note…"); onClicked: titles.open() }
+                    MenuRow { objectName: "linkAddress"; menu: kinds; icon_: "link"; text: qsTr("Address…"); onClicked: kinds.parent.ask() }
+                }
             }
             Tool { name: "picture"; label: qsTr("Picture"); onClicked: note.hasPhotoLibrary() ? pictureMenu.open() : pictures.open() }
             Tool {
@@ -542,6 +597,89 @@ AppPage {
         }
     }
     FormulaDialog { id: formula; objectName: "formulaDialog"; after: note.active ? text : null; onClosed: if (note.active) text.forceActiveFocus() }
+    Sheet {  // the formulas to refer to, as they look
+        id: formulas
+        objectName: "formulaSheet"
+        title: qsTr("Refer to a Formula")
+        list: formulaList
+        function look() { formulaList.model = note.formulas() }
+        onClosed: if (note.active) text.forceActiveFocus()
+        ListView {
+            id: formulaList
+            anchors.fill: parent
+            bottomMargin: window.safeBottom + 12
+            clip: true
+            delegate: T.AbstractButton {
+                id: one
+                objectName: "formulaRow"
+                required property var modelData
+                width: formulaList.width
+                implicitHeight: Math.max(54, shape.height + 20)
+                focusPolicy: Qt.NoFocus
+                Accessible.name: modelData.number + " " + modelData.latex
+                onClicked: { formulas.close(); note.referToFormula(modelData.at) }
+                background: Rectangle { x: 8; width: parent.width - 16; height: parent.height; radius: 12; color: Theme.ink; opacity: one.down ? 0.06 : 0 }
+                contentItem: Item {
+                    Text {
+                        x: 16
+                        width: 44
+                        anchors.verticalCenter: parent.verticalCenter
+                        text: one.modelData.number === "" ? "\u2013" : one.modelData.number
+                        textFormat: Text.PlainText
+                        color: one.modelData.number === "" ? Theme.faint : Theme.ink
+                        font.pixelSize: Theme.body
+                    }
+                    FormulaText {
+                        id: shape
+                        x: 64
+                        width: parent.width - 80
+                        height: implicitHeight
+                        anchors.verticalCenter: parent.verticalCenter
+                        text: "$$" + one.modelData.latex + "$$"
+                        color: Theme.ink
+                        pixelSize: 17
+                    }
+                }
+            }
+        }
+    }
+    Sheet {
+        id: titles
+        objectName: "headingSheet"
+        title: qsTr("Link to a Heading")
+        list: titleList
+        onClosed: if (note.active) text.forceActiveFocus()
+        ListView {
+            id: titleList
+            anchors.fill: parent
+            bottomMargin: window.safeBottom + 12
+            clip: true
+            model: note.headings
+            delegate: T.AbstractButton {
+                id: title_
+                objectName: "titleRow"
+                required property var modelData
+                width: titleList.width
+                implicitHeight: 48
+                focusPolicy: Qt.NoFocus
+                Accessible.name: modelData.text
+                onClicked: { titles.close(); note.referToHeading(modelData.text) }
+                background: Rectangle { x: 8; width: parent.width - 16; height: parent.height; radius: 12; color: Theme.ink; opacity: title_.down ? 0.06 : 0 }
+                contentItem: Item {
+                    Text {
+                        x: 20 + (title_.modelData.level - 1) * 18
+                        width: parent.width - x - 20
+                        anchors.verticalCenter: parent.verticalCenter
+                        text: title_.modelData.text
+                        textFormat: Text.PlainText
+                        elide: Text.ElideRight
+                        color: Theme.ink
+                        font.pixelSize: Theme.body
+                    }
+                }
+            }
+        }
+    }
     TextDialog { id: line; objectName: "lineDialog"; after: note.active ? text : null; onClosed: if (note.active) text.forceActiveFocus() }
     AskDialog {
         id: pictureMenu

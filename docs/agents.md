@@ -167,6 +167,11 @@ ournotes-cli rename-tag todo later     # tag-color later red
   `#f19837`; `background-color` too), around a formula all of it, and some of one in its LaTeX:
   `$E = \textcolor{red}{m} c^2$` (`red`, `orange`, `yellow`, `green`, `blue`, `violet`, `magenta`, `gray`:
   the app's); `<u>`, `<s>`, `<sub>`, `<sup>`. Other tags are text.
+- Numbers of formulas: `$$E = mc^2 \tag{}$$` has one at the end of its line, counted down the note
+  and again whenever the note is written, here or in the app (it is stored as `\tag{1{}}`: the empty
+  group says that it is counted); `\tag{7}` stays 7. `number-formulas NOTE [--off]` numbers all of a
+  note's, or none. `[(2)](#formula-2)` in Markdown refers to number 2: it becomes a link that says the
+  number the formula has, `(?)` once it has none; `[words](#A heading)` links to a heading of the note.
   `add-image NOTE a.png b.png [--row] [--caption TEXT] [--width PX | --height PX]` puts
   pictures at the end of a note, each on a line of its own, or side by side with `--row`
   (a row: the app shows them as high as each other, as wide as the note at most), with a

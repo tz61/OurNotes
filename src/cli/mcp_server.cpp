@@ -266,6 +266,8 @@ const char* const kNoteFormat =
     "green #5fb236, blue #2ea8e5, purple #a28ae5, magenta #e56eee, gray #aaaaaa; background-color too), "
     "around a formula all of it; some of a formula in its LaTeX, $E = \\textcolor{red}{m} c^2$ (red, orange, yellow, "
     "green, blue, violet, magenta, gray are the same colours there), "
+    "a formula on a line of its own is $$...$$, its number there \\tag{} (counted down the note by the app, (1), (2)...; "
+    "\\tag{7} stays 7), and [(2)](#formula-2) in the text refers to number 2 and follows it, [words](#A heading) goes to a heading; "
     "<u>, <s>, <sub>, <sup>; a figure or any place of a PDF's page as a picture: "
     "![caption](pdf:KEY?page=3&area=72,90,540,300), KEY the PDF's or its item's, the area in points as "
     "view_page tells them (without area: the whole page). html: the note's HTML, as get_item gives it";
@@ -915,6 +917,18 @@ const std::vector<Tool>& tools()
                          l.positionals = {text(a, "note_key", true), old.empty() ? markdownText(text(a, "text", true)) : text(a, "text")};
                          return l.words("edit-note");
                      }, {}});
+        t.push_back({"number_formulas", "Number a note's formulas",
+                     "Gives every formula on a line of its own in a note a number at the end of it, (1), (2)..., which the app counts "
+                     "again as formulas come and go; or takes those numbers off (on: false). One written by hand, \\tag{7}, stays. For some "
+                     "of the formulas only: edit_note, with \\tag{} in them.",
+                     schema({{"note_key", prop("string", "The note's key")}, {"on", prop("boolean", "false: no numbers (default: true)")}}, {"note_key"}),
+                     true, true, true,
+                     [](const Json& a) {
+                         Line l;
+                         l.positionals = {text(a, "note_key", true)};
+                         l.flag("--off", a.contains("on") && a["on"].is_boolean() && !a["on"].get<bool>());
+                         return l.words("number-formulas");
+                     }, {}});
         t.push_back({"set_fields", "Change an item's fields",
                      "Sets fields of an item: title, date, abstractNote, publicationTitle, volume, issue, pages, "
                      "DOI, url, extra and the others of its type (an empty value removes the field). A field the "
@@ -1271,7 +1285,7 @@ constexpr size_t kMostAdded = 10;  // items at once, by a chat elsewhere: it wai
 constexpr int kMostPages = 60;
 
 // Elsewhere, of the tools that replace or delete, those whose doing can be put back (kept_changes.h)
-const std::set<std::string> kPutBack = {"edit_note", "set_fields", "edit_annotation", "delete_annotations", "undo_change"};
+const std::set<std::string> kPutBack = {"edit_note", "number_formulas", "set_fields", "edit_annotation", "delete_annotations", "undo_change"};
 
 bool offered(const Tool& t, const McpOptions& options)
 {

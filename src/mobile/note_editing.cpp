@@ -202,6 +202,7 @@ void NoteEditing::setActive(bool active)
     if (!active) {  // (what is still written is written as the rest is)
         QGuiApplication::inputMethod()->commit();
         settle();
+        finishLine(true);
     }
     active_ = active;
     if (!active) {
@@ -322,6 +323,7 @@ void NoteEditing::load(bool force)
     if (!force && saving_.isActive() && doc->isModified())
         return;  // (being written here: that is saved over it, as on the desktop)
     behind_ = false;
+    written_ = {};
     waiting_.clear();
     drawn_.clear();
     ++busy_;
@@ -333,6 +335,7 @@ void NoteEditing::load(bool force)
     // (the TextEdit is told of it once: it has the whole note laid out each time it hears of a change)
     const int length = doc->characterCount();
     doc->blockSignals(true);
+    gui::setNoteLink(doc, library_, key_);
     doc->setHtml(gui::noteHtmlForEditor(html, library_, doc));
     // (pictures not here: Qt Quick would go to fetch them, and show the sign of a missing file)
     static const QRegularExpression picture("data-attachment-key=\"([A-Za-z0-9]+)\"");
@@ -493,6 +496,7 @@ void NoteEditing::create()
         note["collections"] = Json::array({ss(collection_)});
     item_ = AppContext::get().library().createItem(library_, note);
     key_ = jqs(item_, "key");
+    gui::setNoteLink(document(), library_, key_);
     emit keyChanged();
 }
 
@@ -567,6 +571,8 @@ void NoteEditing::cursorMoved()
     selected_ = selected;
     if (busy_)
         return;
+    if (!written_.isNull() && !settling_ && cursor().block() != written_.block())
+        QMetaObject::invokeMethod(this, [this] { finishLine(); }, Qt::QueuedConnection);
     if (typing_ && !settling_ && cursor().position() != typingAt_)
         typing_.reset();  // (chosen for another place)
     emit moved();
@@ -598,7 +604,23 @@ void NoteEditing::settle()
         else
             typedMarker(c) || typedFormula(c);
     }
+    finishLine();
     emit moved();
+}
+
+// (as on the desktop: a step of its own, as the line is left)
+void NoteEditing::finishLine(bool leaving)
+{
+    auto* doc = document();
+    if (written_.isNull() || !doc || busy_ || held_ || (!leaving && cursor().block() == written_.block()))
+        return;
+    const auto block = std::exchange(written_, QTextCursor()).block();
+    if (doc->isRedoAvailable() || !gui::isAloneInline(block))
+        return;
+    edit([&](QTextCursor& c) {
+        QTextCursor step(c);
+        gui::displayIfAlone(step, block);
+    });
 }
 
 // One taken out with the keyboard: those after it have another number, in the same step
@@ -781,6 +803,10 @@ bool NoteEditing::typedFormula(QTextCursor c)
         c.setPosition(c.block().position() + int(m.capturedStart(1)));
         c.setPosition(c.block().position() + int(m.capturedEnd(1)), QTextCursor::KeepAnchor);
         insertFormula(c, gui::asNewFormula(m.captured(2).trimmed(), big), big);
+        if (!big) {
+            written_ = c;
+            written_.setPosition(c.position() - 1);
+        }
     });
     return true;
 }
@@ -1391,6 +1417,56 @@ void NoteEditing::numberFormulas(bool on)
     drawAll();
     save();
     emit moved();
+}
+
+QVariantList NoteEditing::formulas() const
+{
+    QVariantList out;
+    if (auto* doc = document())
+        for (auto& f : gui::formulasOf(doc))
+            out << QVariantMap{{"at", f.at}, {"latex", f.latex}, {"number", f.number}};
+    return out;
+}
+
+static void insertPlaceLink(QTextCursor& c, const QString& words, const QString& url, const QColor& colour)
+{
+    const auto plain = gui::withoutLink(gui::textFormatOf(c.charFormat()));
+    auto f = plain;
+    f.setAnchor(true);
+    f.setAnchorHref(url);
+    f.setFontUnderline(true);
+    f.setForeground(colour);
+    c.insertText(words, f);
+    c.setCharFormat(plain);
+}
+
+void NoteEditing::referToFormula(int at)
+{
+    if (document() && document()->property(gui::kNoteLinkProperty).toString().isEmpty() && key_.isEmpty()) {
+        create();  // (a new note: it has a link once it is one)
+        gui::setNoteLink(document(), library_, key_);
+    }
+    edit([&](QTextCursor& c) {
+        if (const auto url = gui::linkToFormula(c, at); !url.isEmpty())
+            insertPlaceLink(c, gui::wordsOfPlace(document(), url), url, link_);
+    });
+}
+
+void NoteEditing::referToHeading(const QString& words)
+{
+    edit([&](QTextCursor& c) {
+        if (const auto url = gui::linkToHeading(document(), words); !url.isEmpty())
+            insertPlaceLink(c, words, url, link_);
+    });
+}
+
+qreal NoteEditing::placeOf(const QString& url) const
+{
+    auto* doc = document();
+    if (!doc || !gui::isPlaceHere(doc, url))
+        return -2;
+    const int at = gui::placeOfLink(doc, url);
+    return at < 0 ? -1 : doc->documentLayout()->blockBoundingRect(doc->findBlock(at)).top();
 }
 
 QString NoteEditing::link() const

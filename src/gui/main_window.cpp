@@ -927,6 +927,8 @@ void MainWindow::openLink(const QUrl& url)
     auto type = jstr(item, "itemType");
     if (type == "note") {
         openNote(libraryId, key);
+        if (auto* n = qobject_cast<NoteTab*>(tabs_->currentWidget()))
+            n->editor()->follow(url.toString(QUrl::FullyEncoded));  // (to its formula or heading, if the link has one)
     } else if (type == "annotation") {
         openAttachment(libraryId, jqs(item, "parentItem"), -1, key);
     } else if (type == "attachment") {

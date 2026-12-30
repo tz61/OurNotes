@@ -750,8 +750,18 @@ std::string markdownToNoteHtml(std::string_view markdown)
     };
     std::vector<List> lists;  // open, each in the last entry of the one before it
     auto flushPara = [&] {
-        if (!para.empty())
+        // ($…$ that is all of a paragraph is a formula on a line of its own, as in the app)
+        auto tex = trim(para);
+        const bool alone = tex.size() > 2 && tex[0] == '$' && tex.back() == '$' && tex[1] != '$' && tex[tex.size() - 2] != '\\' &&
+                           tex.find('$', 1) == tex.size() - 1 && tex[1] != ' ' && tex[tex.size() - 2] != ' ';
+        if (alone) {
+            tex = tex.substr(1, tex.size() - 2);
+            if (startsWith(tex, "\\displaystyle") && !ascii::isalpha((unsigned char)(tex.size() > 13 ? tex[13] : ' ')))
+                tex = tex.substr(13);
+            out += "<pre class=\"math\">$$" + htmlEscape(trim(tex)) + "$$</pre>";
+        } else if (!para.empty()) {
             out += "<p>" + inlineMarkdown(para) + "</p>";
+        }
         para.clear();
     };
     auto closeOne = [&] {

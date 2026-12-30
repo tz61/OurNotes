@@ -18,6 +18,7 @@ class QComboBox;
 class QFrame;
 class QListWidget;
 class QLabel;
+class QMenu;
 class QToolBar;
 class QSplitter;
 class QToolButton;
@@ -60,6 +61,9 @@ public:
     // In a formula being written: its next line, the = under the one above (see alignedLine).
     bool nextAlignedLine();
     bool writesFormula() const { return !isReadOnly() && runAtCursor().has_value(); }
+    // A $…$ just written that is all of its line is a displayed formula, $$…$$, as the line is left
+    // (Enter, a click elsewhere, the note closed): a step of its own, undone it is as it was typed.
+    void finishLine(bool leaving = false);
     // The numbers of displayed formulas (note_numbers.h): one of them, or all, with a number that is
     // counted, or without. Whatever is put in or taken out, they are counted again in the same step.
     void numberFormula(int at, bool on);
@@ -86,6 +90,18 @@ public:
     };
     int place() const;     // (see NoteEditor)
     void goTo(int place);
+    // Links in the note to its own formulas and headings (note_numbers.h). Followed, the place is marked
+    // for a moment, and Ctrl+Left leads back to where one was (Ctrl+Right there again), as in a PDF:
+    // until something is typed or the text cursor is moved, when they go by words again.
+    bool followHere(const QString& url);  // false: it leads elsewhere
+    bool canGoBack() const { return !back_.empty(); }
+    void forgetPlaces() { back_.clear(), forward_.clear(), followed_ = false, marked_ = -1; }  // (another note)
+    void goBack(bool forward = false);
+    void referToFormula(int at);  // a link to it where the text cursor is: its number
+    void referToHeading(const QString& words);
+    void copyLinkTo(const QString& url);  // to be pasted: what it says, linked
+    void fillFormulas(QMenu* menu);  // the formulas there are to refer to, as they look
+    void fillHeadings(QMenu* menu);
     // True while the editor adjusts the document itself (not a user edit).
     bool isInternalEdit() const { return internal_ > 0; }
 
@@ -255,8 +271,18 @@ private:
     enum class MathPress { None, Source, Beside, Preview } mathPress_ = MathPress::None;
     MathRun pressedRun_;
     void leaveMath(const MathRun& run, bool nextLine);
+    void showAt(int position, int y);  // the text cursor put there, its line so far down
+    void openLink(const QString& url);
+    struct Place {
+        int top = 0, caret = 0;
+    };
+    std::vector<Place> back_, forward_;
+    bool followed_ = false;  // Ctrl+Left and Right are for these
+    int marked_ = -1;        // the paragraph that was gone to
+    QTimer markedTimer_;
     void countAgain();  // the formulas' numbers, with the step before
     bool counting_ = false;
+    QTextCursor written_;  // at a $…$ just written: its line left with nothing else in it, it is $$…$$
     QTextCharFormat outerFormat(const QTextBlock& block, int formulaPosInBlock) const;
     void adaptColors();
 
@@ -377,6 +403,7 @@ public:
     // with the text cursor.
     int place() const { return edit_->place(); }
     void goTo(int place) { edit_->goTo(place); }
+    void follow(const QString& url) { edit_->followHere(url); }  // to a formula or a heading in it
     // Text size, in percent of the interface's (the stored note is not changed); it
     // starts at the default from the preferences.
     int zoom() const { return zoom_; }

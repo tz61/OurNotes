@@ -2609,6 +2609,75 @@ TEST_CASE("formula numbers on the phone: in the dialog, all of a note, new ones,
     CHECK(QTest::qWaitFor([&] { return numbers() == "- - -"; }));
 }
 
+TEST_CASE("references on the phone: chosen among the formulas and headings, followed, and back")
+{
+    Rig rig;
+    std::string lines;
+    for (int i = 0; i < 40; ++i)
+        lines += "<p>line " + std::to_string(i) + "</p>";
+    auto key = jstr(rig.lib.createItem(rig.library, Json{{"itemType", "note"},
+        {"note", "<div data-schema-version=\"9\"><h2>First</h2><pre class=\"math\">$$a = b$$</pre>" + lines + "<pre class=\"math\">$$c = d$$</pre><p>see </p></div>"}}), "key");
+    rig.call("openNote", key);
+    REQUIRE(QTest::qWaitFor([&] { return rig.find("noteText") != nullptr; }));
+    QTest::qWait(500);
+    auto* text = rig.find("noteText");
+    auto* note = rig.find("notePage")->findChild<NoteEditing*>("noteEditing");
+    QQuickItem* flick = text;
+    while (flick && !flick->property("contentY").isValid())
+        flick = flick->parentItem();
+    REQUIRE(flick);
+    rig.touch("noteEdit");
+    REQUIRE(QTest::qWaitFor([&] { return text->hasActiveFocus(); }));
+    text->setProperty("cursorPosition", text->property("length").toInt());
+    auto choose = [&](const char* kind, const char* row, int which) {
+        rig.touch("noteLink");
+        rig.waitOpened();
+        rig.touch(kind);
+        REQUIRE(QTest::qWaitFor([&] { return rig.all(row).size() > which; }));
+        QTest::qWait(450);
+        rig.shot(kind);
+        rig.tap(rig.all(row)[which]);
+        REQUIRE(QTest::qWaitFor([&] { return !rig.popup() || !rig.popup()->property("visible").toBool(); }));
+        QTest::qWait(300);
+        CHECK(text->hasActiveFocus());
+    };
+    choose("linkFormula", "formulaRow", 0);
+    note->save();
+    CHECK(noteOf(rig, key).find("$$a = b \\tag{1{}\\vphantom{") != std::string::npos);
+    CHECK(noteOf(rig, key).find("\">(1)</a></p>") != std::string::npos);
+    commit(rig, " and ");
+    choose("linkHeading", "titleRow", 0);
+    note->save();
+    CHECK(noteOf(rig, key).find("(1)</a> and <a href=\"ournotes://item/") != std::string::npos);
+    CHECK(noteOf(rig, key).find("?heading=First\">First</a></p>") != std::string::npos);
+    rig.touch("noteDone");
+    REQUIRE(QTest::qWaitFor([&] { return !note->property("active").toBool(); }));
+    QTest::qWait(300);
+    // followed
+    const double from = flick->property("contentY").toDouble();
+    CHECK(from > 300);
+    const auto html = noteOf(rig, key);
+    const auto at = html.find("ournotes://item/");
+    const auto link = html.substr(at, html.find('"', at) - at);
+    QVariant done;
+    QMetaObject::invokeMethod(rig.find("notePage"), "follow", Q_RETURN_ARG(QVariant, done), Q_ARG(QVariant, qs(link)));
+    CHECK(done.toBool());
+    QTest::qWait(150);
+    rig.shot("reference-followed");
+    CHECK(flick->property("contentY").toDouble() < 100);
+    rig.call("back");
+    CHECK(flick->property("contentY").toDouble() == doctest::Approx(from));
+    REQUIRE(rig.find("notePage"));
+    QMetaObject::invokeMethod(rig.find("notePage"), "follow", Q_RETURN_ARG(QVariant, done), Q_ARG(QVariant, QString("https://example.org")));
+    CHECK_FALSE(done.toBool());
+    // from elsewhere: opened there
+    rig.call("back");
+    REQUIRE(QTest::qWaitFor([&] { return rig.find("notePage") == nullptr; }));
+    QMetaObject::invokeMethod(rig.window, "openLink", Q_ARG(QVariant, qs(link)), Q_ARG(QVariant, false));
+    REQUIRE(QTest::qWaitFor([&] { return rig.find("noteText") != nullptr; }));
+    QTest::qWait(500);
+}
+
 TEST_CASE("the keyboard stays while a note's formula or link is written, and after it")
 {
     Rig rig;
@@ -6346,7 +6415,7 @@ TEST_CASE("notes: anything done to a note, in any order: what is saved opens as 
         QStringList steps;
         const int count = 25 + pick(50);
         for (int i = 0; i < count; ++i) {
-            const int what = pick(29);
+            const int what = pick(31);
             steps << QString::number(what);
             if (tell)
                 qInfo().noquote() << seed << i << what << "at" << text->property("cursorPosition").toInt() << gui::documentToNoteHtml(doc);
@@ -6372,6 +6441,10 @@ TEST_CASE("notes: anything done to a note, in any order: what is saved opens as 
             case 25: note->save(); break;
             case 26: case 27: note->putFormulaAs(pick(2) ? "n" : "a &= b", true, pick(3)); break;
             case 28: note->numberFormulas(pick(3)); break;
+            case 29: case 30:
+                if (const auto formulas = note->formulas(); !formulas.isEmpty())
+                    note->referToFormula(formulas[pick(int(formulas.size()))].toMap()["at"].toInt());
+                break;
             }
             QCoreApplication::processEvents();
             {  // the numbers go down the note one by one
@@ -6388,6 +6461,8 @@ TEST_CASE("notes: anything done to a note, in any order: what is saved opens as 
                     }
                 INFO("steps: ", ss(steps.join(' ')));
                 CHECK(numbers == wanted);
+                const auto now = ss(gui::documentToNoteHtml(doc));
+                CHECK(settleNoteFormulas(now, ss(doc->property("ournotes-note-link").toString())) == now);
             }
             CHECK(text->property("cursorPosition").toInt() < doc->characterCount());
             QStringList unseen;
@@ -6404,6 +6479,7 @@ TEST_CASE("notes: anything done to a note, in any order: what is saved opens as 
                 const auto saved = gui::documentToNoteHtml(doc);
                 QTextDocument again;
                 again.setDefaultStyleSheet(gui::noteStyleSheet());
+                again.setProperty("ournotes-note-link", doc->property("ournotes-note-link"));
                 again.setHtml(gui::noteHtmlForEditor(saved, rig.library, &again));
                 gui::prepareNote(&again);
                 const auto same = gui::documentToNoteHtml(&again);

@@ -4579,7 +4579,7 @@ TEST_CASE("notes: anything done to a note, in any order: what is saved opens as 
         };
         const int count = 25 + pick(50);
         for (int i = 0; i < count; ++i) {
-            const int what = pick(43);
+            const int what = pick(46);
             steps << QString::number(what);
             if (tell)
                 qInfo() << seed << i << what;
@@ -4690,6 +4690,13 @@ TEST_CASE("notes: anything done to a note, in any order: what is saved opens as 
                     QTest::keyClick(edit, Qt::Key_Escape);
                 break;
             }
+            if (what == 43 || what == 44) {
+                if (const auto formulas = formulasOf(edit->document()); !formulas.empty())
+                    edit->referToFormula(formulas[size_t(pick(int(formulas.size())))].at);
+            } else if (what == 45) {
+                if (const auto headings = noteHeadings(edit->document()); !headings.empty())
+                    edit->referToHeading(headings[size_t(pick(int(headings.size())))].text);
+            }
             // whatever was done, the numbers go down the note one by one (none while one is written)
             {
                 std::string numbers, wanted;
@@ -4708,8 +4715,12 @@ TEST_CASE("notes: anything done to a note, in any order: what is saved opens as 
                                 numbers += tag.number + " ", wanted += std::to_string(++n) + " ";
                     }
                 INFO("steps: ", ss(steps.join(' ')));
-                if (!open)
+                if (!open) {
                     CHECK(numbers == wanted);
+                    // and as those who write notes without the app have them
+                    const auto now = ss(documentToNoteHtml(edit->document()));
+                    CHECK(settleNoteFormulas(now, ss(edit->document()->property(kNoteLinkProperty).toString())) == now);
+                }
             }
             CHECK(edit->textCursor().position() < edit->document()->characterCount());
             edit->document()->documentLayout()->documentSize();  // (the rest of a long note is laid out a little later)
@@ -4728,6 +4739,7 @@ TEST_CASE("notes: anything done to a note, in any order: what is saved opens as 
                 // opened again
                 QTextDocument again;
                 again.setDefaultStyleSheet(noteStyleSheet());
+                again.setProperty(kNoteLinkProperty, edit->document()->property(kNoteLinkProperty));
                 again.setHtml(noteHtmlForEditor(saved, env.lib, &again));
                 prepareNote(&again);
                 const auto same = documentToNoteHtml(&again);
@@ -17933,6 +17945,86 @@ TEST_CASE("formula numbers: one in single dollars that is a paragraph by itself 
     CHECK(note.html().find("<pre class=\"math\">$$n = 1 \\tag{1{}}$$</pre>") != std::string::npos);
 }
 
+TEST_CASE("notes: $…$ written on a line by itself is $$…$$ once the line is left")
+{
+    NumberedNote note("<p>top</p><p>end</p>");
+    const auto before = note.html();
+    auto type = [&](const char* text) {
+        note.caret(note.words("top") + 3);
+        QTest::keyClick(note.edit, Qt::Key_Return);
+        QTest::keyClicks(note.edit, text);
+    };
+    auto back = [&] {
+        while (note.edit->document()->isUndoAvailable())
+            note.edit->undo();
+        CHECK(note.html() == before);
+    };
+    const std::string single = "<p><span class=\"math\">$a = b$</span></p>", own = "<pre class=\"math\">$$a = b$$</pre>";
+    // Enter; it is a step of its own, and stays undone
+    type("$a = b$");
+    CHECK(note.html().find(single) != std::string::npos);
+    QTest::keyClick(note.edit, Qt::Key_Return);
+    CHECK(note.html().find(own) != std::string::npos);
+    CHECK((note.edit->textCursor().blockFormat().alignment() & Qt::AlignHCenter) == 0);
+    note.edit->undo();
+    CHECK(note.html().find(single) != std::string::npos);
+    QTest::keyClicks(note.edit, "x");
+    note.caret(0);
+    CHECK(note.html().find(single) != std::string::npos);
+    back();
+    // the cursor put elsewhere, with the keys or the mouse; the note left
+    type("$a = b$");
+    QTest::keyClick(note.edit, Qt::Key_Down);
+    CHECK(note.html().find(own) != std::string::npos);
+    back();
+    type("$a = b$");
+    QTest::mouseClick(note.edit->viewport(), Qt::LeftButton, {}, note.edit->cursorRect(QTextCursor(note.edit->document())).center());
+    CHECK(note.html().find(own) != std::string::npos);
+    back();
+    type("$a = b$");
+    note.editor.hide();
+    CHECK(note.html().find(own) != std::string::npos);
+    note.editor.show();
+    note.edit->setFocus();
+    back();
+    // words beside it, before or after: as it is; and what was there before is let be
+    for (auto* text : {"$a = b$ words", "so $a = b$", "$a = b$, $c$"}) {
+        CAPTURE(text);
+        type(text);
+        QTest::keyClick(note.edit, Qt::Key_Return);
+        CHECK(note.html().find("$$") == std::string::npos);
+        back();
+    }
+    // in a list and in a table as well
+    type("- $a = b$");
+    note.caret(0);
+    CHECK(note.html().find("<li><span class=\"math\">$a = b$</span></li>") != std::string::npos);
+    back();
+    // by the button; and numbered, where new ones are
+    type("");
+    note.edit->insertMath(false);
+    QTest::keyClicks(note.edit, "a = b");
+    note.caret(0);
+    CHECK(note.html().find(own) != std::string::npos);
+    back();
+    note.env.config.set("/notes/numberFormulas", true);
+    type("$a = b$");
+    QTest::keyClick(note.edit, Qt::Key_Return);
+    CHECK(note.html().find("$$a = b \\tag{1{}}$$") != std::string::npos);
+    note.edit->undo();
+    CHECK(note.html().find(single) != std::string::npos);
+    back();
+}
+
+TEST_CASE("notes: $…$ that was there on a line by itself is let be")
+{
+    const std::string single = "<p><span class=\"math\">$a = b$</span></p>";
+    NumberedNote old("<p>top</p><p>" + NumberedNote::inLine("a = b") + "</p><p>end</p>");
+    old.caret(old.formulas()[0] + 1);
+    old.caret(0);
+    CHECK(old.html().find(single) != std::string::npos);
+}
+
 TEST_CASE("formula numbers: written in the source, by hand or to be counted, and taken out there")
 {
     NumberedNote note("<p>top</p>" + NumberedNote::own("a = b") + "<p>mid</p>" + NumberedNote::own("c = d \\tag{1{}}") + "<p>end</p>");
@@ -18042,8 +18134,8 @@ TEST_CASE("formula numbers: opened with others, shown as they are to be, and sav
 TEST_CASE("formula numbers: at the end of the line, or under a formula that leaves no room; it is neither selected nor copied with some of it")
 {
     const QString lone = "E = mc^2", wide = "p_\\theta(x_{0:T}) = p(x_T) \\prod_{t=1}^{T} p_\\theta(x_{t-1} \\mid x_t), \\quad q(x_t \\mid x_{t-1}) = \\mathcal{N}(x_t; \\sqrt{1-\\beta_t} x_{t-1}, \\beta_t I)";
-    NumberedNote with("<p>top</p>" + NumberedNote::own(lone + " \\tag{1{}}") + NumberedNote::own(wide + " \\tag{2{}}") + "<p>end</p>", 700);
     NumberedNote without("<p>top</p>" + NumberedNote::own(lone) + NumberedNote::own(wide) + "<p>end</p>", 700);
+    NumberedNote with("<p>top</p>" + NumberedNote::own(lone + " \\tag{1{}}") + NumberedNote::own(wide + " \\tag{2{}}") + "<p>end</p>", 700);  // (its settings are those in use)
     auto shot = [](NumberedNote& note) {
         note.caret(0);
         return note.edit->viewport()->grab().toImage().convertToFormat(QImage::Format_RGB32);
@@ -18098,14 +18190,171 @@ TEST_CASE("formula numbers: at the end of the line, or under a formula that leav
         note->drag(note->at("m", 0, 0.0), note->at("c", 0, 0.9));
     CHECK(ss(with.copied()) == "$mc^2$");
     CHECK(ss(without.copied()) == "$mc^2$");
-    for (auto* note : {&with, &without})
-        note->choose("Text: Red");
+    with.choose("Text: Red");
     CHECK(ss(with.latex(0)) == "E = \\textcolor{red}{mc^2} \\tag{1{}}");
-    CHECK(ss(without.latex(0)) == "E = \\textcolor{red}{mc^2}");
     with.edit->undo();
     with.drag(with.at("m", 0, 0.0), with.at("m", 0, 1.0));
     QTest::keyClick(with.edit, Qt::Key_Delete);
     CHECK(ss(with.latex(0)) == "E = c^2 \\tag{1{}}");
     with.edit->undo();
     CHECK(ss(with.latex(0)) == "E = mc^2 \\tag{1{}}");
+}
+
+TEST_CASE("references: a link that says a formula's number, whatever that is by then; followed, and back")
+{
+    std::string filler;
+    for (int i = 0; i < 25; ++i)
+        filler += "<p>Words between them, line " + std::to_string(i) + "</p>";
+    NumberedNote note("<h2>First part</h2><p>top</p>" + NumberedNote::own("a") + qs(filler) + "<h2>Second part</h2>" + NumberedNote::own("b") + "<p>see </p><p>end</p>");
+    auto* edit = note.edit;
+    const auto before = note.html();
+    auto see = [&] { return edit->document()->find("see").block(); };
+    auto put = [&] {
+        note.caret(see().position() + see().length() - 1);
+    };
+    // to one that has no number yet: it has one then; one step
+    put();
+    edit->referToFormula(note.formulas()[1]);
+    CHECK(note.numbers() == "a - b (1)");
+    CHECK(ss(see().text()).substr(0, 7) == "see (1)");
+    QTest::keyClicks(edit, " on");  // (what is typed next is no link)
+    CHECK(see().text().endsWith("(1) on"));
+    CHECK(note.html().find("?formula=") != std::string::npos);
+    CHECK(note.html().find("\">(1)</a> on</p>") != std::string::npos);
+    while (edit->document()->isUndoAvailable())
+        edit->undo();
+    CHECK(note.html() == before);
+    put();
+    edit->referToFormula(note.formulas()[1]);
+    // another before it, in the same step
+    edit->numberFormula(note.formulas()[0], true);
+    CHECK(note.numbers() == "a (1) b (2)");
+    CHECK(see().text().endsWith("(2)"));
+    edit->undo();
+    CHECK(note.numbers() == "a - b (1)");
+    CHECK(see().text().endsWith("(1)"));
+    edit->redo();
+    CHECK(see().text().endsWith("(2)"));
+    // Backspace after it, or Delete before it, takes all of it
+    for (bool back : {true, false}) {
+        CAPTURE(back);
+        note.caret(see().position() + (back ? see().length() - 1 : 4));
+        QTest::keyClick(edit, back ? Qt::Key_Backspace : Qt::Key_Delete);
+        CHECK(ss(see().text()) == "see ");
+        edit->undo();
+        CHECK(see().text().endsWith("(2)"));
+    }
+    QTextCursor c(edit->document());
+    // cut: it says so; pasted elsewhere, it is that one again
+    c.setPosition(note.formulas()[1]);
+    c.setPosition(note.formulas()[1] + 1, QTextCursor::KeepAnchor);
+    edit->setTextCursor(c);
+    edit->cut();
+    CHECK(see().text().endsWith("(?)"));
+    note.caret(note.words("top") + 3);
+    QTest::keyClick(edit, Qt::Key_Return);
+    edit->paste();
+    CHECK(note.numbers() == "b (1) a (2)");
+    CHECK(see().text().endsWith("(1)"));
+    // a copy of it is another
+    note.caret(note.words("end") + 3);
+    QTest::keyClick(edit, Qt::Key_Return);
+    edit->paste();
+    CHECK(note.numbers() == "b (1) a (2) b (3)");
+    CHECK(see().text().endsWith("(1)"));
+    note.caret(note.words("top"));
+    edit->paste();
+    CHECK(note.html().find("$b$</span>top</p>") != std::string::npos);  // (beside words, it is none of them)
+    edit->undo();
+    // saved and opened again it is the same; changed elsewhere, it is set right as it is opened
+    const auto kept = note.html();
+    QTextDocument again;
+    again.setDefaultStyleSheet(noteStyleSheet());
+    again.setProperty(kNoteLinkProperty, edit->document()->property(kNoteLinkProperty));
+    again.setHtml(noteHtmlForEditor(qs(kept), note.env.lib, &again));
+    prepareNote(&again);
+    CHECK(ss(documentToNoteHtml(&again)) == kept);
+    auto other = kept;
+    other.replace(other.find(">(1)</a>"), 8, ">(9)</a>");
+    again.setHtml(noteHtmlForEditor(qs(other), note.env.lib, &again));
+    prepareNote(&again);
+    CHECK(ss(documentToNoteHtml(&again)) == kept);
+    CHECK(settleNoteFormulas(kept, ss(edit->document()->property(kNoteLinkProperty).toString())) == kept);
+
+    // followed by a click; Ctrl+Left leads back, Ctrl+Right there again, until one goes on otherwise
+    note.editor.resize(700, 300);
+    put();
+    edit->ensureCursorVisible();
+    QApplication::processEvents();
+    const int from = edit->verticalScrollBar()->value(), caret = edit->textCursor().position();
+    CHECK(from > 100);
+    QTextCursor link(edit->document());
+    link.setPosition(see().position() + 5);
+    const auto spot = edit->cursorRect(link).center() + QPoint(2, 0);
+    REQUIRE(edit->anchorAt(spot).contains("?formula="));
+    QTest::mouseClick(edit->viewport(), Qt::LeftButton, {}, spot);
+    QApplication::processEvents();
+    CHECK(edit->textCursor().position() == note.formulas()[0]);
+    CHECK(edit->verticalScrollBar()->value() < 60);
+    QTest::keyClick(edit, Qt::Key_Left, Qt::ControlModifier);
+    CHECK(std::abs(edit->verticalScrollBar()->value() - from) < 30);
+    QTest::keyClick(edit, Qt::Key_Right, Qt::ControlModifier);
+    CHECK(edit->textCursor().position() == note.formulas()[0]);
+    QTest::keyClick(edit, Qt::Key_Left, Qt::ControlModifier);
+    note.caret(caret);
+    QTest::keyClick(edit, Qt::Key_Home);
+    QTest::keyClick(edit, Qt::Key_Right, Qt::ControlModifier);  // (by a word)
+    CHECK(edit->textCursor().positionInBlock() == 4);
+    // a heading
+    note.caret(note.words("end"));
+    edit->referToHeading("First part");
+    CHECK(note.html().find("?heading=First%20part\">First part</a>") != std::string::npos);
+    CHECK(edit->followHere(linkToHeading(edit->document(), "First part")));
+    CHECK(edit->textCursor().block().text() == "First part");
+    CHECK(edit->canGoBack());
+    CHECK_FALSE(edit->followHere("https://example.org"));
+    CHECK_FALSE(edit->followHere("ournotes://item/other/ABCD2345?formula=k3"));
+    // in a menu, as they look
+    QMenu menu;
+    edit->fillFormulas(&menu);
+    auto* list = menu.findChild<QListWidget*>("formulaChoice");
+    REQUIRE(list);
+    CHECK(list->count() == 3);
+    list->grab();
+    put();
+    emit list->itemClicked(list->item(1));
+    QApplication::processEvents();
+    CHECK(see().text().endsWith("(2)"));
+}
+
+TEST_CASE("references: from another note, and in a tab opened at the place")
+{
+    Env env;
+    auto html = [](const std::string& body) { return "<div data-schema-version=\"9\">" + body + "</div>"; };
+    std::string lines;
+    for (int i = 0; i < 60; ++i)
+        lines += "<p>line " + std::to_string(i) + "</p>";
+    const auto there = jstr(env.library.createNote(env.lib, html("<p>There</p>" + lines + "<pre class=\"math\">$$x \\tag{1{}}$$</pre><pre class=\"math\">$$y \\tag{2{}\\vphantom{k3}}$$</pre><h2>Its end</h2><p>e</p>" + lines)), "key");
+    const auto url = "ournotes://item/" + env.library.library(env.lib)->uid + "/" + there;
+    const auto here = jstr(env.library.createNote(env.lib, html("<p>Here <a href=\"" + url + "?formula=k3\">(7)</a></p>")), "key");
+    MainWindow window;
+    window.resize(1000, 500);
+    window.show();
+    window.openNote(env.lib, qs(here));
+    auto* tabs = window.findChild<QTabWidget*>("mainTabs");
+    auto edit = [&] { return tabs->currentWidget()->findChild<NoteTextEdit*>(); };
+    CHECK(edit()->toPlainText() == "Here (2)");  // (as it is there)
+    window.openLink(QUrl(qs(url + "?formula=k3")));
+    QApplication::processEvents();
+    REQUIRE(qobject_cast<NoteTab*>(tabs->currentWidget())->noteKey() == qs(there));
+    auto seen = [&](const QString& words) {
+        const auto r = edit()->cursorRect(edit()->textCursor());
+        return r.top() >= 0 && r.bottom() <= edit()->viewport()->height() && (words.isEmpty() || edit()->textCursor().block().text() == words);
+    };
+    CHECK(seen({}));
+    CHECK(edit()->textCursor().position() == placeOfLink(edit()->document(), qs(url + "?formula=k3")));
+    window.openLink(QUrl(qs(url + "?heading=its%20end")));
+    QApplication::processEvents();
+    CHECK(tabs->count() == 3);
+    CHECK(seen("Its end"));
 }

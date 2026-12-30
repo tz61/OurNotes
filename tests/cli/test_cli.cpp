@@ -2083,3 +2083,42 @@ TEST_CASE("cli: mcp: a long note is read to its end, changed in part, not replac
     auto small = answer(mcp(cli, {call(1, "add_note", {{"text", "one"}})}, true)[0]).first.substr(0, 8);
     CHECK_FALSE(one("edit_note", {{"note_key", small}, {"text", "two"}}).second);
 }
+
+TEST_CASE("cli: mcp: a note's formulas numbered and referred to, by the tools and by ournotes-cli")
+{
+    Cli cli;
+    auto& lib = cli.lib;
+    auto mine = lib.defaultLibrary();
+    auto r = mcp(cli, {call(1, "add_note", Json{{"text", "# Diffusion\n\n$$x = 1 \\tag{}$$\n\n$y = 2$\n\nBy [(1)](#formula-1) and [its start](#diffusion), $k$.\n\n$$z \\tag{7}$$"}})}, true);
+    auto [text, failed] = answer(r[0]);
+    CHECK_FALSE(failed);
+    CHECK(text.find("nothing wrong was found") != std::string::npos);
+    std::string key;
+    for (auto& row : lib.itemRows(mine))
+        key = row.key;
+    auto html = [&] { return jstr(*lib.item(mine, key), "note"); };
+    const auto self = "ournotes://item/" + lib.library(mine)->uid + "/" + key;
+    CHECK(html().find("$$x = 1 \\tag{1{}\\vphantom{") != std::string::npos);
+    CHECK(html().find("<pre class=\"math\">$$y = 2$$</pre>") != std::string::npos);  // (all of its paragraph)
+    CHECK(html().find("By <a href=\"" + self + "?formula=") != std::string::npos);
+    CHECK(html().find("<a href=\"" + self + "?heading=Diffusion\">its start</a>") != std::string::npos);
+    // one before it: the number and what refers to it go along, whatever part was changed
+    r = mcp(cli, {call(1, "edit_note", Json{{"note_key", key}, {"old_text", "# Diffusion"}, {"text", "# Diffusion\n\n$$w \\tag{}$$"}})}, true);
+    CHECK_FALSE(answer(r[0]).second);
+    CHECK(html().find("$$w \\tag{1{}}$$") != std::string::npos);
+    CHECK(html().find("$$x = 1 \\tag{2{}\\vphantom{") != std::string::npos);
+    CHECK(html().find("\">(2)</a> and") != std::string::npos);
+    // all of them, and none
+    const auto some = html();
+    r = mcp(cli, {call(1, "number_formulas", Json{{"note_key", key}})}, true);
+    CHECK(answer(r[0]).first.find("1 formula got a number") != std::string::npos);
+    CHECK(html().find("$$y = 2 \\tag{3{}}$$") != std::string::npos);
+    CHECK(html().find("$$z \\tag{7}$$") != std::string::npos);
+    auto [code, out] = cli.run({"number-formulas", key, "--off"});
+    CHECK(code == 0);
+    CHECK(out.find("3 formulas lost the number") != std::string::npos);
+    CHECK(html().find("{}") == std::string::npos);
+    CHECK(html().find("$$z \\tag{7}$$") != std::string::npos);
+    CHECK(html().find("\">(?)</a> and") != std::string::npos);
+    CHECK(cli.run({"number-formulas", "NOTHERE2"}).first == 1);
+}

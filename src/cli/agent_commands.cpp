@@ -29,6 +29,7 @@
 #include "cli/commands.h"
 #include "cli/mcp_server.h"
 #include "cli/paper.h"
+#include "core/formula_tag.h"
 #include "core/hash.h"
 #include "core/ascii.h"
 #include "core/links.h"
@@ -825,6 +826,16 @@ void checkNote(Library& lib, int64_t id, const std::string& key, const std::stri
         std::cout << "- " << p << "\n";
 }
 
+// Its formulas counted, and what refers to them set right
+std::string settled(Library& lib, int64_t id, const std::string& key, const std::string& html)
+{
+    auto info = lib.library(id);
+    ItemLink self;
+    self.library = info ? info->uid : std::string();
+    self.key = key;
+    return settleNoteFormulas(html, itemLinkUrl(self));
+}
+
 int cmdAddNote(Library& lib, Args& args)
 {
     auto spec = args.option("--collection");
@@ -861,10 +872,12 @@ int cmdAddNote(Library& lib, Args& args)
     if (into)
         data["collections"] = Json::array({into->key});
     auto key = jstr(lib.createItem(id, data), "key");
-    if (!pictures.empty()) {
+    const auto given = html;
+    if (!pictures.empty())
         html = storeNotePictures(lib, id, key, html, pictures);
+    html = settled(lib, id, key, html);
+    if (html != given)
         lib.updateItem(id, key, [&](Json& d) { d["note"] = html; });
-    }
     std::cout << key << "\n";
     if (args.flag("--check"))
         checkNote(lib, id, key, html);
@@ -1128,10 +1141,27 @@ int cmdEditNote(Library& lib, Args& args)
     html = storeNotePictures(lib, id, jstr(note, "key"), html, pictures);
     if (args.flag("--append"))
         html = "<div data-schema-version=\"9\">" + noteBody(jstr(note, "note")) + noteBody(html) + "</div>";
+    html = settled(lib, id, jstr(note, "key"), html);
     lib.updateItem(id, jstr(note, "key"), [&](Json& d) { d["note"] = html; });
     std::cout << jstr(note, "key") << "\n";
     if (args.flag("--check"))
         checkNote(lib, id, jstr(note, "key"), html, had.empty() ? 0 : htmlToText(had).size());
+    return 0;
+}
+
+int cmdNumberFormulas(Library& lib, Args& args)
+{
+    auto [id, note] = findItem(lib, args.positional(0), libraryOption(lib, args));
+    const auto key = jstr(note, "key");
+    if (jstr(note, "itemType") != "note")
+        throw Error(key + " is not a note");
+    requireEditable(lib, id);
+    const bool on = !args.flag("--off");
+    int changed = 0;
+    const auto html = settled(lib, id, key, numberNoteFormulas(jstr(note, "note"), on, &changed));
+    if (html != jstr(note, "note"))
+        lib.updateItem(id, key, [&](Json& d) { d["note"] = html; });
+    std::cout << key << "\n" << changed << (changed == 1 ? " formula" : " formulas") << (on ? " got a number" : " lost the number") << "\n";
     return 0;
 }
 
@@ -1508,6 +1538,7 @@ void registerAgentCommands(CommandMap& commands, Config& config)
     commands["tag"] = cmdTag;
     commands["add-note"] = cmdAddNote;
     commands["edit-note"] = cmdEditNote;
+    commands["number-formulas"] = cmdNumberFormulas;
     commands["add-image"] = cmdAddImage;
     commands["new-collection"] = cmdNewCollection;
     commands["file"] = [](Library& lib, Args& args) { return fileOrUnfile(lib, args, true); };

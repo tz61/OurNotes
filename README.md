@@ -154,7 +154,11 @@ Windows, with an app for Android, iPhone and iPad to read, annotate, write notes
   phone; a `$…$` that is a paragraph by itself becomes `$$…$$` with it), or each new one (*Number New Formulas* there). They are counted down the note, and again
   whenever a formula is put in, moved or taken out, in the same step to undo. One written by
   hand, `\tag{7}` or `\tag{3.1}`, stays as it is. The number is in the formula's LaTeX, `\tag{1{}}`
-  (the empty `{}` marks it as counted), so Zotero shows it as well. Pictures pasted or dropped in are shown small: into text, on a line of
+  (the empty `{}` marks it as counted), so Zotero shows it as well.
+  *Refer to a Formula* (in the same menus; a phone's link button) puts its number into the text as a link that
+  says whatever number the formula has by then, and (?) once it is gone; *Copy Reference* in a formula's menu does the same
+  for another note, and *Link to a Heading* leads to a heading. A click goes there and Ctrl+Left back (Back
+  on a phone). A `$…$` written on a line by itself becomes `$$…$$` as the line is left (Ctrl+Z: as typed). Pictures pasted or dropped in are shown small: into text, on a line of
   their own; into a line of pictures, where the cursor is (a click beside them, between
   them or on a picture's left or right edge puts it there), or right after the one picked.
   A click on a picture picks it (an outline, no text cursor beside it), with buttons to

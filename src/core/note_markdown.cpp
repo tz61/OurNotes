@@ -7,6 +7,7 @@
 
 #include "core/ascii.h"
 #include "core/formula_tag.h"
+#include "core/links.h"
 #include "core/util.h"
 
 extern const unsigned char on_tex_commands[];
@@ -910,7 +911,204 @@ std::string problemOf(const std::string& written)
     return {};
 }
 
+// --- their numbers -------------------------------------------------------------------------------
+
+struct HtmlFormula {
+    size_t from = 0, to = 0;  // what is written anew: what is in its <pre>, or all of its <p>
+    std::string tex, colour;
+    bool single = false;  // $…$, a paragraph by itself
+};
+
+// The formulas on lines of their own, those in the note's text in single dollars too
+std::vector<HtmlFormula> formulasIn(const Node& root)
+{
+    std::vector<HtmlFormula> out;
+    auto texOf = [](const Node& n, const char* sign) {
+        auto tex = trim(textOf(n));
+        const size_t length = std::string_view(sign).size();
+        if (tex.size() >= 2 * length && startsWith(tex, sign) && endsWith(tex, sign))
+            tex = trim(tex.substr(length, tex.size() - 2 * length));
+        return tex;
+    };
+    auto only = [](const Node& n) -> const Node* {  // all there is in it, but for blanks
+        const Node* one = nullptr;
+        for (auto& c : n.children) {
+            if (c->tag.empty() && trim(c->text).empty())
+                continue;
+            if (one || c->tag != "span")
+                return nullptr;
+            one = c.get();
+        }
+        return one;
+    };
+    std::function<void(const Node&, bool)> look = [&](const Node& n, bool inside) {
+        if (n.tag == "pre") {
+            if (isMath(n) && !n.children.empty())
+                out.push_back({n.children.front()->from, n.children.back()->to, texOf(n, "$$"), {}, false});
+            return;
+        }
+        if (const Node* one = n.tag == "p" && !inside ? only(n) : nullptr) {
+            std::set<std::string> others;
+            std::string colour;
+            if (!isMath(*one)) {
+                colour = colours(one->attr("style"), others);
+                one = startsWith(colour, "color: #") && colour.size() == 14 && others.empty() ? only(*one) : nullptr;
+            }
+            if (one && isMath(*one))
+                out.push_back({n.from, n.to, texOf(*one, "$"), colour, true});
+            return;
+        }
+        for (auto& c : n.children)
+            look(*c, inside || isOneOf(n.tag, {"td", "th", "li"}));
+    };
+    look(root, false);
+    return out;
+}
+
+using Edits = std::vector<std::pair<std::pair<size_t, size_t>, std::string>>;
+
+void put(Edits& edits, const HtmlFormula& f, FormulaTag tag)
+{
+    if (!f.single) {
+        edits.push_back({{f.from, f.to}, "$$" + htmlEscape(withFormulaTag(tag)) + "$$"});
+        return;
+    }
+    if (startsWith(tag.body, "\\displaystyle") && (tag.body.size() == 13 || !ascii::isalpha((unsigned char)tag.body[13])))
+        tag.body = trim(tag.body.substr(13));
+    edits.push_back({{f.from, f.to}, "<pre class=\"math\"" + (f.colour.empty() ? "" : " style=\"" + f.colour + "\"") + ">$$" + htmlEscape(withFormulaTag(tag)) + "$$</pre>"});
+}
+
+std::string written(std::string_view html, Edits edits)
+{
+    std::sort(edits.begin(), edits.end());
+    std::string out;
+    size_t at = 0;
+    for (auto& [place, text] : edits) {
+        out += std::string(html.substr(at, place.first - at)) + text;
+        at = place.second;
+    }
+    return out + std::string(html.substr(at));
+}
+
 } // namespace
+
+std::string settleNoteFormulas(std::string_view html, const std::string& self)
+{
+    if (html.find("\\tag") == std::string_view::npos && html.find("href=\"#") == std::string_view::npos && html.find("formula=") == std::string_view::npos)
+        return std::string(html);
+    auto root = parse(html);
+    auto formulas = formulasIn(*root);
+    std::vector<FormulaTag> tags;
+    std::set<std::string> names;
+    int number = 0;
+    for (auto& f : formulas) {
+        tags.push_back(readFormulaTag(f.tex));
+        auto& tag = tags.back();
+        if (tag.counted)
+            tag.number = std::to_string(++number);
+        if (!tag.name.empty() && !names.insert(tag.name).second)
+            tag.name.clear();  // (a copy: what is referred to is the first)
+    }
+    std::vector<std::string> headings;
+    std::vector<const Node*> links;
+    std::function<void(const Node&)> look = [&](const Node& n) {
+        if (n.tag.size() == 2 && n.tag[0] == 'h' && ascii::isdigit((unsigned char)n.tag[1]))
+            headings.push_back(trim(blanksAsOne(textOf(n))));
+        if (n.tag == "a" && !n.children.empty())
+            links.push_back(&n);
+        for (auto& c : n.children)
+            look(*c);
+    };
+    look(*root);
+    Edits edits;
+    const auto here = parseItemLink(self);
+    for (size_t k = 0; k < links.size(); ++k) {
+        const auto* n = links[k];
+        const auto href = n->attr("href");
+        auto says = [&](const std::string& text, const std::string& to) {
+            edits.push_back({{n->from, n->to}, "<a href=\"" + htmlEscape(to) + "\">" + htmlEscape(text) + "</a>"});
+        };
+        if (startsWith(href, "#") && here) {
+            const auto to = urlDecode(href.substr(1));
+            ItemLink link = *here;
+            if (startsWith(to, "formula-")) {
+                for (auto& tag : tags)
+                    if (tag.tagged && tag.number == to.substr(8) && link.formula.empty()) {
+                        if (tag.name.empty())
+                            tag.name = newFormulaName();
+                        link.formula = tag.name;
+                        says(shownFormulaNumber(tag), itemLinkUrl(link));
+                    }
+                continue;
+            }
+            auto plain = [](const std::string& s) {  // (as GitHub names it, too: words-of-it)
+                std::string out;
+                for (char c : toLower(s))
+                    if (!ascii::isspace((unsigned char)c) && c != '-')
+                        out += c;
+                return out;
+            };
+            for (auto& heading : headings)
+                if (link.heading.empty() && !heading.empty() && plain(heading) == plain(to)) {
+                    link.heading = heading;
+                    says(trim(textOf(*n)), itemLinkUrl(link));
+                }
+            continue;
+        }
+        const auto link = parseItemLink(href);
+        if (!link || link->formula.empty() || !here || link->library != here->library || link->key != here->key)
+            continue;
+        std::string shown = kFormulaGone;
+        for (auto& tag : tags)
+            if (tag.name == link->formula)
+                shown = shownFormulaNumber(tag);
+        // (one link in pieces, some of it bold)
+        auto said = textOf(*n);
+        size_t end = n->to;
+        for (; k + 1 < links.size() && links[k + 1]->from == end && links[k + 1]->attr("href") == href; ++k) {
+            said += textOf(*links[k + 1]);
+            end = links[k + 1]->to;
+        }
+        if (const auto words = referenceWords(said, shown); said != words)
+            edits.push_back({{n->from, end}, "<a href=\"" + htmlEscape(href) + "\">" + htmlEscape(words) + "</a>"});
+    }
+    for (size_t i = 0; i < formulas.size(); ++i) {
+        auto& f = formulas[i];
+        if (tags[i].tagged && (f.single ? tags[i].counted : withFormulaTag(tags[i]) != f.tex))
+            put(edits, f, tags[i]);
+    }
+    return edits.empty() ? std::string(html) : written(html, std::move(edits));
+}
+
+std::string numberNoteFormulas(std::string_view html, bool on, int* changed)
+{
+    auto root = parse(html);
+    Edits edits;
+    for (auto& f : formulasIn(*root)) {
+        auto tag = readFormulaTag(f.tex);
+        if (on ? tag.tagged : !tag.counted)
+            continue;
+        if (on)
+            tag.tagged = tag.counted = true;
+        else
+            tag = {tag.body};
+        put(edits, f, tag);
+    }
+    if (changed)
+        *changed = int(edits.size());
+    return edits.empty() ? std::string(html) : written(html, std::move(edits));
+}
+
+std::string formulaNumberIn(std::string_view html, const std::string& name)
+{
+    if (html.find("\\vphantom{" + name + "}") == std::string_view::npos)
+        return {};
+    auto root = parse(html);
+    for (auto& f : formulasIn(*root))
+        if (const auto tag = readFormulaTag(f.tex); tag.name == name)
+            return shownFormulaNumber(tag);
+    return {};
+}
 
 std::vector<std::string> formulaProblems(std::string_view html, int* formulas)
 {
