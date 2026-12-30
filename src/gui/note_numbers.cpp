@@ -38,6 +38,7 @@ struct Displayed {
     int at = 0;
     FormulaTag tag;
     bool open = false;  // its source is
+    std::string latex;  // as it is written
 };
 
 // Those of the note, from the top
@@ -48,12 +49,12 @@ std::vector<Displayed> displayed(const QTextDocument* doc)
         QString latex;
         if (canHaveNumber(block)) {
             parseMathResourceName(block.begin().fragment().charFormat().toImageFormat().name(), &latex, nullptr);
-            out.push_back({block.position(), readFormulaTag(ss(latex))});
+            out.push_back({block.position(), readFormulaTag(ss(latex)), false, ss(latex)});
             continue;
         }
         for (auto it = block.begin(); !it.atEnd(); ++it)
             if (it.fragment().charFormat().hasProperty(kMathSourceProperty)) {
-                out.push_back({it.fragment().position(), {}, true});
+                out.push_back({it.fragment().position(), {}, true, {}});
                 break;
             }
     }
@@ -141,7 +142,7 @@ bool countFormulas(QTextDocument* doc, const std::function<QTextCursor()>& step,
         const auto shown = qs(shownFormulaNumber(tag));
         if (!tag.name.empty() && !numbers.emplace(tag.name, shown).second)
             tag.name.clear();  // (a copy: what is referred to is the first)
-        if (withFormulaTag(tag) != withFormulaTag(one.tag))
+        if (tag.tagged && withFormulaTag(tag) != one.latex)  // (its number at its end as well)
             wrong.push_back({one.at, tag});
     }
     const auto self = parseItemLink(ss(noteLink(doc)));

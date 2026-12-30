@@ -18358,3 +18358,62 @@ TEST_CASE("references: from another note, and in a tab opened at the place")
     CHECK(tabs->count() == 3);
     CHECK(seen("Its end"));
 }
+
+TEST_CASE("references, numbers: what is done in a formula's menu leaves the note where it is, the text cursor far away")
+{
+    std::string filler;
+    for (int i = 0; i < 60; ++i)
+        filler += "<p>line " + std::to_string(i) + "</p>";
+    NumberedNote note("<p>top</p>" + qs(filler) + NumberedNote::own("a \\tag{1{}}") + NumberedNote::own("b") + "<p>after</p>" + qs(filler));
+    auto* edit = note.edit;
+    auto* bar = edit->verticalScrollBar();
+    note.caret(0);
+    auto look = [&] {
+        note.caret(0);
+        bar->setValue(bar->value() + edit->cursorRect([&] { QTextCursor c(edit->document()); c.setPosition(note.formulas()[0]); return c; }()).top() - 120);
+        QApplication::processEvents();
+        return bar->value();
+    };
+    const int seen = look();
+    REQUIRE(seen > 300);
+    auto still = [&] {
+        QTest::qWait(20);
+        CHECK(std::abs(bar->value() - seen) <= 3);
+    };
+    // copied: the number, linked; the note and the text cursor stay
+    edit->copyReference(note.formulas()[0]);
+    still();
+    CHECK(edit->textCursor().position() == 0);
+    CHECK(QApplication::clipboard()->text() == "(1)");
+    CHECK(QApplication::clipboard()->mimeData()->html().contains("?formula="));
+    // the name it has for that is no step of its own to undo after another
+    note.caret(note.words("after"));
+    QTest::keyClicks(edit, "x");
+    const int steps = edit->document()->availableUndoSteps();
+    look();
+    edit->copyReference(note.formulas()[1]);  // (this one gets a number: that is one)
+    still();
+    CHECK(note.numbers() == "a (1) b (2)");
+    CHECK(edit->document()->availableUndoSteps() > steps);
+    edit->undo();
+    CHECK(note.numbers() == "a (1) b -");
+    still();
+    // numbered, and undone
+    look();
+    edit->numberFormula(note.formulas()[1], true);
+    still();
+    CHECK(edit->textCursor().position() == 0);
+    edit->undo();
+    still();
+    look();
+    edit->numberFormulas(true);
+    still();
+    edit->undo();
+    still();
+    CHECK(note.numbers() == "a (1) b -");
+    // pasted: what was copied leads there
+    edit->copyReference(note.formulas()[0]);
+    note.caret(note.words("top") + 3);
+    edit->paste();
+    CHECK(edit->document()->begin().text() == "top(1)");
+}

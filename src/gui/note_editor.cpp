@@ -171,7 +171,8 @@ void NoteTextEdit::numberFormula(int at, bool on)
     QTextCursor formula(document());
     formula.setPosition(at);
     at = committed(formula).position();
-    auto step = textCursor();
+    QTextCursor step(document());  // (undone, one is at it: not where the text cursor was left)
+    step.setPosition(at);
     step.beginEditBlock();
     setFormulaNumbered(step, at, on);
     step.endEditBlock();
@@ -182,7 +183,7 @@ void NoteTextEdit::numberFormulas(bool on)
     if (isReadOnly())
         return;
     commitMathEdits(true);
-    auto step = textCursor();
+    auto step = seenCursor();
     step.beginEditBlock();
     setFormulasNumbered(step, on);
     step.endEditBlock();
@@ -1581,6 +1582,12 @@ void NoteTextEdit::openLink(const QString& url)
         QDesktopServices::openUrl(QUrl(url));
 }
 
+QTextCursor NoteTextEdit::seenCursor() const
+{
+    const auto r = cursorRect();
+    return r.bottom() > 0 && r.top() < viewport()->height() ? textCursor() : cursorForPosition(QPoint(int(document()->documentMargin()) + 1, viewport()->height() / 3));
+}
+
 void NoteTextEdit::referToFormula(int at)
 {
     if (isReadOnly())
@@ -1601,8 +1608,19 @@ void NoteTextEdit::referToHeading(const QString& words)
     }
 }
 
-void NoteTextEdit::copyLinkTo(const QString& url)
+void NoteTextEdit::copyReference(int at)
 {
+    QTextCursor step(document());
+    step.setPosition(at);
+    const auto formulas = formulasOf(document());
+    const bool numbered = std::any_of(formulas.begin(), formulas.end(), [&](auto& f) { return f.at == at && !f.number.isEmpty(); });
+    // (a name alone is not seen: no step to undo of its own)
+    if (numbered && document()->isUndoAvailable() && !document()->isRedoAvailable())
+        step.joinPreviousEditBlock();
+    else
+        step.beginEditBlock();
+    const auto url = linkToFormula(step, at);
+    step.endEditBlock();
     const auto words = wordsOfPlace(document(), url);
     if (words.isEmpty())
         return;
@@ -1673,7 +1691,7 @@ private:
 
 } // namespace
 
-void NoteTextEdit::fillFormulas(QMenu* menu)
+void NoteTextEdit::fillFormulas(QMenu* menu, const std::function<void()>& first)
 {
     menu->clear();
     const auto formulas = formulasOf(document());
@@ -1682,12 +1700,14 @@ void NoteTextEdit::fillFormulas(QMenu* menu)
         return;
     }
     auto* list = new FormulaChoice(formulas, menu);
-    list->chosen = [this, menu](int at) {
+    list->chosen = [this, menu, first](int at) {
         // (the menus it is in close; then it is written)
         for (QWidget* w = menu; w; w = w->parentWidget())
             if (auto* m = qobject_cast<QMenu*>(w))
                 m->close();
-        QTimer::singleShot(0, this, [this, at] {
+        QTimer::singleShot(0, this, [this, at, first] {
+            if (first)
+                first();
             referToFormula(at);
             setFocus();
         });
@@ -1697,12 +1717,16 @@ void NoteTextEdit::fillFormulas(QMenu* menu)
     menu->addAction(action);
 }
 
-void NoteTextEdit::fillHeadings(QMenu* menu)
+void NoteTextEdit::fillHeadings(QMenu* menu, const std::function<void()>& first)
 {
     menu->clear();
     for (auto& h : noteHeadings(document()))
         menu->addAction(QString(4 * (h.level - 1), ' ') + fontMetrics().elidedText(h.text, Qt::ElideRight, 360).replace('&', "&&"), this,
-                        [this, words = h.text] { referToHeading(words); });
+                        [this, words = h.text, first] {
+                            if (first)
+                                first();
+                            referToHeading(words);
+                        });
     if (menu->isEmpty())
         menu->addAction(tr("No headings yet: # and a space makes one"))->setEnabled(false);
 }
@@ -2189,14 +2213,7 @@ void NoteTextEdit::contextMenuEvent(QContextMenuEvent* e)
             connect(number, &QAction::triggered, this, [this, at = math.selectionStart()](bool on) { numberFormula(at, on); });
             menu->insertAction(first, number);
             auto* reference = new QAction(tr("Copy Reference"), menu.get());
-            connect(reference, &QAction::triggered, this, [this, at = math.selectionStart()] {
-                QString url;
-                {
-                    UndoStep step(this);
-                    url = linkToFormula(step.cursor, at);
-                }
-                copyLinkTo(url);
-            });
+            connect(reference, &QAction::triggered, this, [this, math] { copyReference(committed(math).selectionStart()); });
             menu->insertAction(first, reference);
         }
         menu->insertSeparator(first);
@@ -2205,10 +2222,15 @@ void NoteTextEdit::contextMenuEvent(QContextMenuEvent* e)
         menu->addSeparator();
         menu->addAction(tr("Insert Inline Formula"), this, [this] { insertMath(false); });
         menu->addAction(tr("Insert Display Formula"), this, [this] { insertMath(true); });
+        // (where the click was, unless it was on what is selected: the text cursor may be far away)
+        auto here = [this, clicked = cursorForPosition(e->pos())] {
+            if (const auto c = textCursor(); !(c.hasSelection() && clicked.position() >= c.selectionStart() && clicked.position() <= c.selectionEnd()) && !runAtCursor())
+                setTextCursor(clicked);
+        };
         auto* refer = menu->addMenu(tr("Refer to a Formula"));
-        connect(refer, &QMenu::aboutToShow, this, [this, refer] { fillFormulas(refer); });
+        connect(refer, &QMenu::aboutToShow, this, [this, refer, here] { fillFormulas(refer, here); });
         auto* headings = menu->addMenu(tr("Link to a Heading"));
-        connect(headings, &QMenu::aboutToShow, this, [this, headings] { fillHeadings(headings); });
+        connect(headings, &QMenu::aboutToShow, this, [this, headings, here] { fillHeadings(headings, here); });
         auto at = cursorForPosition(e->pos());
         if (auto* table = at.currentTable()) {
             auto* t = menu->addMenu(tr("Table"));

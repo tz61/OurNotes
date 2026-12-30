@@ -99,9 +99,10 @@ public:
     void goBack(bool forward = false);
     void referToFormula(int at);  // a link to it where the text cursor is: its number
     void referToHeading(const QString& words);
-    void copyLinkTo(const QString& url);  // to be pasted: what it says, linked
-    void fillFormulas(QMenu* menu);  // the formulas there are to refer to, as they look
-    void fillHeadings(QMenu* menu);
+    void copyReference(int at);  // to the formula there, to be pasted. Nothing scrolls, nor the cursor moves
+    // The formulas there are to refer to, as they look, in a menu; `first`: done before one is
+    void fillFormulas(QMenu* menu, const std::function<void()>& first = {});
+    void fillHeadings(QMenu* menu, const std::function<void()>& first = {});
     // True while the editor adjusts the document itself (not a user edit).
     bool isInternalEdit() const { return internal_ > 0; }
 
@@ -273,6 +274,7 @@ private:
     void leaveMath(const MathRun& run, bool nextLine);
     void showAt(int position, int y);  // the text cursor put there, its line so far down
     void openLink(const QString& url);
+    QTextCursor seenCursor() const;  // the text cursor, or, that one out of sight, a line that is seen
     struct Place {
         int top = 0, caret = 0;
     };
