@@ -38,6 +38,11 @@ std::vector<MathSign> mathSigns(const QString& latex, bool display, qreal pixelS
 // after it (2), nowhere (0). One not known: none.
 std::pair<int, int> mathArguments(const QString& command);
 
+// A formula's number (core/formula_tag.h) is no part of what is drawn beside or under it: the formula
+// without it, and the number as LaTeX, \text{(1)}; empty: it has none.
+QString mathBody(const QString& latex);
+QString mathNumber(const QString& latex);
+
 // Notes keep formulas as document images named "math:i:<base64url>" (inline) or
 // "math:d:<base64url>" (display), so the LaTeX travels with the image; its line breaks
 // as plainLineBreaks makes them.

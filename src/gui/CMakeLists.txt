@@ -37,6 +37,7 @@ set(OURNOTES_GUI_SOURCES
     note_html.cpp
     note_layout.cpp
     note_marks.cpp
+    note_numbers.cpp
     note_outline.cpp
     note_pictures.cpp
     note_tab.cpp

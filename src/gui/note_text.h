@@ -94,6 +94,9 @@ void removeEmptyBlock(const QTextBlock& block);
 // one of its cells: Qt then empties cells, takes the whole table, or (Delete at a table's end)
 // crashes. They stop at it; an empty line beside a table goes. True: done.
 bool deleteAtTable(QTextCursor& cursor, const QKeyEvent* key);
+// Delete or Backspace beside a formula: it goes as a step to undo that more can be joined to, the
+// numbers of those after it (Qt's own, for one letter, is none such). True: done.
+bool deleteFormula(QTextCursor& cursor, const QKeyEvent* key);
 // A note just opened (noteHtmlForEditor): formulas on their lines, tables, captions.
 void prepareNote(QTextDocument* doc);
 // Text colours that are unreadable on the current background (black text from a

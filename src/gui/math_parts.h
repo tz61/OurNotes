@@ -20,8 +20,10 @@ public:
         bool operator==(const Range& o) const { return from == o.from && to == o.to; }
     };
 
+    // Its number (\tag) is none of its parts: places are those without it, and what is written has
+    // it again at the end.
     explicit MathParts(const QString& latex);
-    const QString& latex() const { return latex_; }
+    const QString& latex() const { return latex_; }  // (without it)
 
     // Finds out where each is in the formula's image (see renderMath); false: it cannot be told.
     bool locate(bool display, qreal pixelSize, qreal dpr);
@@ -49,6 +51,7 @@ public:
     QString plain() const;  // without any colours
 
 private:
+    Edited coloredBody(const Range& part, const QString& color) const;
     struct Piece {
         int child = -1;
         int from = 0, to = 0;  // (of the LaTeX, where it is no child)
@@ -102,6 +105,7 @@ private:
     int firstSeen(int node, bool last) const;
 
     QString latex_;
+    QString number_;  // " \tag{1}", or empty
     std::vector<Node> nodes_;
     int root_ = -1, at_ = 0;
     bool infix_ = false, located_ = false;

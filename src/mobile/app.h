@@ -66,6 +66,7 @@ class App : public QObject {
     Q_PROPERTY(qreal readAloudSpeed READ readAloudSpeed WRITE setReadAloudSpeed NOTIFY readAloudSpeedChanged)  // of every PDF
     Q_PROPERTY(QVariantList readAloudSpeeds READ readAloudSpeeds CONSTANT)  // to choose from
     Q_PROPERTY(bool penOnly READ penOnly WRITE setPenOnly NOTIFY settingsChanged)
+    Q_PROPERTY(bool numbersFormulas READ numbersFormulas WRITE setNumbersFormulas NOTIFY settingsChanged)  // new ones in notes
     Q_PROPERTY(int appearance READ appearance WRITE setAppearance NOTIFY settingsChanged)  // 0 the system's, 1 light, 2 dark, 3 HUD
     Q_PROPERTY(QVariantList recent READ recent NOTIFY recentChanged)  // what was read last
     Q_PROPERTY(QString readToday READ readToday NOTIFY readingChanged)  // "23 min", on every device; empty: nothing yet
@@ -205,6 +206,10 @@ public:
     void setReadAloudSpeed(qreal speed);
     QVariantList readAloudSpeeds() const;
     Q_INVOKABLE void stillReading() { reading_.activity(); }  // without a touch: it is read aloud
+    bool numbersFormulas() const;
+    void setNumbersFormulas(bool on);
+    // A formula's number in its LaTeX: {body: without it, tagged, counted}
+    Q_INVOKABLE QVariantMap formulaNumber(const QString& latex) const;
     bool penOnly() const;  // a finger scrolls, only a pen draws
     void setPenOnly(bool on);
     QString version() const;

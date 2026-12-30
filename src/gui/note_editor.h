@@ -60,6 +60,10 @@ public:
     // In a formula being written: its next line, the = under the one above (see alignedLine).
     bool nextAlignedLine();
     bool writesFormula() const { return !isReadOnly() && runAtCursor().has_value(); }
+    // The numbers of displayed formulas (note_numbers.h): one of them, or all, with a number that is
+    // counted, or without. Whatever is put in or taken out, they are counted again in the same step.
+    void numberFormula(int at, bool on);
+    void numberFormulas(bool on);
     // After loading HTML: formulas on the text baseline, readable text colours.
     void prepareDocument();
     // Renders formulas whose source is being edited (all of them, or those the
@@ -251,6 +255,8 @@ private:
     enum class MathPress { None, Source, Beside, Preview } mathPress_ = MathPress::None;
     MathRun pressedRun_;
     void leaveMath(const MathRun& run, bool nextLine);
+    void countAgain();  // the formulas' numbers, with the step before
+    bool counting_ = false;
     QTextCharFormat outerFormat(const QTextBlock& block, int formulaPosInBlock) const;
     void adaptColors();
 

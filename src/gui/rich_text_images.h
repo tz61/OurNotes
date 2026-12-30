@@ -45,7 +45,9 @@ qreal maxPictureHeight(QTextDocument* doc, int pos);
 
 // Lays out images in rich text (notes): pictures wider than the text area are
 // scaled down to fit, so there is never horizontal scrolling, and "math:" images
-// are rendered from their LaTeX and sit on the text baseline.
+// are rendered from their LaTeX and sit on the text baseline. A displayed formula with a number
+// (core/formula_tag.h), alone in its paragraph, has the whole line: the number is at its right end,
+// on the formula's own line, or under it where there is no room beside it.
 class FittedImageHandler : public QObject, public QTextObjectInterface {
     Q_OBJECT
     Q_INTERFACES(QTextObjectInterface)
@@ -80,10 +82,11 @@ public:
     // A formula and where it is drawn, in the document's coordinates; `scale`: how much smaller it is
     // than its image (one wider than the text).
     struct Formula {
-        QString latex;
+        QString latex;  // (without its number)
         bool display = false;
         qreal pixelSize = 0, scale = 1;
         QRectF rect;
+        QRectF number;  // where its number is; empty: it has none
         QTextCharFormat format;
     };
     std::optional<Formula> formulaAt(QTextDocument* doc, int pos, qreal dpr);
@@ -104,6 +107,9 @@ private:
         qreal scale = 1;
         qreal left = 0;  // math: as top
         qreal gap = 0;  // a picture in a row: room on each side
+        // a formula's number: from the box's left, and how far under the formula's line its own is
+        bool numbered = false;
+        qreal numberLeft = 0, numberUnder = 0;
     };
     Geometry geometry(QTextDocument* doc, int posInDocument, const QTextFormat& format, qreal dpr);
 

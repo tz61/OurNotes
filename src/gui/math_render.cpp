@@ -1,5 +1,6 @@
 #include "gui/math_render.h"
 
+#include "core/formula_tag.h"
 #include "gui/math_colors.h"
 
 #include <QCache>
@@ -327,11 +328,31 @@ static void atTop(const QString& tex, const std::function<bool(qsizetype, QChar)
     }
 }
 
+QString mathBody(const QString& latex)
+{
+    return latex.contains("\\tag") ? QString::fromStdString(withoutFormulaTag(latex.toStdString())) : latex;
+}
+
+QString mathNumber(const QString& latex)
+{
+    if (!latex.contains("\\tag"))
+        return {};
+    const auto number = shownFormulaNumber(readFormulaTag(latex.toStdString()));
+    // (3.1: no room after a full stop, as MicroTeX has it in a formula)
+    return number.empty() ? QString() : "\\text{" + QString::fromStdString(number).replace(".", "{.}") + "}";
+}
+
 QString alignedLatex(const QString& latex)
 {
+    auto tag = readFormulaTag(latex.toStdString());  // (the number is the whole formula's, not in its lines)
+    const QString body = tag.tagged ? QString::fromStdString(tag.body) : latex;
     bool marked = false;
-    atTop(latex, [&](qsizetype, QChar c) { return marked = c == '&'; });
-    return marked ? "\\begin{aligned} " + latex.trimmed() + " \\end{aligned}" : latex;
+    atTop(body, [&](qsizetype, QChar c) { return marked = c == '&'; });
+    const QString whole = marked ? "\\begin{aligned} " + body.trimmed() + " \\end{aligned}" : body;
+    if (!tag.tagged)
+        return whole;
+    tag.body = whole.toStdString();
+    return QString::fromStdString(withFormulaTag(tag));
 }
 
 AlignedLine alignedLine(const QString& latex, int at)
@@ -446,9 +467,13 @@ std::unique_ptr<tex::TeXRender> readMath(const QString& written, bool display, q
     // pixels then, and were shrunk to a dot to fit in a note
     if (!bracesBalanced(written))
         throw std::runtime_error(QObject::tr("A { is not closed, or a } opens nothing").toStdString());
-    const auto latex = asDrawn ? drawnColors(written, QColor(color)) : written;
+    // (its number after it, where nobody puts it at the end of the line)
+    const auto number = mathNumber(written), body = mathBody(written);
+    const auto latex = asDrawn ? drawnColors(body, QColor(color)) : body;
     tex::Formula formula;
-    const auto whole = alignedLatex(plainEnvironments(latex));
+    auto whole = alignedLatex(plainEnvironments(latex));
+    if (!number.isEmpty())
+        whole = "{" + whole + "}\\qquad " + number;
     formula.setLaTeX(guardStyles(display ? whole : oneLine(whole)).toStdWString());
     tex::TeXRenderBuilder builder;
     return std::unique_ptr<tex::TeXRender>(builder.setStyle(display ? tex::TexStyle::display : tex::TexStyle::text)

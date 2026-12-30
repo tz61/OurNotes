@@ -147,7 +147,14 @@ Windows, with an app for Android, iPhone and iPad to read, annotate, write notes
   takes it out, typing or Enter opens the source with it selected. The colour button colours it
   (`\textcolor{red}{…}`, shown in the red that words have here), or what is selected in the source. Colours are written as in LaTeX:
   `\textcolor`, `\color`, `\colorbox`, names (`teal`, `ForestGreen`, `red!50!blue`), `[HTML]{FF8800}`;
-  one that could not be read on the note's background is shown lighter or darker. Pictures pasted or dropped in are shown small: into text, on a line of
+  one that could not be read on the note's background is shown lighter or darker.
+  Display formulas can have a number at the end of their line, (1), (2)…: one by one (*Number* in
+  a formula's context menu, the switch in the phone's formula dialog), all of a note's (*Number All
+  Display Formulas* and *Remove the Numbers* in the formula button's menu, or the note's on a
+  phone), or each new one (*Number New Formulas* there). They are counted down the note, and again
+  whenever a formula is put in, moved or taken out, in the same step to undo. One written by
+  hand, `\tag{7}` or `\tag{3.1}`, stays as it is. The number is in the formula's LaTeX, `\tag{1{}}`
+  (the empty `{}` marks it as counted), so Zotero shows it as well. Pictures pasted or dropped in are shown small: into text, on a line of
   their own; into a line of pictures, where the cursor is (a click beside them, between
   them or on a picture's left or right edge puts it there), or right after the one picked.
   A click on a picture picks it (an outline, no text cursor beside it), with buttons to

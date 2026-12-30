@@ -84,6 +84,7 @@
 #include "../fake_speaker.h"
 #include "../pdf/sample_pdf.h"
 #include "core/config.h"
+#include "core/formula_tag.h"
 #include "core/library.h"
 #include "core/links.h"
 #include "core/schema.h"
@@ -4577,7 +4578,7 @@ TEST_CASE("notes: anything done to a note, in any order: what is saved opens as 
         };
         const int count = 25 + pick(50);
         for (int i = 0; i < count; ++i) {
-            const int what = pick(38);
+            const int what = pick(43);
             steps << QString::number(what);
             if (tell)
                 qInfo() << seed << i << what;
@@ -4670,6 +4671,44 @@ TEST_CASE("notes: anything done to a note, in any order: what is saved opens as 
                     reopened = true;
                 }
                 break;
+            case 38: case 39: {  // a number for one of the formulas, or none
+                std::vector<int> formulas;
+                for (auto block = edit->document()->begin(); block.isValid(); block = block.next())
+                    for (auto it = block.begin(); !it.atEnd(); ++it)
+                        if (it.fragment().charFormat().isImageFormat())
+                            formulas.push_back(it.fragment().position());
+                if (!formulas.empty())
+                    edit->numberFormula(formulas[size_t(pick(int(formulas.size())))], pick(3));
+                break;
+            }
+            case 40: edit->numberFormulas(pick(3)); break;
+            case 41: case 42:
+                edit->insertMath(true);
+                QTest::keyClicks(edit, std::array{"n", "x \\tag{}", "k \\tag{7}", "a &= b \\tag{}"}[pick(4)]);
+                if (pick(2))
+                    QTest::keyClick(edit, Qt::Key_Escape);
+                break;
+            }
+            // whatever was done, the numbers go down the note one by one (none while one is written)
+            {
+                std::string numbers, wanted;
+                bool open = false;
+                int n = 0;
+                for (auto block = edit->document()->begin(); block.isValid(); block = block.next())
+                    for (auto it = block.begin(); !it.atEnd(); ++it) {
+                        const auto f = it.fragment().charFormat();
+                        QString latex;
+                        bool display = false;
+                        open = open || f.hasProperty(kMathSourceProperty);
+                        if (!f.isImageFormat() || !parseMathResourceName(f.toImageFormat().name(), &latex, &display) || !isDisplayedFormula(block))
+                            continue;
+                        for (int k = 0; k < it.fragment().length(); ++k)
+                            if (const auto tag = readFormulaTag(ss(latex)); tag.counted)
+                                numbers += tag.number + " ", wanted += std::to_string(++n) + " ";
+                    }
+                INFO("steps: ", ss(steps.join(' ')));
+                if (!open)
+                    CHECK(numbers == wanted);
             }
             CHECK(edit->textCursor().position() < edit->document()->characterCount());
             edit->document()->documentLayout()->documentSize();  // (the rest of a long note is laid out a little later)
@@ -17758,4 +17797,281 @@ TEST_CASE("library: a tab only passed by is not in Continue Reading")
     recent->refresh();
     CHECK(recent->read().empty());
     CHECK_FALSE(recent->isVisible());
+}
+
+namespace {
+
+// A note whose displayed formulas are looked at by their numbers
+struct NumberedNote : FormulaNote {
+    using FormulaNote::FormulaNote;
+    static QString own(const QString& latex) { return "<pre class=\"math\">$$" + latex.toHtmlEscaped() + "$$</pre>"; }
+    // "a (1) b (-)": each formula, and its number as it is shown
+    std::string numbers() const
+    {
+        std::string out;
+        for (int i = 0; i < int(formulas().size()); ++i) {
+            const auto tag = readFormulaTag(ss(latex(i)));
+            out += (out.empty() ? "" : " ") + tag.body + " " + (tag.tagged ? shownFormulaNumber(tag) : "-");
+        }
+        return out;
+    }
+    std::string html() const { return ss(documentToNoteHtml(edit->document())); }
+    void caret(int position)
+    {
+        QTextCursor c(edit->document());
+        c.setPosition(position);
+        edit->setTextCursor(c);
+    }
+    int words(const char* what) { return edit->document()->find(what).selectionStart(); }
+};
+
+} // namespace
+
+TEST_CASE("formula numbers: counted down the note, and again with whatever is done, in the same step")
+{
+    NumberedNote note("<p>top</p>" + NumberedNote::own("a") + "<p>one</p>" + NumberedNote::own("b") + "<p>two</p>" + NumberedNote::own("c \\tag{7}") + "<p>three</p>" +
+                      NumberedNote::own("d") + "<p>end " + NumberedNote::inLine("e") + "</p>");
+    const auto before = note.html();
+    CHECK(note.numbers() == "a - b - c (7) d - e -");
+    // one, another before it, all
+    note.edit->numberFormula(note.formulas()[1], true);
+    CHECK(note.numbers() == "a - b (1) c (7) d - e -");
+    CHECK(note.html().find("$$b \\tag{1{}}$$") != std::string::npos);
+    note.edit->numberFormula(note.formulas()[0], true);
+    CHECK(note.numbers() == "a (1) b (2) c (7) d - e -");
+    note.edit->numberFormula(note.formulas()[1], false);
+    CHECK(note.numbers() == "a (1) b - c (7) d - e -");
+    note.choose("Number All Display Formulas");
+    CHECK(note.numbers() == "a (1) b (2) c (7) d (3) e -");
+    const auto all = note.html();
+    // undone one by one, and done again
+    for (auto& was : {"a (1) b - c (7) d - e -", "a (1) b (2) c (7) d - e -", "a - b (1) c (7) d - e -", "a - b - c (7) d - e -"}) {
+        note.edit->undo();
+        CHECK(note.numbers() == was);
+    }
+    CHECK(note.html() == before);
+    CHECK_FALSE(note.edit->document()->isUndoAvailable());
+    for (int i = 0; i < 4; ++i) {
+        REQUIRE(note.edit->document()->isRedoAvailable());
+        note.edit->redo();
+    }
+    CHECK(note.html() == all);
+    // one taken out: one step with the others' numbers, the cursor where it was
+    const int at = note.formulas()[0];
+    note.caret(at + 1);
+    QTest::keyClick(note.edit, Qt::Key_Backspace);
+    CHECK(note.numbers() == "b (1) c (7) d (2) e -");
+    note.edit->undo();
+    CHECK(note.html() == all);
+    CHECK(note.edit->textCursor().position() == at + 1);
+    note.edit->redo();
+    CHECK(note.numbers() == "b (1) c (7) d (2) e -");
+    note.edit->undo();
+    // moved: cut and pasted further down
+    QTextCursor c(note.edit->document());
+    c.setPosition(at);
+    c.setPosition(at + 1, QTextCursor::KeepAnchor);
+    note.edit->setTextCursor(c);
+    note.edit->cut();
+    CHECK(note.numbers() == "b (1) c (7) d (2) e -");
+    note.caret(note.words("three") + 5);
+    QTest::keyClick(note.edit, Qt::Key_Return);
+    note.edit->paste();
+    CHECK(note.numbers() == "b (1) c (7) a (2) d (3) e -");
+    // copied: another one
+    note.caret(note.words("top") + 3);
+    QTest::keyClick(note.edit, Qt::Key_Return);
+    note.edit->paste();
+    CHECK(note.numbers() == "a (1) b (2) c (7) a (3) d (4) e -");
+    // none of those counted; the one by hand stays
+    note.choose("Remove the Numbers");
+    CHECK(note.numbers() == "a - b - c (7) a - d - e -");
+    note.edit->undo();
+    CHECK(note.numbers() == "a (1) b (2) c (7) a (3) d (4) e -");
+    // the bars know what there is to do
+    QMenu* menu = note.editor.findChild<QToolButton*>("noteFormula")->menu();
+    emit menu->aboutToShow();
+    for (auto* a : menu->actions()) {
+        if (a->text() == "Number All Display Formulas")
+            CHECK_FALSE(a->isEnabled());
+        if (a->text() == "Remove the Numbers")
+            CHECK(a->isEnabled());
+    }
+}
+
+TEST_CASE("formula numbers: written in the source, by hand or to be counted, and taken out there")
+{
+    NumberedNote note("<p>top</p>" + NumberedNote::own("a = b") + "<p>mid</p>" + NumberedNote::own("c = d \\tag{1{}}") + "<p>end</p>");
+    auto open = [&](int i) {
+        QTest::mouseClick(note.edit->viewport(), Qt::LeftButton, {}, note.at(i ? "d" : "b", i, 0.8));
+        REQUIRE(note.edit->writesFormula());
+    };
+    auto close = [&] {
+        note.caret(0);
+        CHECK_FALSE(note.edit->writesFormula());
+    };
+    open(1);  // (its source has the number, as it is stored)
+    CHECK(note.edit->document()->toPlainText().contains("$$c = d \\tag{1{}}$$"));
+    close();
+    CHECK_FALSE(note.edit->document()->isUndoAvailable());
+    open(0);
+    QTextCursor c(note.edit->document());
+    c.setPosition(note.words("a = b$$") + 5);
+    note.edit->setTextCursor(c);
+    QTest::keyClicks(note.edit, " \\tag{}");
+    CHECK(note.numbers() == "c = d (1)");  // (it waits while one is written)
+    close();
+    CHECK(note.numbers() == "a = b (1) c = d (2)");
+    note.edit->undo();
+    CHECK(note.numbers() == "a = b - c = d (1)");
+    note.edit->redo();
+    CHECK(note.numbers() == "a = b (1) c = d (2)");
+    // by hand: as it is
+    open(0);
+    c = note.edit->document()->find("\\tag{1{}}");
+    REQUIRE_FALSE(c.isNull());
+    note.edit->setTextCursor(c);
+    QTest::keyClicks(note.edit, "\\tag{3.1}");
+    close();
+    CHECK(note.numbers() == "a = b (3.1) c = d (1)");
+    // taken out
+    open(1);
+    c = note.edit->document()->find("\\tag{1{}}");
+    REQUIRE_FALSE(c.isNull());
+    note.edit->setTextCursor(c);
+    QTest::keyClick(note.edit, Qt::Key_Delete);
+    close();
+    CHECK(note.numbers() == "a = b (3.1) c = d -");
+    // several lines: the number is none of them
+    open(1);
+    c = note.edit->document()->find("= d");
+    REQUIRE_FALSE(c.isNull());
+    note.edit->setTextCursor(c);
+    QTest::keyClicks(note.edit, "&= d \\\\ &= e \\tag{}");
+    close();
+    CHECK(note.numbers() == "a = b (3.1) \\begin{aligned} c &= d \\\\ &= e \\end{aligned} (1)");
+}
+
+TEST_CASE("formula numbers: new ones have one where that is wanted")
+{
+    NumberedNote note("<p>top</p>" + NumberedNote::own("a \\tag{1{}}") + "<p>end</p>");
+    for (bool on : {false, true}) {
+        CAPTURE(on);
+        note.env.config.set("/notes/numberFormulas", on);
+        note.caret(note.words("end") + 3);
+        QTest::keyClick(note.edit, Qt::Key_Return);
+        note.edit->insertMath(true);
+        QTest::keyClicks(note.edit, "n");
+        note.caret(0);
+        CHECK(note.numbers() == (on ? "a (1) n (2)" : "a (1) n -"));
+        note.edit->undo();
+        CHECK(note.numbers() == "a (1)");
+        note.caret(note.words("end") + 3);
+        QTest::keyClick(note.edit, Qt::Key_Return);
+        QTest::keyClicks(note.edit, "$$m$$");
+        note.caret(0);
+        CHECK(note.numbers() == (on ? "a (1) m (2)" : "a (1) m -"));
+        while (note.edit->document()->isUndoAvailable())
+            note.edit->undo();
+        CHECK(note.numbers() == "a (1)");
+        // one in a line has none, nor one that was there and is only changed
+        note.caret(note.words("end") + 3);
+        QTest::keyClicks(note.edit, " $k$");
+        note.caret(0);
+        CHECK(note.numbers() == "a (1) k -");
+        while (note.edit->document()->isUndoAvailable())
+            note.edit->undo();
+        CHECK(note.numbers() == "a (1)");
+    }
+}
+
+TEST_CASE("formula numbers: opened with others, shown as they are to be, and saved with the next change")
+{
+    Env env;
+    const std::string html = "<div data-schema-version=\"9\"><p>top</p><pre class=\"math\">$$a \\tag{4{}}$$</pre><p>mid</p><pre class=\"math\">$$b \\tag{}$$</pre><p>end</p></div>";
+    auto key = jstr(env.library.createNote(env.lib, html), "key");
+    NoteEditor editor;
+    editor.show();
+    editor.setNote(env.lib, qs(key));
+    auto* edit = editor.findChild<NoteTextEdit*>();
+    CHECK(ss(documentToNoteHtml(edit->document())).find("$$a \\tag{1{}}$$") != std::string::npos);
+    CHECK(ss(documentToNoteHtml(edit->document())).find("$$b \\tag{2{}}$$") != std::string::npos);
+    editor.flush();
+    CHECK(jstr(*env.library.item(env.lib, key), "note") == html);  // (only read)
+    CHECK_FALSE(edit->document()->isUndoAvailable());
+    edit->setFocus();
+    QTest::keyClicks(edit, "x");
+    editor.flush();
+    CHECK(jstr(*env.library.item(env.lib, key), "note").find("$$b \\tag{2{}}$$") != std::string::npos);
+}
+
+TEST_CASE("formula numbers: at the end of the line, or under a formula that leaves no room; it is neither selected nor copied with some of it")
+{
+    const QString lone = "E = mc^2", wide = "p_\\theta(x_{0:T}) = p(x_T) \\prod_{t=1}^{T} p_\\theta(x_{t-1} \\mid x_t), \\quad q(x_t \\mid x_{t-1}) = \\mathcal{N}(x_t; \\sqrt{1-\\beta_t} x_{t-1}, \\beta_t I)";
+    NumberedNote with("<p>top</p>" + NumberedNote::own(lone + " \\tag{1{}}") + NumberedNote::own(wide + " \\tag{2{}}") + "<p>end</p>", 700);
+    NumberedNote without("<p>top</p>" + NumberedNote::own(lone) + NumberedNote::own(wide) + "<p>end</p>", 700);
+    auto shot = [](NumberedNote& note) {
+        note.caret(0);
+        return note.edit->viewport()->grab().toImage().convertToFormat(QImage::Format_RGB32);
+    };
+    auto ink = [](const QImage& image, QRect in) {
+        QRect out;
+        const QRgb ground = image.pixel(image.width() - 1, image.height() - 1);
+        for (int y = std::max(0, in.top()); y <= std::min(image.height() - 1, in.bottom()); ++y)
+            for (int x = std::max(0, in.left()); x <= std::min(image.width() - 1, in.right()); ++x)
+                if (qAbs(qGray(image.pixel(x, y)) - qGray(ground)) > 60)
+                    out |= QRect(x, y, 1, 1);
+        return out;
+    };
+    for (int width : {700, 420}) {
+        CAPTURE(width);
+        for (auto* note : {&with, &without}) {
+            note->editor.resize(width, 460);
+            QApplication::processEvents();
+        }
+        const auto a = shot(with), b = shot(without);
+        const auto rect = with.edit->formulaRect(with.formulas()[0]).toRect(), same = without.edit->formulaRect(without.formulas()[0]).toRect();
+        CHECK(std::abs(rect.left() - same.left()) <= 4);  // (where it is without)
+        CHECK(rect.top() == same.top());
+        CHECK(rect.size() == same.size());
+        const auto number = ink(a, QRect(rect.right() + 20, rect.top() - 4, a.width(), rect.height() + 8));
+        CHECK(number.width() > 8);
+        CHECK(number.right() > with.edit->viewport()->width() - 40);
+        CHECK(ink(b, QRect(rect.right() + 20, rect.top() - 4, a.width(), rect.height() + 8)).isEmpty());
+        // the wide one: beside it with 700, under it with 420, and never on it
+        const auto broad = with.edit->formulaRect(with.formulas()[1]).toRect();
+        const auto beside = ink(a, QRect(broad.right() + 2, broad.top(), a.width(), broad.height())), under = ink(a, QRect(a.width() - 60, broad.bottom() + 1, 60, 30));
+        CHECK(beside.isEmpty() == (width == 420));
+        CHECK(under.isEmpty() == (width == 700));
+    }
+    with.editor.resize(700, 460);
+    QApplication::processEvents();
+    // beside it nothing is opened; on its number it is
+    const auto rect = with.edit->formulaRect(with.formulas()[0]).toRect();
+    QTest::mouseClick(with.edit->viewport(), Qt::LeftButton, {}, QPoint(rect.left() - 60, rect.center().y()));
+    CHECK_FALSE(with.edit->writesFormula());
+    CHECK(with.edit->textCursor().position() == with.formulas()[0]);
+    QTest::mouseClick(with.edit->viewport(), Qt::LeftButton, {}, QPoint(with.edit->viewport()->width() - 26, rect.center().y()));
+    CHECK(with.edit->writesFormula());
+    with.caret(0);
+    QTest::mouseClick(with.edit->viewport(), Qt::LeftButton, {}, rect.center());
+    CHECK(with.edit->writesFormula());
+    with.caret(0);
+    // some of it: without the number; coloured, or taken out, it keeps its own
+    without.editor.resize(700, 460);
+    QApplication::processEvents();
+    for (auto* note : {&with, &without})
+        note->drag(note->at("m", 0, 0.0), note->at("c", 0, 0.9));
+    CHECK(ss(with.copied()) == "$mc^2$");
+    CHECK(ss(without.copied()) == "$mc^2$");
+    for (auto* note : {&with, &without})
+        note->choose("Text: Red");
+    CHECK(ss(with.latex(0)) == "E = \\textcolor{red}{mc^2} \\tag{1{}}");
+    CHECK(ss(without.latex(0)) == "E = \\textcolor{red}{mc^2}");
+    with.edit->undo();
+    with.drag(with.at("m", 0, 0.0), with.at("m", 0, 1.0));
+    QTest::keyClick(with.edit, Qt::Key_Delete);
+    CHECK(ss(with.latex(0)) == "E = c^2 \\tag{1{}}");
+    with.edit->undo();
+    CHECK(ss(with.latex(0)) == "E = mc^2 \\tag{1{}}");
 }

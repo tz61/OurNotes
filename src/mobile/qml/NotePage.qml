@@ -209,7 +209,7 @@ AppPage {
                 onSingleTapped: point => {
                     const f = note.active ? note.formulaAt(point.position.x, point.position.y) : ({})
                     if (f.latex !== undefined)
-                        formula.ask(f.latex, f.display, true, (latex, display) => note.putFormula(latex, display, f.at))
+                        formula.ask(f.latex, f.display, true, (latex, display, numbered) => note.putFormulaAs(latex, display, numbered, f.at))
                 }
                 onDoubleTapped: point => {
                     if (!note.active && note.editable)
@@ -336,6 +336,10 @@ AppPage {
                 x: parent.width - width - 4
                 y: parent.height + 2
                 MenuRow { objectName: "noteFind"; menu: more; icon_: "search"; text: qsTr("Find in Note"); onClicked: { page.finding = true; findText.forceActiveFocus() } }
+                property var numbers: ({ without: 0, counted: 0 })
+                onAboutToShow: numbers = note.formulaNumbers()
+                MenuRow { objectName: "noteNumberAll"; visible: note.editable && more.numbers.without > 0; menu: more; icon_: "formula"; text: qsTr("Number the Formulas"); onClicked: note.numberFormulas(true) }
+                MenuRow { objectName: "noteNumberNone"; visible: note.editable && more.numbers.counted > 0; menu: more; icon_: "formula"; text: qsTr("Remove the Formulas' Numbers"); onClicked: note.numberFormulas(false) }
                 MenuRow { menu: more; icon_: "copy"; text: qsTr("Copy Text"); onClicked: { App.copy(text.getText(0, text.length)); window.say(qsTr("Copied")) } }
                 MenuRow {
                     objectName: "noteTrash"
@@ -533,7 +537,7 @@ AppPage {
             Tool {
                 objectName: "noteFormula"
                 name: "formula"; label: qsTr("Formula")
-                onClicked: formula.ask(text.selectedText, false, false, (latex, display) => note.putFormula(latex, display))
+                onClicked: formula.ask(text.selectedText, false, false, (latex, display, numbered) => note.putFormulaAs(latex, display, numbered))
             }
         }
     }

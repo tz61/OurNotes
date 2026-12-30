@@ -21,6 +21,7 @@
 
 #include "gui/app_context.h"
 #include "gui/common.h"
+#include "core/formula_tag.h"
 #include "gui/math_render.h"
 #include "gui/note_layout.h"
 #include "gui/rich_text_images.h"
@@ -34,6 +35,15 @@ const QString kColorMark = "ournotes-color:";
 }
 
 namespace on::gui {
+
+bool isDisplayedFormula(const QTextBlock& block)
+{
+    if (block.length() != 2 || block.textList() || block.text() != QString(QChar::ObjectReplacementCharacter))
+        return false;
+    const auto bf = block.blockFormat();
+    const auto name = block.begin().fragment().charFormat().toImageFormat().name();
+    return name.startsWith(QLatin1String("math:d:")) && !bf.hasProperty(kCaptionProperty) && (!bf.nonBreakableLines() || bf.headingLevel() > 0);
+}
 
 // Zotero stores formulas as <span class="math">$…$</span> and <pre class="math">$$…$$</pre>.
 QString mathMarkupToImages(const QString& html)
@@ -739,9 +749,12 @@ QColor ownFormulaColor(const QTextCharFormat& f)
     return f.hasProperty(QTextFormat::ForegroundBrush) ? f.foreground().color() : QColor();
 }
 
-// An inline formula with a colour of its own is in a coloured span, as Zotero colours text.
+// An inline formula with a colour of its own is in a coloured span, as Zotero colours text. (A number
+// that was counted is not one's in a line: KaTeX draws none there.)
 QString inlineFormula(const QTextCharFormat& f, QString latex)
 {
+    if (const auto tag = readFormulaTag(ss(latex)); tag.counted)
+        latex = qs(tag.body);
     static const QRegularExpression gaps(QStringLiteral("[ \\t\\x{a0}]+"));  // (one space in LaTeX, and in HTML)
     latex = latex.replace(gaps, " ").trimmed();
     QString html = "<span class=\"math\">$" + esc(latex) + "$</span>";

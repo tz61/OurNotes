@@ -31,6 +31,9 @@ constexpr QChar kEmptyBlock(0xe0f1);  // (private use: what stands in an empty o
 // Zotero's formulas (<span class="math">$…$</span>, <pre class="math">$$…$$</pre>) as
 // "math:" images, which the note editor renders: for notes, and for HTML pasted in.
 QString mathMarkupToImages(const QString& html);
+// A paragraph that is a displayed formula and nothing else, and is saved as one ($$…$$ on a line of its
+// own; in a list, or with words beside it, it is saved as one in a line): the kind that can have a number.
+bool isDisplayedFormula(const QTextBlock& block);
 // A table's first row of <th> cells in a <thead>, which QTextDocument takes for a header
 // row (QTextTableFormat::headerRowCount); written back as <th> (documentToNoteHtml).
 QString tableHeadersForEditor(const QString& html);

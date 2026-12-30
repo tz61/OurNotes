@@ -347,6 +347,18 @@ AppPage {
             }
 
             Card {
+                title: qsTr("Notes")
+                remark: qsTr("A formula on a line of its own has its number at the end of it, (1), (2)… Each can be given one or not as it is written, and all of a note in its menu.")
+                CardRow {
+                    objectName: "numberFormulas"
+                    icon_: "formula"
+                    text: qsTr("Number new formulas")
+                    onClicked: App.numbersFormulas = !App.numbersFormulas
+                    Toggle { Accessible.name: qsTr("Number new formulas"); checked: App.numbersFormulas; onToggled: App.numbersFormulas = checked }
+                }
+            }
+
+            Card {
                 title: qsTr("Reading Aloud")
                 Voices {
                     id: aloud

@@ -36,6 +36,7 @@
 #include "gui/connector_server.h"
 #include "gui/icons.h"
 #include "gui/note_editor.h"
+#include "gui/note_numbers.h"
 #include "gui/read_aloud.h"
 #include "gui/reader/translation_popup.h"
 #include "gui/speaker_google.h"
@@ -356,6 +357,13 @@ QWidget* PreferencesDialog::readingPage()
         emit ctx.appearanceChanged();
     });
     form->addRow(tr("Formula colour:"), formulaColorRow(page));
+    auto* numberNew = new QCheckBox(tr("Number new display formulas ($$…$$): (1), (2)…"), page);
+    numberNew->setObjectName("numberFormulas");
+    numberNew->setChecked(numbersNewFormulas());
+    numberNew->setToolTip(tr("Each formula's number can be put on or taken off by itself in its menu (a right-click), "
+                             "and those of a whole note with the formula button over it."));
+    form->addRow(QString(), numberNew);
+    connect(numberNew, &QCheckBox::toggled, this, [](bool on) { setNumbersNewFormulas(on); });
 
     addHeading(form, tr("Reading Time"));
     // reading time (see ReadingTimer)

@@ -1,5 +1,6 @@
 add_library(ournotes_core STATIC
     config.cpp
+    formula_tag.cpp
     fulltext.cpp
     hash.cpp
     library.cpp

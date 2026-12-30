@@ -6,6 +6,7 @@
 #include <optional>
 
 #include "core/ascii.h"
+#include "core/formula_tag.h"
 #include "core/util.h"
 
 extern const unsigned char on_tex_commands[];
@@ -827,13 +828,14 @@ struct Known {
 };
 
 // What is wrong with one formula; empty: nothing that is seen without drawing it
-std::string problemOf(const std::string& tex)
+std::string problemOf(const std::string& written)
 {
+    const auto tex = withoutFormulaTag(written);  // (its number is shown beside it)
     static const Known known;
     // (what papers' sources have, and the app has by another name)
     static const std::pair<const char*, const char*> others[] = {
         {"bm", "\\boldsymbol"},      {"mathbbm", "\\mathbb"},        {"coloneqq", ":="},          {"argmax", "\\operatorname{arg\\,max}"},
-        {"argmin", "\\operatorname{arg\\,min}"}, {"tag", "leave it out"},     {"norm", "\\lVert x \\rVert"}, {"abs", "\\lvert x \\rvert"}, {"eqref", "leave it out"},
+        {"argmin", "\\operatorname{arg\\,min}"}, {"norm", "\\lVert x \\rVert"}, {"abs", "\\lvert x \\rvert"}, {"eqref", "leave it out"},
         {"ensuremath", "leave it out"}, {"mathds", "\\mathbb"}};
     int open = 0;
     std::vector<std::string> environments;

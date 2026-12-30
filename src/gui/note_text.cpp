@@ -17,6 +17,7 @@
 #include "gui/even_lines.h"
 #include "gui/math_render.h"
 #include "gui/note_html.h"
+#include "gui/note_numbers.h"
 #include "gui/rich_text_images.h"
 
 namespace on::gui {
@@ -453,6 +454,25 @@ bool deleteAtTable(QTextCursor& cursor, const QKeyEvent* key)
     return true;
 }
 
+bool deleteFormula(QTextCursor& cursor, const QKeyEvent* key)
+{
+    const bool on = key->matches(QKeySequence::Delete), back = key->key() == Qt::Key_Backspace && !(key->modifiers() & ~Qt::ShiftModifier);
+    if (on == back || cursor.hasSelection())
+        return false;
+    QTextCursor formula(cursor);
+    if (!formula.movePosition(on ? QTextCursor::NextCharacter : QTextCursor::PreviousCharacter, QTextCursor::KeepAnchor) ||
+        formula.selectedText() != QString(QChar::ObjectReplacementCharacter))
+        return false;
+    QTextCursor after(cursor.document());
+    after.setPosition(formula.selectionEnd());
+    if (!parseMathResourceName(after.charFormat().toImageFormat().name(), nullptr, nullptr))
+        return false;
+    cursor.beginEditBlock();
+    formula.removeSelectedText();
+    cursor.endEditBlock();
+    return true;
+}
+
 void prepareNote(QTextDocument* doc)
 {
     settleEmptyBlocks(doc);
@@ -488,6 +508,7 @@ void prepareNote(QTextDocument* doc)
         }
     styleNoteTables(doc);
     markCaptions(doc);
+    countFormulas(doc, [&] { return all; });  // (changed elsewhere, by a program that does not count)
     all.endEditBlock();
 }
 

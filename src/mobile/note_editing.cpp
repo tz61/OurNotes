@@ -23,6 +23,7 @@
 #include <QTextList>
 #include <QTextTable>
 
+#include "core/formula_tag.h"
 #include "core/hash.h"
 #include "core/schema.h"
 #include "gui/app_context.h"
@@ -32,6 +33,7 @@
 #include "gui/note_html.h"
 #include "gui/note_layout.h"
 #include "gui/note_marks.h"
+#include "gui/note_numbers.h"
 #include "gui/note_text.h"
 #include "gui/reader/picture_source.h"
 #include "gui/rich_text_images.h"
@@ -253,6 +255,7 @@ void NoteEditing::edit(const std::function<void(QTextCursor&)>& change, bool joi
     ++busy_;
     join ? c.joinPreviousEditBlock() : c.beginEditBlock();
     change(c);
+    gui::countFormulas(document(), [&] { return c; });
     c.endEditBlock();
     --busy_;
     count();
@@ -587,6 +590,7 @@ void NoteEditing::settle()
         return;
     }
     dressTyped(length);
+    countAgain();
     auto c = cursor();
     if (length > 0 && !c.hasSelection()) {
         if (line && c.atBlockStart())
@@ -595,6 +599,27 @@ void NoteEditing::settle()
             typedMarker(c) || typedFormula(c);
     }
     emit moved();
+}
+
+// One taken out with the keyboard: those after it have another number, in the same step
+void NoteEditing::countAgain()
+{
+    auto* doc = document();
+    if (held_ || doc->isRedoAvailable())
+        return;
+    const bool on = doc->availableUndoSteps() == typedSteps_;
+    QTextCursor step;
+    ++busy_;
+    if (gui::countFormulas(doc, [&] {
+            step = QTextCursor(doc);
+            step.joinPreviousEditBlock();
+            return step;
+        })) {
+        step.endEditBlock();
+        if (on)
+            typedSteps_ = doc->availableUndoSteps();
+    }
+    --busy_;
 }
 
 // The last letters typed: bold or the like as chosen with nothing selected; and after a link no
@@ -755,7 +780,7 @@ bool NoteEditing::typedFormula(QTextCursor c)
     edit([&](QTextCursor& c) {
         c.setPosition(c.block().position() + int(m.capturedStart(1)));
         c.setPosition(c.block().position() + int(m.capturedEnd(1)), QTextCursor::KeepAnchor);
-        insertFormula(c, m.captured(2).trimmed(), big);
+        insertFormula(c, gui::asNewFormula(m.captured(2).trimmed(), big), big);
     });
     return true;
 }
@@ -785,10 +810,11 @@ bool NoteEditing::deletedAtTable(const QKeyEvent* key)
 {
     auto c = cursor();
     ++busy_;
-    const bool done = gui::deleteAtTable(c, key);
+    const bool done = gui::deleteAtTable(c, key) || gui::deleteFormula(c, key);
     --busy_;
     if (!done)
         return false;
+    countAgain();
     count();
     setCursor(c);
     if (document()->isModified())
@@ -1325,6 +1351,46 @@ void NoteEditing::putFormula(const QString& latex, bool display, int at)
         else
             insertFormula(c, text, display);
     });
+}
+
+void NoteEditing::putFormulaAs(const QString& latex, bool display, bool numbered, int at)
+{
+    auto tag = readFormulaTag(ss(latex.trimmed()));
+    if (!display || !numbered)
+        tag = {tag.body};
+    else if (!tag.tagged && !tag.body.empty())
+        tag.tagged = tag.counted = true;
+    putFormula(qs(withFormulaTag(tag)), display, at);
+}
+
+QVariantMap NoteEditing::formulaNumbers() const
+{
+    if (!document())
+        return {};
+    const auto numbers = gui::formulaNumbers(document());
+    return {{"without", numbers.without}, {"counted", numbers.counted}, {"written", numbers.written}};
+}
+
+void NoteEditing::numberFormulas(bool on)
+{
+    auto* doc = document();
+    if (!doc || !editable())
+        return;
+    if (active_) {
+        QGuiApplication::inputMethod()->commit();
+        settle();
+    }
+    ++busy_;
+    QTextCursor c(doc);
+    c.beginEditBlock();
+    gui::setFormulasNumbered(c, on);
+    gui::countFormulas(doc, [&] { return c; });
+    c.endEditBlock();
+    --busy_;
+    count();
+    drawAll();
+    save();
+    emit moved();
 }
 
 QString NoteEditing::link() const

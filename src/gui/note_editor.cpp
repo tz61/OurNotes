@@ -44,6 +44,7 @@
 #include <optional>
 #include <utility>
 
+#include "core/formula_tag.h"
 #include "core/hash.h"
 #include "core/links.h"
 #include "core/schema.h"
@@ -56,6 +57,7 @@
 #include "gui/math_render.h"
 #include "gui/note_html.h"
 #include "gui/note_layout.h"
+#include "gui/note_numbers.h"
 #include "gui/note_outline.h"
 #include "gui/glyphs.h"
 #include "gui/note_text.h"
@@ -118,9 +120,51 @@ NoteTextEdit::NoteTextEdit(QWidget* parent) : QTextEdit(parent)
     tablesTimer_.setSingleShot(true);
     connect(&tablesTimer_, &QTimer::timeout, this, &NoteTextEdit::fitTables);
     connect(doc, &QTextDocument::contentsChanged, &tablesTimer_, qOverload<>(&QTimer::start));
+    connect(doc, &QTextDocument::contentsChanged, this, &NoteTextEdit::countAgain);
     setUpPictures();
     if (auto* ctx = AppContext::tryGet())
         connect(ctx, &AppContext::appearanceChanged, this, [this] { viewport()->update(); });
+}
+
+// With the step before, so that one undo takes back both. (An undone note is as it was, its numbers
+// too; a step here would forget what can be redone.)
+void NoteTextEdit::countAgain()
+{
+    if (counting_ || internal_ || committing_ || isReadOnly() || document()->isRedoAvailable())
+        return;
+    counting_ = true;
+    QTextCursor step;
+    if (countFormulas(document(), [&] {
+            step = QTextCursor(document());
+            step.joinPreviousEditBlock();
+            return step;
+        }))
+        step.endEditBlock();
+    counting_ = false;
+}
+
+void NoteTextEdit::numberFormula(int at, bool on)
+{
+    if (isReadOnly())
+        return;
+    QTextCursor formula(document());
+    formula.setPosition(at);
+    at = committed(formula).position();
+    auto step = textCursor();
+    step.beginEditBlock();
+    setFormulaNumbered(step, at, on);
+    step.endEditBlock();
+}
+
+void NoteTextEdit::numberFormulas(bool on)
+{
+    if (isReadOnly())
+        return;
+    commitMathEdits(true);
+    auto step = textCursor();
+    step.beginEditBlock();
+    setFormulasNumbered(step, on);
+    step.endEditBlock();
 }
 
 void NoteTextEdit::cursorMoved()
@@ -322,7 +366,12 @@ void NoteTextEdit::startMathEdit(QTextCursor cursor, const QString& latex, bool 
     // edited is within one); written back as \n (plainLineBreaks)
     QString shown = QString(latex).replace(QChar('\n'), QChar(QChar::LineSeparator));
     cursor.insertText(delim + shown + delim, format);
-    cursor.setPosition(start + delim.size() + shown.size());
+    // at its end, before its number
+    int end = int(shown.size());
+    if (const int tag = display && readFormulaTag(ss(latex)).tagged ? int(shown.lastIndexOf("\\tag")) : -1; tag >= 0)
+        for (end = tag; end > 0 && shown[end - 1].isSpace();)
+            --end;
+    cursor.setPosition(start + delim.size() + end);
     cursor.endEditBlock();
     setTextCursor(cursor);
     committing_ = false;
@@ -468,6 +517,7 @@ void NoteTextEdit::commitMathEdits(bool all)
                 committing_ = false;
                 if (all)
                     editingMath_ = false;
+                countAgain();
                 updateMathPreview();
                 return;
             }
@@ -503,6 +553,7 @@ void NoteTextEdit::commitMathEdits(bool all)
     committing_ = false;
     if (all)
         editingMath_ = false;
+    countAgain();
     updateMathPreview();
 }
 
@@ -564,7 +615,7 @@ bool NoteTextEdit::finishMathSession(const QString& latex, QTextCursor* after)
             centred.setAlignment(Qt::AlignHCenter);
             c.setBlockFormat(centred);
         }
-        c.insertImage(mathFormat(latex, session.display, colour));
+        c.insertImage(mathFormat(session.original.isEmpty() ? asNewFormula(latex, session.display) : latex, session.display, colour));
         c.setCharFormat(outerFormat(c.block(), c.positionInBlock() - 1));
     }
     c.endEditBlock();
@@ -686,6 +737,13 @@ QTextCursor NoteTextEdit::mathAt(const QPoint& pos)
         before.setPosition(p);
         after.setPosition(p + 1);
         qreal left = cursorRect(before).left(), right = cursorRect(after).left();
+        if (const auto formula = images_->formulaAt(document(), p, devicePixelRatioF()); formula && !formula->number.isEmpty()) {
+            // (it has all of its line: itself, or its number)
+            const QPointF at = pos + QPointF(horizontalScrollBar()->value(), verticalScrollBar()->value());
+            if (formula->rect.adjusted(-4, -4, 4, 4).contains(at) || formula->number.adjusted(-4, -4, 4, 4).contains(at))
+                return c;
+            continue;
+        }
         if (pos.x() >= std::min(left, right) - 2 && pos.x() <= std::max(left, right) + 2)
             return c;
     }
@@ -1341,7 +1399,7 @@ void NoteTextEdit::commitAs(QTextCursor selection, const QString& latex, bool di
         centred.setAlignment(Qt::AlignHCenter);
         selection.setBlockFormat(centred);
     }
-    selection.insertImage(mathFormat(latex, display, colour));
+    selection.insertImage(mathFormat(asNewFormula(latex, display), display, colour));
     if (display && ownLine) {
         selection.insertBlock();
         QTextBlockFormat normal = selection.blockFormat();
@@ -1543,7 +1601,7 @@ void NoteTextEdit::keyPressEvent(QKeyEvent* e)
         return;
     }
     if (!isReadOnly() && !runAtCursor()) {
-        if (auto c = textCursor(); deleteAtTable(c, e)) {
+        if (auto c = textCursor(); deleteAtTable(c, e) || deleteFormula(c, e)) {
             setTextCursor(c);
             return;
         }
@@ -1898,6 +1956,15 @@ void NoteTextEdit::contextMenuEvent(QContextMenuEvent* e)
         connect(copyAct, &QAction::triggered, this, [latex] { QApplication::clipboard()->setText(latex); });
         for (auto* a : {editAct, dialogAct, copyAct})
             menu->insertAction(first, a);
+        QString whole;
+        bool display = false;
+        if (parseMathResourceName(math.charFormat().toImageFormat().name(), &whole, &display) && isDisplayedFormula(math.block()) && !isReadOnly()) {
+            auto* number = new QAction(tr("Number"), menu.get());
+            number->setCheckable(true);
+            number->setChecked(readFormulaTag(ss(whole)).tagged);
+            connect(number, &QAction::triggered, this, [this, at = math.selectionStart()](bool on) { numberFormula(at, on); });
+            menu->insertAction(first, number);
+        }
         menu->insertSeparator(first);
     }
     if (!isReadOnly()) {
@@ -2746,7 +2813,18 @@ void NoteEditor::buildToolbar()
     mathMenu->addAction(tr("Inline Formula ($…$)"), this, [this] { edit_->insertMath(false); });
     mathMenu->addAction(tr("Display Formula ($$…$$)"), this, [this] { edit_->insertMath(true); });
     auto* nextLine = mathMenu->addAction(tr("Next Line of the Formula, Aligned at = (Ctrl+Enter)"), this, [this] { edit_->nextAlignedLine(); });
-    connect(mathMenu, &QMenu::aboutToShow, this, [this, nextLine] { nextLine->setEnabled(edit_->writesFormula()); });
+    mathMenu->addSeparator();
+    auto* numberAll = mathMenu->addAction(tr("Number All Display Formulas"), this, [this] { edit_->numberFormulas(true); });
+    auto* numberNone = mathMenu->addAction(tr("Remove the Numbers"), this, [this] { edit_->numberFormulas(false); });
+    auto* numberNew = mathMenu->addAction(tr("Number New Formulas"), this, [](bool on) { setNumbersNewFormulas(on); });
+    numberNew->setCheckable(true);
+    connect(mathMenu, &QMenu::aboutToShow, this, [=] {
+        const auto numbers = formulaNumbers(edit_->document());
+        nextLine->setEnabled(edit_->writesFormula());
+        numberAll->setEnabled(numbers.without > 0);
+        numberNone->setEnabled(numbers.counted > 0);
+        numberNew->setChecked(numbersNewFormulas());
+    });
     menuButton("formula", tr("Insert formula: Ctrl+M inline, Ctrl+Shift+M display; or type $…$ / $$…$$"), mathMenu)->setObjectName("noteFormula");
     for (auto [key, display] : {std::pair{"Ctrl+M", false}, std::pair{"Ctrl+Shift+M", true}}) {
         auto* a = new QAction(this);

@@ -6,8 +6,12 @@ import OurNotesMobile
 // keyboard hides.
 AskDialog {
     id: dialog
-    property var done: null  // (latex, display)
+    property var done: null  // (latex, display, numbered)
     property bool display: false
+    // On a line of its own it may have a number at the end of it: one that is counted, or one that
+    // is written in its LaTeX, \tag{7}
+    property bool numbered: false
+    readonly property bool written: App.formulaNumber(area.text).tagged
     property bool own: false  // one that is there: it can be removed
     yes: own ? qsTr("Done") : qsTr("Insert")
     ready: area.text.trim() !== "" || own
@@ -17,7 +21,9 @@ AskDialog {
         dialog.own = own
         dialog.display = display
         dialog.done = done
-        area.text = latex
+        const number = App.formulaNumber(latex)
+        dialog.numbered = own && display ? number.tagged : App.numbersFormulas
+        area.text = number.counted ? number.body : latex
         area.focus = true  // (at once with the dialog: the keyboard stays, see AskDialog)
         open()
         area.forceActiveFocus()
@@ -25,7 +31,7 @@ AskDialog {
     }
     onAccepted: {
         if (done)
-            done(area.text, dialog.display)
+            done(area.text, dialog.display, dialog.numbered || dialog.written)
     }
     // A sign put in; `back`: how far before its end one goes on typing
     function put(latex, back) {
@@ -186,6 +192,32 @@ AskDialog {
             current: dialog.display ? 1 : 0
             onChosen: index => dialog.display = index === 1
         }
+        T.AbstractButton {
+            id: number
+            objectName: "formulaNumber"
+            visible: dialog.display
+            width: parent.width
+            implicitHeight: 40
+            focusPolicy: Qt.NoFocus
+            Accessible.name: qsTr("Number")
+            readonly property bool on: dialog.numbered || dialog.written
+            function turn() {
+                if (dialog.written)
+                    area.text = App.formulaNumber(area.text).body
+                dialog.numbered = !on
+            }
+            onClicked: turn()
+            contentItem: Item {
+                Text {
+                    x: 4
+                    anchors.verticalCenter: parent.verticalCenter
+                    text: qsTr("Number at the End of the Line")
+                    color: Theme.ink
+                    font.pixelSize: Theme.body
+                }
+                Toggle { anchors.right: parent.right; anchors.verticalCenter: parent.verticalCenter; focusPolicy: Qt.NoFocus; checked: number.on; onToggled: { number.turn(); checked = Qt.binding(() => number.on) } }
+            }
+        }
         PillButton {
             objectName: "formulaRemove"
             focusPolicy: Qt.TabFocus
@@ -199,7 +231,7 @@ AskDialog {
                     return
                 dialog.answered = true
                 if (dialog.done)
-                    dialog.done("", false)
+                    dialog.done("", false, false)
                 dialog.leave()
             }
         }

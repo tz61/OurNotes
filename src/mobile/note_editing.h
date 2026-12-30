@@ -112,6 +112,11 @@ public:
     Q_INVOKABLE QVariantMap formulaAt(qreal x, qreal y) const;
     // In place of the one at `at` (empty: it goes), or with at -1 where the cursor is
     Q_INVOKABLE void putFormula(const QString& latex, bool display, int at = -1);
+    // The same, a displayed one with a number (counted, if it has none in its LaTeX) or without
+    Q_INVOKABLE void putFormulaAs(const QString& latex, bool display, bool numbered, int at = -1);
+    // The numbers of the note's displayed formulas (gui/note_numbers.h): {without, counted, written}
+    Q_INVOKABLE QVariantMap formulaNumbers() const;
+    Q_INVOKABLE void numberFormulas(bool on);  // all of them; also while it is only read
     QString link() const;
     Q_INVOKABLE void setLink(const QString& address);
     Q_INVOKABLE void addPicture(const QUrl& file);
@@ -151,6 +156,7 @@ private:
     void changed();
     void count();
     void settle();  // after what was typed
+    void countAgain();  // the formulas' numbers, with the step before
     void lookAtTables();
     void dressTyped(int length);  // in what was chosen for it
     std::vector<QTextCharFormat> formatsOf(int from, int to) const;

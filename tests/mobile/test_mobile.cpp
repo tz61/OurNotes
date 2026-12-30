@@ -60,10 +60,12 @@
 #include "gui/app_context.h"
 #include "gui/theme.h"
 #include "gui/common.h"
+#include "gui/math_render.h"
 #include "gui/note_html.h"
 #include "gui/note_text.h"
 #include "gui/signing_in.h"
 #include "gui/translation.h"
+#include "core/formula_tag.h"
 #include "core/reading_log.h"
 #include "fake_google.h"
 #include "fake_speaker.h"
@@ -2466,6 +2468,131 @@ TEST_CASE("a formula's next line: a key puts its = under the one above; the note
     rig.accept();
     note->save();
     CHECK(noteOf(rig, key) == "<div data-schema-version=\"9\"><p>Text</p><pre class=\"math\">$$\\begin{aligned} x &amp;= a \\\\ &amp;= \\textcolor{red}{b} \\end{aligned}$$</pre></div>");
+}
+
+TEST_CASE("formula numbers on the phone: in the dialog, all of a note, new ones, counted again as one goes")
+{
+    Rig rig;
+    auto own = [](const std::string& latex) { return "<pre class=\"math\">$$" + latex + "$$</pre>"; };
+    auto key = jstr(rig.lib.createItem(rig.library, Json{{"itemType", "note"},
+        {"note", "<div data-schema-version=\"9\"><p>Text</p>" + own("a = b") + "<p>one</p>" + own("c = d") + "<p>two</p>" + own("e = f \\tag{7}") + "<p>end</p></div>"}}), "key");
+    rig.call("openNote", key);
+    REQUIRE(QTest::qWaitFor([&] { return rig.find("noteText") != nullptr; }));
+    QTest::qWait(500);
+    auto* text = rig.find("noteText");
+    auto* note = rig.find("notePage")->findChild<NoteEditing*>("noteEditing");
+    // "(1) - (7)": of each formula
+    auto numbers = [&] {
+        note->save();
+        std::string out, html = noteOf(rig, key);
+        for (size_t at = html.find("$$"); at != std::string::npos; at = html.find("$$", at)) {
+            const size_t end = html.find("$$", at + 2);
+            const auto tag = readFormulaTag(html.substr(at + 2, end - at - 2));
+            out += (out.empty() ? "" : " ") + (tag.tagged ? shownFormulaNumber(tag) : "-");
+            at = end + 2;
+        }
+        return out;
+    };
+    CHECK(numbers() == "- - (7)");
+    // all of them, while it is read
+    rig.touch("noteMore");
+    rig.waitOpened();
+    CHECK(rig.all("noteNumberNone").isEmpty());
+    rig.touch("noteNumberAll");
+    CHECK(QTest::qWaitFor([&] { return numbers() == "(1) (2) (7)"; }));
+    QTest::qWait(400);
+    rig.shot("formula-numbers");
+    // each by itself, in its dialog
+    rig.touch("noteEdit");
+    REQUIRE(QTest::qWaitFor([&] { return text->hasActiveFocus(); }));
+    auto* dialog = rig.find<QObject>("formulaDialog");
+    auto* source = rig.find("formulaText");
+    auto open = [&](int which) {
+        QVariantMap there;
+        QPointF where;
+        std::set<int> seen;
+        for (int y = 0; y < text->height() && int(seen.size()) <= which; y += 2)
+            if (auto f = note->formulaAt(text->width() / 2, y); !f.isEmpty() && seen.insert(f["at"].toInt()).second)
+                there = f, where = {text->width() / 2, y + 8.0};
+        REQUIRE(int(seen.size()) == which + 1);
+        QTest::qWait(400);  // (no double tap)
+        rig.touch(text->mapToScene(where).toPoint());
+        REQUIRE(QTest::qWaitFor([&] { return dialog->property("opened").toBool() && source->hasActiveFocus(); }));
+        QTest::qWait(100);
+    };
+    auto closed = [&] {
+        rig.accept();
+        REQUIRE(QTest::qWaitFor([&] { return !dialog->property("visible").toBool(); }));
+    };
+    open(0);
+    CHECK(source->property("text") == "a = b");  // (a counted number is the switch's, not in the source)
+    CHECK(rig.find("formulaNumber")->property("on").toBool());
+    rig.shot("formula-number-dialog");
+    rig.touch("formulaNumber");
+    CHECK_FALSE(rig.find("formulaNumber")->property("on").toBool());
+    closed();
+    CHECK(numbers() == "- (1) (7)");
+    open(2);  // (by hand: it is)
+    CHECK(source->property("text") == "e = f \\tag{7}");
+    CHECK(rig.find("formulaNumber")->property("on").toBool());
+    closed();
+    CHECK(numbers() == "- (1) (7)");
+    open(2);
+    rig.touch("formulaNumber");
+    CHECK(source->property("text") == "e = f");
+    rig.touch("formulaNumber");
+    closed();
+    CHECK(numbers() == "- (1) (2)");
+    // one deleted with the keyboard, in one step with the others' numbers
+    open(0);
+    rig.touch("formulaNumber");
+    closed();
+    CHECK(numbers() == "(1) (2) (3)");
+    for (bool key : {true, false}) {
+        CAPTURE(key);
+        auto* doc = text->property("textDocument").value<QQuickTextDocument*>()->textDocument();
+        const int at = int(doc->toRawText().indexOf(QChar::ObjectReplacementCharacter));
+        text->setProperty("cursorPosition", at + 1);
+        if (key) {
+            QTest::keyClick(rig.window, Qt::Key_Backspace);
+        } else {
+            QInputMethodEvent away;
+            away.setCommitString({}, -1, 1);
+            QCoreApplication::sendEvent(text, &away);
+        }
+        QTest::qWait(30);
+        CHECK(numbers() == "(1) (2)");
+        note->undo();
+        CHECK(numbers() == "(1) (2) (3)");
+        note->redo();
+        CHECK(numbers() == "(1) (2)");
+        note->undo();
+    }
+    // new ones
+    for (bool on : {false, true}) {
+        CAPTURE(on);
+        rig.app->setNumbersFormulas(on);
+        text->setProperty("cursorPosition", text->property("length").toInt() - 0);
+        enter(rig);
+        rig.touch("noteFormula");
+        REQUIRE(QTest::qWaitFor([&] { return dialog->property("opened").toBool() && source->hasActiveFocus(); }));
+        source->setProperty("text", "x");
+        dialog->setProperty("display", true);
+        QTest::qWait(60);
+        CHECK(rig.find("formulaNumber")->property("on").toBool() == on);
+        closed();
+        CHECK(numbers() == (on ? "(1) (2) (3) (4)" : "(1) (2) (3) -"));
+        note->undo();
+        CHECK(numbers() == "(1) (2) (3)");
+    }
+    // none
+    rig.touch("noteDone");
+    CHECK(QTest::qWaitFor([&] { return !note->property("active").toBool(); }));
+    rig.touch("noteMore");
+    rig.waitOpened();
+    CHECK(rig.all("noteNumberAll").isEmpty());
+    rig.touch("noteNumberNone");
+    CHECK(QTest::qWaitFor([&] { return numbers() == "- - -"; }));
 }
 
 TEST_CASE("the keyboard stays while a note's formula or link is written, and after it")
@@ -6205,7 +6332,7 @@ TEST_CASE("notes: anything done to a note, in any order: what is saved opens as 
         QStringList steps;
         const int count = 25 + pick(50);
         for (int i = 0; i < count; ++i) {
-            const int what = pick(26);
+            const int what = pick(29);
             steps << QString::number(what);
             if (tell)
                 qInfo().noquote() << seed << i << what << "at" << text->property("cursorPosition").toInt() << gui::documentToNoteHtml(doc);
@@ -6229,8 +6356,25 @@ TEST_CASE("notes: anything done to a note, in any order: what is saved opens as 
             case 23: { auto* m = new QMimeData; m->setText(markdowns[pick(int(markdowns.size()))]); QGuiApplication::clipboard()->setMimeData(m); note->paste(); break; }
             case 24: { const int n = 1 + pick(4); for (int k = 0; k < n; ++k) note->undo(); if (pick(2)) note->redo(); break; }
             case 25: note->save(); break;
+            case 26: case 27: note->putFormulaAs(pick(2) ? "n" : "a &= b", true, pick(3)); break;
+            case 28: note->numberFormulas(pick(3)); break;
             }
             QCoreApplication::processEvents();
+            {  // the numbers go down the note one by one
+                std::string numbers, wanted;
+                int n = 0;
+                for (auto block = doc->begin(); block.isValid(); block = block.next())
+                    for (auto it = block.begin(); !it.atEnd(); ++it) {
+                        QString latex;
+                        bool display = false;
+                        if (auto f = it.fragment().charFormat(); f.isImageFormat() && gui::parseMathResourceName(f.toImageFormat().name(), &latex, &display) && gui::isDisplayedFormula(block))
+                            for (int k = 0; k < it.fragment().length(); ++k)
+                                if (const auto tag = readFormulaTag(ss(latex)); tag.counted)
+                                    numbers += tag.number + " ", wanted += std::to_string(++n) + " ";
+                    }
+                INFO("steps: ", ss(steps.join(' ')));
+                CHECK(numbers == wanted);
+            }
             CHECK(text->property("cursorPosition").toInt() < doc->characterCount());
             QStringList unseen;
             for (auto block = doc->begin(); block.isValid(); block = block.next())

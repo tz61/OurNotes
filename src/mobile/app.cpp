@@ -25,6 +25,7 @@
 #include <thread>
 #include <utility>
 
+#include "core/formula_tag.h"
 #include "core/fulltext.h"
 #include "core/hash.h"
 #include "core/links.h"
@@ -36,6 +37,7 @@
 #include "gui/common.h"
 #include "gui/math_render.h"
 #include "gui/note_html.h"
+#include "gui/note_numbers.h"
 #include "gui/read_aloud.h"
 #include "gui/recent_reading.h"
 #include "gui/rich_text_images.h"
@@ -1083,6 +1085,22 @@ QVariantList App::readAloudSpeeds() const
     for (double speed : gui::ReadAloud::speeds())
         out << speed;
     return out;
+}
+
+bool App::numbersFormulas() const { return gui::numbersNewFormulas(); }
+
+void App::setNumbersFormulas(bool on)
+{
+    if (on == numbersFormulas())
+        return;
+    gui::setNumbersNewFormulas(on);
+    emit settingsChanged();
+}
+
+QVariantMap App::formulaNumber(const QString& latex) const
+{
+    const auto tag = readFormulaTag(ss(latex));
+    return {{"body", qs(tag.body)}, {"tagged", tag.tagged}, {"counted", tag.counted}};
 }
 
 bool App::penOnly() const { return AppContext::get().config().get("/mobile/penOnly", false).get<bool>(); }

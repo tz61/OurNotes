@@ -8,6 +8,7 @@
 #include <cmath>
 #include <utility>
 
+#include "core/formula_tag.h"
 #include "gui/math_render.h"
 
 namespace on::gui {
@@ -82,8 +83,13 @@ void keepApart(QString& out, const QString& next)
 
 // --- reading ---------------------------------------------------------------------------------
 
-MathParts::MathParts(const QString& latex) : latex_(latex)
+MathParts::MathParts(const QString& latex) : latex_(mathBody(latex))
 {
+    if (latex_.size() != latex.size()) {
+        auto tag = readFormulaTag(latex.toStdString());
+        tag.body.clear();
+        number_ = " " + QString::fromStdString(withFormulaTag(tag));
+    }
     root_ = cells(0);
     if (infix_)
         flatten(root_);
@@ -688,6 +694,13 @@ void MathParts::writeColored(int node, const Range& part, const QString& color, 
 
 MathParts::Edited MathParts::colored(const Range& part, const QString& color) const
 {
+    auto out = coloredBody(part, color);
+    out.latex += number_;
+    return out;
+}
+
+MathParts::Edited MathParts::coloredBody(const Range& part, const QString& color) const
+{
     // Out of the colour it is in: that is then of what is before it, and after it
     if (color.isEmpty()) {
         for (int i = int(nodes_.size()) - 1; i >= 0; --i) {
@@ -716,7 +729,7 @@ MathParts::Edited MathParts::colored(const Range& part, const QString& color) co
             out += after;
             const auto rest = latex_.mid(n.to);
             keepApart(out, rest);
-            return MathParts(out + rest).colored({from, to}, color);
+            return MathParts(out + rest).coloredBody({from, to}, color);
         }
     }
     Edited out;
@@ -738,7 +751,7 @@ QString MathParts::plain() const
 {
     QString out;
     write(root_, Write::Plain, out);
-    return out;
+    return out + number_;
 }
 
 QString MathParts::without(const Range& part) const
@@ -751,7 +764,8 @@ QString MathParts::without(const Range& part) const
     while (out.endsWith(' ') && after.startsWith(' '))
         after.remove(0, 1);
     keepApart(out, after);
-    return (out + after).trimmed();
+    out = (out + after).trimmed();
+    return out.isEmpty() ? out : out + number_;
 }
 
 // --- where they are --------------------------------------------------------------------------
