@@ -4509,7 +4509,7 @@ TEST_CASE("the system ended the app while it was away: the page it was left at i
     start();
     REQUIRE(page()->objectName() == "notePage");
     QTest::qWait(100);
-    CHECK(rig.find("noteText")->parentItem()->parentItem()->property("contentY").toReal() == doctest::Approx(900).epsilon(0.01));
+    CHECK(std::abs(rig.find("noteText")->parentItem()->parentItem()->property("contentY").toReal() - 885) < 25);  // (the line that was at the top)
     rig.shot("back-note");
 
     // one just begun, with its words
@@ -6931,7 +6931,6 @@ TEST_CASE("Continue Reading: a note under no item is in it, and opened where it 
     CHECK(note["title"] == "Robots");
     CHECK(note["words"].toString().startsWith("Line 1 of what"));
     CHECK(note["progress"].toReal() == -1);
-    CHECK(note["at"].toInt() == 900);
     CHECK(recent[1].toMap()["key"] == qs(pdf));
     QTest::qWait(400);
     rig.shot("recent-note");
@@ -6939,7 +6938,7 @@ TEST_CASE("Continue Reading: a note under no item is in it, and opened where it 
     CHECK(rig.all("recentPdf").size() == 1);
     rig.tap(rig.all("recentNote").first());
     flick = opened();
-    CHECK(flick->property("contentY").toDouble() == doctest::Approx(top + 900));
+    CHECK(std::abs(flick->property("contentY").toDouble() - (top + 900)) < 40);  // (its line from its top)
     leave();
     // put under an item, it is that one's
     rig.lib.moveToParent(rig.library, {own}, paper);
@@ -7994,3 +7993,138 @@ TEST_CASE("everything has room: the longest names on a phone turned") { lookAtRo
 TEST_CASE("everything has room: the longest names on a phone turned, with its camera at the side") { lookAtRoom({874, 402}, 62); }
 TEST_CASE("everything has room: the longest names on a smaller phone turned, with its camera at the side") { lookAtRoom({780, 360}, 50); }
 TEST_CASE("everything has room: the longest names on a tablet") { lookAtRoom({1180, 820}); }
+
+TEST_CASE("a note opens where it was left, here or on another device, whatever is above it and however wide it is")
+{
+    Rig rig;
+    std::string html = "<h1>Robots</h1>";
+    for (int i = 1; i <= 40; ++i) {
+        html += "<h2>Part " + std::to_string(i) + "</h2><p>What is known of them, with <span class=\"math\">$x_{" + std::to_string(i) +
+                "}$</span> in it, and of what is not, which is a good deal more than one would think at first sight.</p>";
+        if (i % 4 == 1)
+            html += "<table><tr><th>one of the columns</th><th>another one, with more in it</th><th>third</th></tr><tr><td>a</td><td>words in "
+                    "it, some more of them than there is room for on one line</td><td>and again words, quite a few of them</td></tr></table>";
+        if (i % 4 == 2)
+            html += "<pre class=\"math\">$$\\sum_{i=1}^{n} \\frac{x_i}{y_i}$$</pre>";
+    }
+    const auto key = jstr(rig.lib.createItem(rig.library, Json{{"itemType", "note"}, {"note", html}}), "key");
+    const auto name = "lastNotePlace_" + key;
+    auto kept = [&] { return rig.lib.setting(rig.library, name); };
+    QQuickItem *text = nullptr, *flick = nullptr;
+    auto open = [&] {
+        REQUIRE(QTest::qWaitFor([&] { return (text = rig.find("noteText")) != nullptr; }));
+        QTest::qWait(600);
+        flick = text;
+        while (flick && !flick->property("contentY").isValid())
+            flick = flick->parentItem();
+        REQUIRE(flick);
+    };
+    auto leave = [&] {
+        rig.call("back");
+        REQUIRE(QTest::qWaitFor([&] { return rig.find("notePage") == nullptr; }));
+    };
+    auto* note = [&] { rig.call("openNote", key); open(); return rig.find("notePage")->findChild<NoteEditing*>("noteEditing"); }();
+    REQUIRE(note);
+    auto bar = [&] { return flick->property("topMargin").toDouble(); };
+    // how far below the bar the heading of this part is
+    auto below = [&](int part) {
+        auto* now = rig.find("notePage")->findChild<NoteEditing*>("noteEditing");
+        for (auto& h : now->headings())
+            if (h.toMap()["text"] == QString("Part %1").arg(part))
+                return h.toMap()["y"].toDouble() + text->y() - flick->property("contentY").toDouble() - bar();
+        return -1e9;
+    };
+    auto to = [&](int part) { flick->setProperty("contentY", flick->property("contentY").toDouble() + below(part) - 6); };
+    CHECK(flick->property("contentY").toDouble() == doctest::Approx(-bar()));
+    leave();
+    CHECK(kept().is_null());  // (nothing moved)
+
+    SUBCASE("left, and opened again")
+    {
+        rig.call("openNote", key);
+        open();
+        to(23);
+        CHECK(kept().is_null());
+        CHECK(QTest::qWaitFor([&] { return !kept().is_null(); }, 4000));  // (once one stays there)
+        CHECK(jstr(kept(), "words") == "Part 23");
+        to(30);
+        leave();
+        const auto place = kept();
+        CHECK(jstr(place, "words") == "Part 30");
+        rig.call("openNote", key);
+        open();
+        CHECK(below(30) == doctest::Approx(6).epsilon(0.5));
+        rig.shot("note-as-left");
+        // turned at once: there, and still there the other way; nothing is written for it
+        rig.window->resize(800, 420);
+        QTest::qWait(300);
+        CHECK(std::abs(below(30) - 6) < 3);
+        rig.window->resize(420, 860);
+        QTest::qWait(300);
+        CHECK(std::abs(below(30) - 6) < 3);
+        QTest::qWait(1700);
+        CHECK(kept() == place);
+        // the same once one has moved on, and the text is as high as it is
+        to(26);
+        for (auto size : {QSize(800, 420), QSize(420, 860)}) {
+            rig.window->resize(size);
+            QTest::qWait(300);
+            CHECK(std::abs(below(26) - 6) < 3);
+            auto* doc = text->property("textDocument").value<QQuickTextDocument*>()->textDocument();
+            CHECK(std::abs(text->height() - doc->size().height()) < 2);
+        }
+        // to its contents' last, which is not at the top but at the end
+        QMetaObject::invokeMethod(rig.find("notePage"), "goTo", Q_ARG(QVariant, note ? 1e9 : 0));
+        leave();
+        CHECK(kept() != place);
+        CHECK(jint(kept(), "block") > jint(place, "block"));
+        rig.call("openNote", key);
+        open();
+        CHECK(flick->property("contentY").toDouble() >= flick->property("contentHeight").toDouble() - flick->height() - 40);
+        // back to its beginning
+        flick->setProperty("contentY", -bar());
+        leave();
+        rig.call("openNote", key);
+        open();
+        CHECK(flick->property("contentY").toDouble() == doctest::Approx(-bar()));
+        leave();
+    }
+    SUBCASE("read on at the computer, and written in above")
+    {
+        rig.lib.setSetting(rig.library, name, Json{{"block", 3}, {"heading", "Part 17"}, {"words", "Part 17"}, {"letter", 0}});
+        rig.call("openNote", key);
+        open();
+        CHECK(std::abs(below(17) - 6) < 3);
+        // something put in there while it is open
+        rig.lib.saveNote(rig.library, *rig.lib.item(rig.library, key), "<p>New</p><h2>Of late</h2><p>and more of it</p>" + html);
+        QTest::qWait(500);
+        CHECK(std::abs(below(17) - 6) < 3);
+        leave();
+        // a link to a heading leads there, not to where it was left
+        const auto uid = rig.lib.library(rig.library)->uid;
+        QMetaObject::invokeMethod(rig.window, "openLink", Q_ARG(QVariant, qs("ournotes://item/" + uid + "/" + key + "?heading=Part%209")), Q_ARG(QVariant, false));
+        open();
+        CHECK(below(9) > 0);
+        CHECK(below(9) < 120);
+        leave();
+        CHECK(jstr(kept(), "heading") == "Part 8");
+        // and one to the note alone opens it there
+        QMetaObject::invokeMethod(rig.window, "openLink", Q_ARG(QVariant, qs("ournotes://item/" + uid + "/" + key)), Q_ARG(QVariant, false));
+        open();
+        CHECK(below(9) > 0);
+        CHECK(below(9) < 140);
+        leave();
+    }
+    SUBCASE("the app ended while it was away")
+    {
+        rig.call("openNote", key);
+        open();
+        to(12);
+        QVariant pages;
+        QMetaObject::invokeMethod(rig.find("notePage"), "again", Q_RETURN_ARG(QVariant, pages));
+        CHECK(pages.toList().size() == 2);
+        QMetaObject::invokeMethod(rig.find("notePage"), "remember");
+        CHECK(jstr(kept(), "words") == "Part 12");
+        leave();
+    }
+}

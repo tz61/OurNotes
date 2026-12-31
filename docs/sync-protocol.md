@@ -63,6 +63,23 @@ shown, and ends when that is no more so, or 3 minutes after the last input (the
 library's `setting` object `readingIdleMinutes`, a number from 1 to 30, says
 otherwise). A PDF read aloud needs none.
 
+### Reading place
+
+Where one is in a PDF is the library's `setting` object `lastPageIndex_<key of the PDF>`, its page
+from 0, as Zotero has it. In a note (from 0.3.12 on) it is `lastNotePlace_<key of the note>`: the
+paragraph at the top of the window and the letter in it, a formula being one. As the note may have
+been changed since, it says also how the paragraph begins (its first 60 letters, formulas as `$LaTeX$`
+without their numbers) and which heading it is under; an app looks for the nearest paragraph that begins so,
+under that heading if there is one, and else takes the one with that number (from 0).
+
+```json
+{"value": {"block": 57, "heading": "3 Training", "words": "The loss is $L_t$, which", "letter": 12},
+ "dateModified": "2026-12-30T20:12:03Z"}
+```
+
+Both are only written once one has moved. When they were changed in two places, the last one is
+taken, and that is no conflict to tell of.
+
 ## Client algorithm
 
 1. `ensureLibrary(uid, name, type)` — creates the library (caller becomes owner)

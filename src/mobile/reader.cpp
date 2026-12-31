@@ -279,7 +279,7 @@ void Reader::sharePlace()
 {
     placeTimer_.stop();
     if (placePage_ >= 0 && doc_)
-        AppContext::get().library().setSetting(libraryId_, "lastPageIndex_" + ss(key_), placePage_);
+        AppContext::get().library().setSetting(libraryId_, kPagePlacePrefix + ss(key_), placePage_);
     placePage_ = -1;
 }
 
@@ -435,7 +435,7 @@ QVariantMap Reader::lastPlace() const
     auto& lib = AppContext::get().library();
     auto state = lib.readerState(ss(key_));
     // (read further on another computer: the page there)
-    auto shared = lib.setting(libraryId_, "lastPageIndex_" + ss(key_));
+    auto shared = lib.setting(libraryId_, kPagePlacePrefix + ss(key_));
     if (shared.is_number_integer() && state.value("pageIndex", Json()) != shared)
         state = Json{{"pageIndex", shared}};
     auto index = state.value("pageIndex", Json()), top = state.value("top", Json());

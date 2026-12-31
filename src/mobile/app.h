@@ -116,7 +116,7 @@ public:
     // A PDF is read: at `page` of `pages`. {key, title, subtitle, note, words, at, cover, progress}
     // of each in `recent` (gui/recent_reading.h).
     Q_INVOKABLE void reading(const QString& pdf, int page, int pages);
-    Q_INVOKABLE void readingNote(const QString& note, int at);  // one under no item: so far down
+    Q_INVOKABLE void readingNote(const QString& note);  // one under no item
     QVariantList recent() const;
     // The PDF in front now, for the time it is read; empty: none.
     Q_INVOKABLE void readNow(const QString& key, const QString& title);

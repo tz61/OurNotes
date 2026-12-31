@@ -10,9 +10,8 @@ AppPage {
     property string key: ""         // empty: a new one, with its first words
     property string parentKey: ""   // of a new one: what it is about
     property string collection: ""  // or where it is put
-    property real at: 0  // how far down it is opened
-    property string place: ""  // or at which formula or heading: the link to it
-    function again() { return note.key === "" ? null : ["NotePage", { key: note.key, at: flick.gone }] }
+    property string place: ""  // the link to a formula or heading it is opened at; else it is where it was left
+    function again() { return note.key === "" ? null : ["NotePage", { key: note.key }] }
     ground: Theme.paper
     title: { App.revision; return note.key === "" ? qsTr("New Note") : App.noteTitle(note.key) }
 
@@ -34,17 +33,51 @@ AppPage {
     }
     Component.onCompleted: {
         note.key = page.key
-        if (at > 0)
-            Qt.callLater(() => flick.contentY = Math.max(0, Math.min(at, flick.contentHeight - flick.height + flick.topMargin)) - flick.topMargin)
-        else if (place !== "")
-            Qt.callLater(() => { const y = note.placeOf(place); if (y >= 0) lead(y) })
+        Qt.callLater(() => {
+            comeBack()
+            coming = false
+            const y = note.placeOf(place)
+            if (y >= 0)
+                lead(y)
+        })
     }
     T.StackView.onActivated: if (page.key === "" && note.key === "" && !note.active) edit(0)
     // the time it is read, or written
     readonly property bool inFront: note.key !== "" && T.StackView.status === T.StackView.Active
     onInFrontChanged: App.readNow(inFront ? note.key : "", inFront ? App.noteTitle(note.key) : "")
-    // where it is read, for the library's "Continue Reading"
-    function remember() { if (note.key !== "") App.readingNote(note.key, Math.round(flick.gone)) }
+    // Where it was left: gone to, and again as what is above gets its size (its tables, pictures that
+    // come), until one moves. From then on where one is is kept.
+    property bool asLeft: true
+    property bool turned: false  // (the same once the device was turned: its tables are fitted again)
+    property bool coming: true  // (moved by this, not by who reads)
+    function comeBack() {
+        const at = note.active ? 0 : asLeft ? note.lastPlace() : turned ? flick.topAt : 0
+        if (at > 0)
+            stay(at)
+    }
+    function stay(at) {  // that letter at the page's top
+        const before = coming
+        coming = true
+        to(text.positionToRectangle(Math.min(at, text.length)).y)
+        coming = before
+        flick.topAt = at  // (also where the end of the note does not let it be at the top)
+    }
+    function moved() {
+        asLeft = turned = false
+        if (text.width === flick.topWidth)
+            flick.topAt = flick.atTop()
+        keeping.restart()
+    }
+    Timer { id: keeping; interval: 1500; onTriggered: note.keepPlace(flick.topAt) }  // (as a PDF's page)
+    // and that it is read, for the library's "Continue Reading"
+    function remember() {
+        if (keeping.running) {
+            keeping.stop()
+            note.keepPlace(flick.topAt)
+        }
+        if (note.key !== "")
+            App.readingNote(note.key)
+    }
     Component.onDestruction: { remember(); if (inFront) App.readNow("", "") }
     Connections {
         target: Application
@@ -87,6 +120,10 @@ AppPage {
             edit(text.positionAt(0, top - text.y + 24))
     }
     function goTo(y) {  // of the text: at the page's top
+        to(y)
+        moved()
+    }
+    function to(y) {
         flick.contentY = Math.max(-flick.topMargin, Math.min(text.y + y - bar.height - 6, flick.contentHeight - flick.height))
     }
     // --- words in it ---
@@ -106,6 +143,7 @@ AppPage {
         here = first ?? (here + by + found.length) % found.length
         const f = found[here]
         text.select(f.from, f.to)
+        moved()
         const y = text.y + f.y
         if (y < flick.contentY + bar.height + 20 || y > flick.contentY + flick.height - Keyboard.height - 80)
             flick.contentY = Math.max(-flick.topMargin, Math.min(y - bar.height - 90, flick.contentHeight - flick.height))
@@ -163,15 +201,19 @@ AppPage {
         // The screen turned, its lines are longer or shorter: what was at the top stays there
         property int topAt: 0
         property real topWidth: -1  // (the width it was that with)
-        onContentYChanged: if (text.width === topWidth) topAt = contentY + topMargin > 1 ? text.positionAt(0, contentY + bar.height + 8 - text.y) : 0
+        function atTop() { return contentY + topMargin > 1 ? text.positionAt(0, contentY + bar.height + 8 - text.y) : 0 }
+        // (at its end without a finger: the text became shorter, or the page higher)
+        onContentYChanged: if (!page.coming && (moving || contentY < contentHeight - height - 1)) page.moved()
+        onContentHeightChanged: Qt.callLater(page.comeBack)
         function turned() {
-            const width = text.width, at = topAt
-            if (topWidth === width)
-                return
-            if (topWidth > 0 && width > 0 && at > 0)
-                page.goTo(text.positionToRectangle(at).y)
-            topWidth = width
-            topAt = at
+            const before = topWidth
+            topWidth = text.width
+            if (before <= 0)
+                topAt = topAt || atTop()
+            else if (topWidth !== before && topWidth > 0 && topAt > 0) {
+                page.turned = true
+                page.stay(topAt)
+            }
         }
         onHeightChanged: if (note.active) follow()  // (the keyboard came)
         function come(at, along) {  // written in at a place of a table that was moved so far

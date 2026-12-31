@@ -187,7 +187,7 @@ ReaderTab::ReaderTab(int64_t libraryId, const QString& attachmentKey, QWidget* p
         view_->readAloud()->setOwnSpeed(speed.get<double>());
     view_->readAloud()->setTitle(title_);
     connect(this, &ReaderTab::titleChanged, view_->readAloud(), &ReadAloud::setTitle);
-    auto lastPage = lib.setting(libraryId, "lastPageIndex_" + ss(key_));
+    auto lastPage = lib.setting(libraryId, kPagePlacePrefix + ss(key_));
     if (lastPage.is_number_integer() && state.value("pageIndex", Json()) != lastPage)
         state = Json{{"pageIndex", lastPage}, {"scale", state.value("scale", Json())}};
     undo_ = new QUndoStack(this);
@@ -812,7 +812,7 @@ void ReaderTab::saveViewState()
 
 void ReaderTab::savePosition()
 {
-    AppContext::get().library().setSetting(libraryId_, "lastPageIndex_" + ss(key_), view_->currentPage());
+    AppContext::get().library().setSetting(libraryId_, kPagePlacePrefix + ss(key_), view_->currentPage());
 }
 
 // In a tab not shown, once it is: each pause in typing a note (an item change) reloaded

@@ -34,6 +34,7 @@
 #include "gui/note_layout.h"
 #include "gui/note_marks.h"
 #include "gui/note_numbers.h"
+#include "gui/note_place.h"
 #include "gui/note_text.h"
 #include "gui/reader/picture_source.h"
 #include "gui/rich_text_images.h"
@@ -391,8 +392,10 @@ void NoteEditing::lookAtTables()
         if (fittedTo_ != width && !active_ && !doc->isUndoAvailable() && !doc->isRedoAvailable()) {
             ++busy_;
             const bool modified = doc->isModified();
-            if (gui::fitNoteTables(doc, width, kColumn))
+            if (gui::fitNoteTables(doc, width, kColumn)) {
                 doc->clearUndoRedoStacks();
+                QMetaObject::invokeMethod(target_, "updateSize");  // (it hears of changed text alone)
+            }
             doc->setModified(modified);
             --busy_;
             fittedTo_ = width;
@@ -1467,6 +1470,14 @@ qreal NoteEditing::placeOf(const QString& url) const
         return -2;
     const int at = gui::placeOfLink(doc, url);
     return at < 0 ? -1 : doc->documentLayout()->blockBoundingRect(doc->findBlock(at)).top();
+}
+
+int NoteEditing::lastPlace() const { return library_ ? gui::keptNotePlace(library_, key_, document()) : 0; }
+
+void NoteEditing::keepPlace(int position)
+{
+    if (library_)
+        gui::keepNotePlace(library_, key_, document(), position);
 }
 
 QString NoteEditing::link() const

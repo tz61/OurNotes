@@ -167,8 +167,7 @@ ApplicationWindow {
                 window.openLink(window.awaited, true)
         }
     }
-    function openNote(key) { openNoteAt(key, 0) }
-    function openNoteAt(key, at) { stack.push("NotePage.qml", { key: key, at: at }) }
+    function openNote(key) { stack.push("NotePage.qml", { key: key }) }
     function newNote(about) {  // of an item, or in the collection shown
         stack.push("NotePage.qml", { parentKey: about, collection: about === "" ? App.collection : "" })
     }
@@ -241,7 +240,7 @@ ApplicationWindow {
             const it = what.key !== undefined ? App.item(what.key) : undefined
             if (it && (it.key === undefined || it.trashed))
                 break  // (gone meanwhile)
-            pages.push(page + ".qml", what)
+            pages.push(page + ".qml", page === "NotePage" ? { key: what.key } : what)  // (0.3.11 kept more of it)
         }
         if (pages.length > 0)
             stack.push(pages, StackView.Immediate)

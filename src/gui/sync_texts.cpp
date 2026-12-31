@@ -7,6 +7,7 @@
 
 #include <cstring>
 
+#include "core/library.h"
 #include "core/reading_log.h"
 #include "core/schema.h"
 #include "core/util.h"
@@ -94,12 +95,20 @@ QString syncChangeTitle(const Json& change)
     return QLocale().toString(day, QLocale::ShortFormat);
 }
 
+QString syncChangeKind(const Json& change)
+{
+    if (isReadingTime(change))
+        return QObject::tr("Reading time");
+    const auto kind = jstr(change, "kind");
+    return kind == "setting" && !readingPlaceOf(jstr(change, "key")).empty() ? QObject::tr("Reading place") : syncKindText(kind);
+}
+
 QString syncChangeText(const Json& change)
 {
     auto title = syncChangeTitle(change);
     if (isReadingTime(change))
-        return QObject::tr("Reading time") + "  " + title;
-    return syncKindText(jstr(change, "kind")) + (title.isEmpty() ? QString() : "  “" + title + "”");
+        return syncChangeKind(change) + "  " + title;
+    return syncChangeKind(change) + (title.isEmpty() ? QString() : "  “" + title + "”");
 }
 
 QString conflictTitle(const Json& d)

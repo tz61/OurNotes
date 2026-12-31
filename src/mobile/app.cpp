@@ -563,9 +563,9 @@ void App::reading(const QString& pdf, int page, int pages)
     emit recentChanged();
 }
 
-void App::readingNote(const QString& note, int at)
+void App::readingNote(const QString& note)
 {
-    gui::rememberNote(kRecent, libraryId_, ss(note), at);
+    gui::rememberNote(kRecent, libraryId_, ss(note));
     emit recentChanged();
 }
 
@@ -580,7 +580,6 @@ QVariantList App::recent() const
                            {"subtitle", r.by},
                            {"note", r.note},
                            {"words", r.words},
-                           {"at", r.at},
                            {"cover", r.note ? QString() : Covers::url(qs(r.key), r.file)},
                            {"progress", r.progress()}};  // (-1: how many pages it has is not known here)
     return out;

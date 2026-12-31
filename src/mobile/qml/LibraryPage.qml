@@ -337,7 +337,7 @@ AppPage {
                                 height: 200
                                 Accessible.name: modelData.title
                                 objectName: modelData.note ? "recentNote" : "recentPdf"
-                                onClicked: modelData.note ? window.openNoteAt(modelData.key, modelData.at) : window.openPdf(modelData.key)
+                                onClicked: modelData.note ? window.openNote(modelData.key) : window.openPdf(modelData.key)
                                 contentItem: Item {
                                     scale: card.down ? 0.97 : 1
                                     Behavior on scale { NumberAnimation { duration: Theme.quick } }

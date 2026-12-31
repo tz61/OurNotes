@@ -299,16 +299,8 @@ MainWindow::MainWindow()
             });
     connect(library_, &LibraryView::openAttachmentRequested, this,
             [this](qint64 lib, const QString& key) { openAttachment(lib, key); });
-    connect(library_, &LibraryView::continueRequested, this, [this](qint64 lib, const QString& key) {
-        const bool open = findTab(lib, key) >= 0;  // (as it is there)
-        int at = 0;
-        for (auto& r : library_->continueReading()->read())
-            if (r.key == ss(key))
-                at = r.at;
-        openAttachment(lib, key);
-        if (auto* n = qobject_cast<NoteTab*>(tabs_->currentWidget()); n && !open && n->noteKey() == key)
-            n->editor()->goTo(at);
-    });
+    connect(library_, &LibraryView::continueRequested, this,
+            [this](qint64 lib, const QString& key) { openAttachment(lib, key); });
     connect(library_, &LibraryView::exportRequested, this, &MainWindow::exportItems);
     connect(library_, &LibraryView::bibliographyRequested, this, &MainWindow::createBibliography);
     connect(library_, &LibraryView::retrieveMetadataRequested, this,
@@ -649,7 +641,7 @@ void MainWindow::rememberRead()
         if (auto* r = qobject_cast<ReaderTab*>(left); r && r->view()->pageCount() > 0)
             rememberPdf(ContinueReading::kList, r->libraryId(), ss(r->attachmentKey()), r->view()->currentPage(), r->view()->pageCount());
         else if (auto* n = qobject_cast<NoteTab*>(left))
-            rememberNote(ContinueReading::kList, n->libraryId(), ss(n->noteKey()), n->editor()->place());
+            rememberNote(ContinueReading::kList, n->libraryId(), ss(n->noteKey()));
         library_->continueReading()->refresh();
     }
     readTab_ = tabs_->currentWidget();

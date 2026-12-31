@@ -19,7 +19,6 @@ struct RecentRead {
     bool note = false;
     int64_t time = 0;          // when last, seconds since the epoch
     int page = -1, pages = 0;  // of a PDF: where (from 0), and of how many; -1, 0: not known
-    int at = 0;                // of a note: how far down, as it was given to rememberNote
     QString title, by;         // (its item's), its authors in short
     QString words;             // of a note: what follows its title, a sheet of it
     fs::path file;             // of a PDF: where it is, or would be
@@ -28,7 +27,7 @@ struct RecentRead {
 };
 
 void rememberPdf(const char* list, int64_t libraryId, const std::string& key, int page, int pages);
-void rememberNote(const char* list, int64_t libraryId, const std::string& key, int at);  // (under an item: not)
+void rememberNote(const char* list, int64_t libraryId, const std::string& key);  // (under an item: not)
 std::vector<RecentRead> recentlyRead(const char* list, int64_t libraryId);  // the last first, at most 12
 
 } // namespace on::gui

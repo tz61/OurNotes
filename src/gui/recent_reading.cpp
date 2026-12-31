@@ -47,10 +47,10 @@ void rememberPdf(const char* list, int64_t libraryId, const std::string& key, in
     remember(list, Json{{"library", libraryId}, {"key", key}, {"page", page}, {"pages", pages}});
 }
 
-void rememberNote(const char* list, int64_t libraryId, const std::string& key, int at)
+void rememberNote(const char* list, int64_t libraryId, const std::string& key)
 {
     if (auto note = AppContext::get().library().item(libraryId, key); note && jstr(*note, "parentItem").empty())
-        remember(list, Json{{"library", libraryId}, {"key", key}, {"at", at}});
+        remember(list, Json{{"library", libraryId}, {"key", key}});
 }
 
 std::vector<RecentRead> recentlyRead(const char* list, int64_t libraryId)
@@ -72,7 +72,6 @@ std::vector<RecentRead> recentlyRead(const char* list, int64_t libraryId)
                 e.time = jint(r, "time");
                 e.page = r.contains("page") ? (int)jint(r, "page") : -1;
                 e.pages = (int)jint(r, "pages");
-                e.at = (int)jint(r, "at");
             }
     auto info = lib.library(libraryId);
     if (auto log = readingLogLibrary(lib); log && info) {
@@ -118,7 +117,7 @@ std::vector<RecentRead> recentlyRead(const char* list, int64_t libraryId)
         r.title = jqs(d, "title");
         r.by = qs(creatorSummary(d.value("creators", Json::array()), schema::primaryCreatorType(jstr(d, "itemType"))));  // (as in the list)
         // (read further elsewhere: the page there)
-        if (auto shared = lib.setting(libraryId, "lastPageIndex_" + r.key); shared.is_number_integer())
+        if (auto shared = lib.setting(libraryId, kPagePlacePrefix + r.key); shared.is_number_integer())
             r.page = shared.get<int>();
         r.file = lib.attachmentFile(libraryId, *item);
         out.push_back(std::move(r));

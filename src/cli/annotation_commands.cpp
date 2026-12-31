@@ -910,7 +910,7 @@ int cmdViewState(Library& lib, Args& args)
     auto [id, att] = pdfAttachment(lib, args);
     auto key = jstr(att, "key");
     auto state = lib.readerState(key);
-    auto lastPage = lib.setting(id, "lastPageIndex_" + key);
+    auto lastPage = lib.setting(id, kPagePlacePrefix + key);
     auto pageSpec = args.option("--page"), zoom = args.option("--zoom");
     if (pageSpec.empty() && zoom.empty()) {
         // as the reader opens it: the page read last on any computer wins
@@ -951,7 +951,7 @@ int cmdViewState(Library& lib, Args& args)
         next["pageIndex"] = page;
         next.erase("top");  // the page from its top
         next.erase("left");
-        lib.setSetting(id, "lastPageIndex_" + key, page);  // synced, as the reader keeps it
+        lib.setSetting(id, kPagePlacePrefix + key, page);  // synced, as the reader keeps it
     }
     lib.setReaderState(key, next);
     std::cout << key << "\n";

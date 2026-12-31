@@ -59,6 +59,7 @@
 #include "gui/note_layout.h"
 #include "gui/note_numbers.h"
 #include "gui/note_outline.h"
+#include "gui/note_place.h"
 #include "gui/glyphs.h"
 #include "gui/note_text.h"
 #include "gui/search_field.h"
@@ -1552,6 +1553,8 @@ bool NoteTextEdit::followHere(const QString& url)
     back_.push_back({place(), textCursor().position()});
     forward_.clear();
     showAt(at, std::min(viewport()->height() / 4, 160));
+    if (wentTo)
+        wentTo();
     followed_ = true;
     marked_ = at;
     markedTimer_.start(1600);
@@ -1573,6 +1576,8 @@ void NoteTextEdit::goBack(bool forward)
     caret.setPosition(std::min(where.caret, document()->characterCount() - 1));
     if (const auto r = cursorRect(caret); r.top() >= 0 && r.bottom() <= viewport()->height())
         setTextCursor(caret);
+    if (wentTo)
+        wentTo();
     followed_ = true;
 }
 
@@ -2937,6 +2942,14 @@ NoteEditor::NoteEditor(QWidget* parent) : QWidget(parent)
     zoomTimer_.setSingleShot(true);
     zoomTimer_.setInterval(700);
     connect(&zoomTimer_, &QTimer::timeout, this, [] { saveConfig(); });
+    placeTimer_.setSingleShot(true);
+    placeTimer_.setInterval(1500);  // (as a PDF's page)
+    connect(&placeTimer_, &QTimer::timeout, this, &NoteEditor::keepPlace);
+    connect(edit_->verticalScrollBar(), &QScrollBar::valueChanged, this, [this] {
+        if (!edit_->isStaying())
+            moved();
+    });
+    edit_->wentTo = [this] { moved(); };
     saveTimer_.setSingleShot(true);
     saveTimer_.setInterval(700);
     connect(&saveTimer_, &QTimer::timeout, this, &NoteEditor::save);
@@ -3460,6 +3473,9 @@ void NoteEditor::setNote(int64_t libraryId, const QString& key)
         setZoom(zoom);
     }
     load();
+    loading_ = true;
+    edit_->goTo(keptNotePlace(libraryId_, key_, edit_->document()));
+    loading_ = false;
 }
 
 void NoteEditor::clear()
@@ -3573,6 +3589,20 @@ void NoteEditor::flush()
         zoomTimer_.stop();
         saveConfig();
     }
+    if (placeTimer_.isActive())
+        keepPlace();
+}
+
+void NoteEditor::moved()
+{
+    if (!loading_ && !key_.isEmpty())
+        placeTimer_.start();
+}
+
+void NoteEditor::keepPlace()
+{
+    placeTimer_.stop();
+    keepNotePlace(libraryId_, key_, edit_->document(), edit_->place());
 }
 
 void NoteEditor::appendHtml(const QString& html)
@@ -3655,6 +3685,7 @@ void NoteEditor::keepZoom(std::optional<int> percent)
                 now.push_back(one);
     config.set(kZooms, now);
     zoomTimer_.start();  // (written once the wheel stands still)
+    moved();
 }
 
 void NoteEditor::zoomBy(int steps)

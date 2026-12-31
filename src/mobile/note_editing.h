@@ -123,6 +123,9 @@ public:
     Q_INVOKABLE void referToHeading(const QString& words);
     // Where a link leads in the note: y in the text; -1: it is not there any more; -2: it leads elsewhere
     Q_INVOKABLE qreal placeOf(const QString& url) const;
+    // Where it was left, here or on another device (gui/note_place.h): a place in its text, 0 its beginning
+    Q_INVOKABLE int lastPlace() const;
+    Q_INVOKABLE void keepPlace(int position);
     QString link() const;
     Q_INVOKABLE void setLink(const QString& address);
     Q_INVOKABLE void addPicture(const QUrl& file);

@@ -169,8 +169,8 @@ QVariantList Tools::changes(int run) const
         auto kind = jstr(c, "kind");
         auto title = gui::syncChangeTitle(c);
         auto action = jstr(c, "action");
-        out << QVariantMap{{"title", title.isEmpty() ? gui::syncKindText(kind) : title},
-                           {"about", (title.isEmpty() ? QString() : gui::syncKindText(kind) + " · ") + gui::syncActionText(action) +
+        out << QVariantMap{{"title", title.isEmpty() ? gui::syncChangeKind(c) : title},
+                           {"about", (title.isEmpty() ? QString() : gui::syncChangeKind(c) + " · ") + gui::syncActionText(action) +
                                          (jqs(c, "by").isEmpty() ? QString() : " · " + jqs(c, "by"))},
                            {"kind", qs(kind)},
                            {"incoming", c.value("incoming", false)},

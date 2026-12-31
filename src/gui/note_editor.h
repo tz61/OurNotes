@@ -90,6 +90,8 @@ public:
     };
     int place() const;     // (see NoteEditor)
     void goTo(int place);
+    bool isStaying() const { return staying_ > 0; }  // what scrolls now is not the reader
+    std::function<void()> wentTo;  // a link was followed, or one went back
     // Links in the note to its own formulas and headings (note_numbers.h). Followed, the place is marked
     // for a moment, and Ctrl+Left leads back to where one was (Ctrl+Right there again), as in a PDF:
     // until something is typed or the text cursor is moved, when they go by words again.
@@ -402,7 +404,7 @@ public:
     void appendHtml(const QString& html);
     void focusEditor();
     // How far down one is: a place in its text, at the top; 0 at its beginning. And there again,
-    // with the text cursor.
+    // with the text cursor. A note opens where it was left, here or on another device (note_place.h).
     int place() const { return edit_->place(); }
     void goTo(int place) { edit_->goTo(place); }
     void follow(const QString& url) { edit_->followHere(url); }  // to a formula or a heading in it
@@ -457,6 +459,8 @@ private:
     void updateToolbar();
     void zoomBy(int steps);
     void keepZoom(std::optional<int> percent);  // for the next time the note is opened
+    void moved();  // by the reader: its place is kept, once they stay there
+    void keepPlace();
     QString storeImage(const QImage& image);
     void buildFindBar();  // (see openFind)
     void closeFind(bool focusNote);
@@ -484,6 +488,7 @@ private:
     int zoom_ = 100;
     int defaultZoom_ = 100;
     QTimer zoomTimer_;
+    QTimer placeTimer_;
     QTimer saveTimer_;
     int64_t libraryId_ = 0;
     QString key_;

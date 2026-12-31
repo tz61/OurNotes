@@ -181,7 +181,9 @@ Windows, with an app for Android, iPhone and iPad to read, annotate, write notes
   leaving the line makes it a heading again. Ctrl+F in a note finds in it, in a bar at
   the bottom of the note (with the same history, Tab and Aa as the search; Esc closes it). A note is made larger or
   smaller with − / + or Ctrl+wheel, and opens at that size the next time on this computer; a
-  click on the percentage (Ctrl+0) gives it the size set in Preferences again.
+  click on the percentage (Ctrl+0) gives it the size set in Preferences again. It opens where it
+  was left, on this computer or another device: at the same paragraph, however wide the lines are
+  there and also when something was written in above it ([format](docs/sync-protocol.md#reading-place)).
 - **Adding items** — by DOI, ISBN, arXiv ID or PMID (arXiv PDFs are downloaded), by
   dropping PDFs (metadata is found from the identifiers or title in the file, with a
   progress window), or by importing BibTeX / RIS / CSL JSON. PDF text is read locally;
@@ -411,7 +413,8 @@ certificate*). A PDF is downloaded when it is first opened and stays on the devi
   collections are changed on its page.
 - Notes, written there too: headings, lists, quotes, pictures, links and formulas, which are
   drawn as they are typed (`$…$`), saved as the desktop saves them (with its tables and code).
-  Markdown pasted in becomes what it stands for. A button at the top of a note shows its contents,
+  Markdown pasted in becomes what it stands for. Each opens where it was left, on the computer as
+  well. A button at the top of a note shows its contents,
   *Find in Note* is in its menu, two taps on a word begin to write there, and a table or code wider than the
   screen is moved sideways by a finger while the text around it stays.
 - PDFs: scroll, pinch to zoom, find (with which place it is of how many), contents, all pages at a glance, links, dark pages, the

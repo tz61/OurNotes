@@ -40,6 +40,7 @@ set(OURNOTES_GUI_SOURCES
     note_numbers.cpp
     note_outline.cpp
     note_pictures.cpp
+    note_place.cpp
     note_tab.cpp
     note_text.cpp
     preferences.cpp

@@ -114,6 +114,7 @@
 #include "gui/note_marks.h"
 #include "gui/note_numbers.h"
 #include "gui/note_outline.h"
+#include "gui/note_place.h"
 #include "gui/note_tab.h"
 #include "gui/note_text.h"
 #include "gui/note_html.h"
@@ -10091,6 +10092,12 @@ TEST_CASE("sync history: the last syncs, each object once under the last that ch
     window.reload(again);
     CHECK(tree->topLevelItem(0)->child(0)->text(0) ==
           "↑ Reading time  " + QLocale().toString(QDate(2026, 11, 7), QLocale::ShortFormat));
+    // where one is in a note or a PDF: by its title
+    auto place = change("lastNotePlace_NOTE0001", "abc", "changed", true);
+    place.type = place.kind = "setting";
+    again.add("server", report({place}), true, "pulled 1");
+    window.reload(again);
+    CHECK(tree->topLevelItem(0)->child(0)->text(0) == "↓ Reading place  “abc”");
 }
 
 TEST_CASE("storage window: this computer's disk and libraries, and the sync target's")
@@ -18713,4 +18720,205 @@ TEST_CASE("notes: one made larger or smaller opens so the next time; the others 
     CHECK(NoteEditor::zoomOf(b) == 90);
     // and the note itself is not touched
     CHECK(jstr(*env.library.item(env.lib, ss(a)), "note") == "<h1>A</h1><p>one</p>");
+}
+
+TEST_CASE("notes: a place in one is found again in it, written in since or not")
+{
+    app();
+    Env env;
+    QTextDocument doc;
+    auto show = [&](const std::string& html) {
+        doc.setHtml(noteHtmlForEditor(QString::fromStdString(html), env.lib, &doc));
+        prepareNote(&doc);
+    };
+    auto at = [&](const char* words, int more = 0) {
+        const auto c = doc.find(words);
+        REQUIRE_FALSE(c.isNull());
+        return c.selectionStart() + more;
+    };
+    SUBCASE("anywhere in it, the very letter")
+    {
+        show(longNote());
+        for (auto b = doc.begin(); b.isValid(); b = b.next())
+            for (int letter : {0, 1, 7, b.length() - 1})
+                if (letter < b.length() && b.length() > 1) {
+                    CAPTURE(b.text().toStdString());
+                    CHECK(positionOfNotePlace(&doc, notePlaceAt(&doc, b.position() + letter)) == b.position() + letter);
+                }
+    }
+    SUBCASE("more put in above it, or taken out")
+    {
+        show(longNote());
+        const auto place = notePlaceAt(&doc, at("8.3") + 20);  // (in the paragraph, which begins as all the others do)
+        const auto words = doc.findBlock(at("8.3") + 20).text();
+        CHECK(jstr(place, "heading") == "8.3");
+        show("<p>new</p><p>and new</p><h2>0 Part</h2><p>Words that go on</p>" + longNote());
+        int now = positionOfNotePlace(&doc, place);
+        CHECK(doc.findBlock(now).text() == words);
+        CHECK(doc.findBlock(now).previous().text() == "8.3");
+        CHECK(now - doc.findBlock(now).position() == jint(place, "letter"));
+        show(longNote().substr(longNote().find("<h2>5 Part")));
+        now = positionOfNotePlace(&doc, place);
+        CHECK(doc.findBlock(now).previous().text() == "8.3");
+    }
+    SUBCASE("a formula by its LaTeX, whatever its number is by then")
+    {
+        show("<p>a</p><pre class=\"math\">$$x\\tag{1{}}$$</pre><p>b</p><pre class=\"math\">$$y\\tag{2{}}$$</pre><p>c</p>");
+        const auto place = notePlaceAt(&doc, at("b") + 2);
+        CHECK(jstr(place, "words") == "$y$");
+        show("<p>a</p><pre class=\"math\">$$z\\tag{1{}}$$</pre><p>new</p><pre class=\"math\">$$x\\tag{2{}}$$</pre><p>b</p>"
+             "<pre class=\"math\">$$y\\tag{3{}}$$</pre><p>c</p>");
+        CHECK(positionOfNotePlace(&doc, place) == at("b") + 2);
+    }
+    SUBCASE("the paragraph written anew, or the note much shorter: about there, and never past its end")
+    {
+        show("<p>one</p><p>two</p><p>three and more</p><p>four</p>");
+        const auto place = notePlaceAt(&doc, at("more"));
+        show("<p>one</p><p>two</p><p>3</p><p>four</p>");
+        CHECK(doc.findBlock(positionOfNotePlace(&doc, place)).text() == "3");
+        show("<p>one</p>");
+        CHECK(positionOfNotePlace(&doc, place) <= doc.characterCount() - 1);
+        show("");
+        CHECK(positionOfNotePlace(&doc, place) == 0);
+    }
+    SUBCASE("an empty line: what follows it; its beginning; what is no place")
+    {
+        show("<p>one</p><p></p><p></p><p>two</p>");
+        CHECK(positionOfNotePlace(&doc, notePlaceAt(&doc, at("one") + 5)) == at("two"));
+        CHECK(positionOfNotePlace(&doc, notePlaceAt(&doc, 0)) == 0);
+        for (auto& odd : {Json(), Json(3), Json("x"), Json::array(), Json::object(), Json{{"block", -4}, {"words", "?"}, {"letter", -9}},
+                          Json{{"block", 1e12}, {"words", "?"}, {"letter", 1e12}}, Json{{"block", "a"}, {"words", 3}, {"letter", nullptr}}}) {
+            CAPTURE(odd.dump());
+            const int p = positionOfNotePlace(&doc, odd);
+            CHECK(p >= 0);
+            CHECK(p < doc.characterCount());
+        }
+        // cut in the middle of nothing: a letter of two halves is whole or not there
+        std::string smiles;
+        for (int i = 0; i < 50; ++i)
+            smiles += "\xF0\x9F\x99\x82";
+        for (const char* before : {"", "x"}) {
+            show("<p>one</p><p>" + (before + smiles) + "</p>");
+            const auto place = notePlaceAt(&doc, 6);
+            CHECK(Json::parse(place.dump()) == place);
+            CHECK(positionOfNotePlace(&doc, place) == 6);
+        }
+    }
+}
+
+TEST_CASE("notes: one opens where it was left, in a window of any width and at any text size")
+{
+    app();
+    Env env;
+    const auto long1 = qs(jstr(env.library.createNote(env.lib, longNote()), "key"));
+    const auto short1 = qs(jstr(env.library.createNote(env.lib, "<p>short</p>"), "key"));
+    auto kept = [&](const QString& key) { return env.library.setting(env.lib, "lastNotePlace_" + ss(key)); };
+    auto edit = [](NoteEditor& n) { return n.findChild<NoteTextEdit*>(); };
+    auto heading = [&](NoteEditor& n) {  // the last one that is at the top or above
+        auto b = edit(n)->document()->findBlock(n.place());
+        while (b.isValid() && b.blockFormat().headingLevel() != 3)
+            b = b.previous();
+        return b.text();
+    };
+    auto to = [&](NoteEditor& n, const char* words) {
+        const auto c = edit(n)->document()->find(words);
+        auto* bar = edit(n)->verticalScrollBar();
+        bar->setValue(bar->value() + edit(n)->cursorRect(c).top());
+    };
+    Json place;
+    {
+        NoteEditor note;
+        note.resize(1000, 700);
+        note.show();
+        note.setNote(env.lib, long1);
+        QTest::qWait(30);
+        CHECK(edit(note)->verticalScrollBar()->value() == 0);
+        note.hide();
+        CHECK(kept(long1).is_null());  // (nothing moved)
+        note.show();
+        to(note, "7.2");
+        CHECK(kept(long1).is_null());
+        // written once one stays there
+        CHECK(QTest::qWaitFor([&] { return !kept(long1).is_null(); }, 4000));
+        CHECK(jstr(kept(long1), "words") == "7.2");
+        // and at once when another is shown in its place
+        to(note, "8.3");
+        note.setNote(env.lib, short1);
+        CHECK(jstr(kept(long1), "words") == "8.3");
+        CHECK(kept(short1).is_null());
+        note.setNote(env.lib, long1);
+        CHECK(heading(note) == "8.3");
+        CHECK(edit(note)->textCursor().position() == note.place());  // (what is typed is typed there)
+        place = kept(long1);
+    }
+    CHECK(kept(long1) == place);
+    // in others, opened before they are shown, and made wider and narrower: there, and nothing written
+    for (int width : {1500, 420, 800})
+        for (int zoom : {100, 175}) {
+            CAPTURE(width);
+            CAPTURE(zoom);
+            env.config.set("/notes/zoom", zoom);
+            NoteEditor note;
+            note.setNote(env.lib, long1);
+            note.resize(width, 640);
+            note.show();
+            QTest::qWait(30);
+            CHECK(heading(note) == "8.3");
+            CHECK(std::abs(edit(note)->cursorRect(edit(note)->document()->find("8.3")).top()) <= 2);
+            note.resize(1100, 700);
+            QTest::qWait(10);
+            CHECK(heading(note) == "8.3");
+            note.hide();
+            CHECK(kept(long1) == place);
+        }
+    env.config.set("/notes/zoom", 100);
+    // read on elsewhere: there
+    {
+        auto other = place;
+        other["words"] = other["heading"] = "3.1";
+        env.library.setSetting(env.lib, "lastNotePlace_" + ss(long1), other);
+        NoteEditor note;
+        note.resize(900, 640);
+        note.show();
+        note.setNote(env.lib, long1);
+        CHECK(heading(note) == "3.1");
+        // a heading gone to, a link followed, and back: each is a move
+        note.follow(linkToHeading(edit(note)->document(), "9.4"));
+        note.hide();
+        CHECK(jstr(kept(long1), "heading") != "3.1");
+        note.show();
+        // its end, which is not at the top: seen again
+        edit(note)->verticalScrollBar()->setValue(edit(note)->verticalScrollBar()->maximum());
+        note.hide();
+        note.show();
+        note.setNote(env.lib, short1);
+        note.setNote(env.lib, long1);
+        CHECK(edit(note)->verticalScrollBar()->value() >= edit(note)->verticalScrollBar()->maximum() - 40);
+        // back at its beginning: there
+        edit(note)->verticalScrollBar()->setValue(0);
+        note.setNote(env.lib, short1);
+        note.setNote(env.lib, long1);
+        CHECK(edit(note)->verticalScrollBar()->value() == 0);
+        // changed elsewhere while it is open: it stays, and is written in where one is
+        to(note, "5.1");
+        note.flush();
+        env.library.saveNote(env.lib, *env.library.item(env.lib, ss(long1)), "<p>more</p>" + longNote());
+        QTest::qWait(20);
+        note.setNote(env.lib, short1);
+        note.setNote(env.lib, long1);
+        CHECK(heading(note) == "5.1");
+    }
+    // the note is not touched by it, and one that is gone keeps nothing
+    CHECK(jstr(*env.library.item(env.lib, ss(long1)), "note") == "<p>more</p>" + longNote());
+    {
+        NoteEditor note;
+        note.resize(900, 640);
+        note.show();
+        note.setNote(env.lib, long1);
+        to(note, "2.1");
+        const auto before = kept(long1);
+        env.library.eraseItems(env.lib, {ss(long1)});
+        note.hide();
+        CHECK(kept(long1) == before);
+    }
 }
