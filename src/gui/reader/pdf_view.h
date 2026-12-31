@@ -217,6 +217,7 @@ private:
         bool badge = false;  // has a comment to show as a badge (see hasCommentBadge)
         bool external = false;
         bool picture = false;  // a picture put on the page (an "image" without: an area of it)
+        bool isArea() const { return type == "image" && !picture; }
     };
 
     struct Cached {
@@ -295,10 +296,12 @@ private:
     // `resized`, when valid, is the annotation's new box (page space).
     // `textSize`, when above 0, that of its text.
     Json movedData(const AnnView& a, QPointF delta, const QRectF& resized = QRectF(), double textSize = 0) const;
-    // Resizing boxes (area and text annotations) by any edge or corner.
+    // Resizing boxes: text and pictures by any edge or corner, areas by the handles on their line
+    // (by the rest of it they are moved: what is inside is the page's).
     enum Edge { EdgeLeft = 1, EdgeTop = 2, EdgeRight = 4, EdgeBottom = 8 };
     bool resizable(const AnnView& a) const;
     int edgesAt(const AnnView& a, QPointF viewPos) const;
+    bool holds(const AnnView& a, QPointF viewPos) const;  // whether a box is taken hold of there
     const AnnView* edgeAt(int page, QPointF viewPos, int* edges) const;
     QRectF resizedBounds(const AnnView& a) const;  // the box resized by the current drag
     // By a corner a text box is made larger or smaller with its text, as in Zotero; by an edge,

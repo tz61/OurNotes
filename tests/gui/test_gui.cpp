@@ -720,7 +720,7 @@ TEST_CASE("pdf view: an annotation with a comment shows a badge, and clicking it
     CHECK(view.selectedAnnotation() == "HIGHLIT1");
 }
 
-TEST_CASE("pdf view: area annotations resize from any edge or corner")
+TEST_CASE("pdf view: area annotations resize from the handles on their edges and corners, and move by the rest of their line")
 {
     app();
     TempDir tmp;
@@ -768,8 +768,8 @@ TEST_CASE("pdf view: area annotations resize from any edge or corner")
     CHECK(r[2] == doctest::Approx(start[2]).epsilon(0.005));
 
     // the left edge
-    CHECK(cursorAt(200, 375) == Qt::SizeHorCursor);
-    drag(view.viewport(), at(200, 375), at(150, 375));
+    CHECK(cursorAt(200, 350) == Qt::SizeHorCursor);
+    drag(view.viewport(), at(200, 350), at(150, 350));
     REQUIRE(changed.size() == 2);
     r = box(changed.back());
     CHECK(r[0] == doctest::Approx(start[0] - 50).epsilon(0.005));
@@ -785,11 +785,14 @@ TEST_CASE("pdf view: area annotations resize from any edge or corner")
     CHECK(r[1] == doctest::Approx(start[1] - 30).epsilon(0.005));
     CHECK(r[3] == doctest::Approx(start[3] + 50).epsilon(0.005));
 
-    // inside the frame, dragging moves the whole box
+    // between the handles, dragging its line moves the whole box
     auto before = box(changed.back());
     double cx = (before[0] + before[2]) / 2, cy = 792 - (before[1] + before[3]) / 2;
-    CHECK(cursorAt(cx, cy) == Qt::SizeAllCursor);
-    drag(view.viewport(), at(cx, cy), at(cx + 20, cy + 10));
+    CHECK(cursorAt(cx, 792 - before[1]) == Qt::SizeVerCursor);
+    CHECK(cursorAt(cx + 60, 792 - before[1]) == Qt::SizeAllCursor);
+    CHECK(cursorAt(before[0], cy + 40) == Qt::SizeAllCursor);
+    drag(view.viewport(), at(cx + 60, 792 - before[1]), at(cx + 80, 792 - before[1] + 10));
+    REQUIRE(changed.size() == 4);
     r = box(changed.back());
     CHECK(r[0] - before[0] == doctest::Approx(20).epsilon(0.05));
     CHECK(r[2] - before[2] == doctest::Approx(20).epsilon(0.05));
@@ -806,6 +809,99 @@ TEST_CASE("pdf view: area annotations resize from any edge or corner")
     r = box(changed.back());
     CHECK(r[0] < r[2]);
     CHECK(r[2] == doctest::Approx(right).epsilon(0.005));
+}
+
+TEST_CASE("pdf view: only an area's line is its own; inside it the page's text and marks are as without it")
+{
+    app();
+    TempDir tmp;
+    auto file = tmp.path / "sample.pdf";
+    writeSamplePdf(file);
+    PdfView view;
+    view.resize(800, 1000);
+    view.open(file);
+    view.show();
+    QApplication::processEvents();
+    auto annotation = [](const char* key, const char* type, const char* comment, Json rect) {
+        return Json{{"key", key}, {"annotationType", type}, {"annotationColor", "#a28ae5"}, {"annotationComment", comment},
+                    {"annotationPosition", Json{{"pageIndex", 0}, {"rects", Json::array({rect})}}}};
+    };
+    // around both lines of text (from the top, y 60 to 145), its left side 8 points before them
+    auto frame = annotation("AREABOX1", "image", "Both lines", {64, 647, 420, 732});
+    view.setAnnotations({frame});
+    int changed = 0;
+    QObject::connect(&view, &PdfView::annotationChanged, [&](const Json&) { ++changed; });
+    auto at = [&](double x, double y) { return view.pageToViewport(0, {x, y}).toPoint(); };
+    auto cursorAt = [&](QPoint pos) {
+        QTest::mouseMove(view.viewport(), pos);
+        return view.viewport()->cursor().shape();
+    };
+
+    // inside: text is selected, by a drag and by two clicks, also with the area selected
+    for (bool chosen : {false, true}) {
+        CAPTURE(chosen);
+        view.selectAnnotation(chosen ? "AREABOX1" : "", false);
+        CHECK(cursorAt(charCenter(view, 4).toPoint()) == Qt::IBeamCursor);
+        CHECK(cursorAt(at(400, 100)) == Qt::ArrowCursor);
+        drag(view.viewport(), charCenter(view, 0), charCenter(view, 10));
+        CHECK(view.selectedText().startsWith("Hello Worl"));
+        CHECK(view.selectedAnnotation().isEmpty());
+        view.selectAnnotation(chosen ? "AREABOX1" : "", false);
+        QTest::mouseClick(view.viewport(), Qt::LeftButton, {}, at(400, 100));  // (off the text)
+        CHECK(view.selectedAnnotation().isEmpty());
+    }
+    auto twice = [&](QPoint pos) {
+        QTest::mouseDClick(view.viewport(), Qt::LeftButton, {}, pos);
+        QTest::mouseRelease(view.viewport(), Qt::LeftButton, {}, pos);  // (QTest leaves it pressed)
+    };
+    twice(charCenter(view, 1).toPoint());
+    CHECK(view.selectedText().trimmed() == "Hello");
+    CHECK(view.selectedAnnotation().isEmpty());
+    CHECK(changed == 0);
+
+    // a comment is shown at the line (and at its sign), not over the text inside
+    auto* bubble = view.commentBubble();
+    QTest::mouseMove(view.viewport(), charCenter(view, 4).toPoint());
+    QTest::qWait(700);
+    CHECK(!bubble->isVisible());
+    QTest::mouseMove(view.viewport(), at(130, 60));
+    CHECK(QTest::qWaitFor([&] { return bubble->isVisible(); }, 2000));
+
+    // the line, from a few pixels to either side of it: selected, then its comment edited, also at a handle
+    for (QPoint by : {QPoint(0, 0), QPoint(0, 3), QPoint(0, -5)}) {
+        CAPTURE(by.y());
+        view.selectAnnotation("", false);
+        QTest::mouseClick(view.viewport(), Qt::LeftButton, {}, at(130, 60) + by);
+        CHECK(view.selectedAnnotation() == "AREABOX1");
+        CHECK(!bubble->isEditing());
+    }
+    for (QPoint on : {at(130, 60), at(242, 60)}) {
+        QTest::mouseClick(view.viewport(), Qt::LeftButton, {}, on);
+        CHECK(bubble->isEditing());
+        QTest::keyClick(bubble->editor(), Qt::Key_Escape);
+    }
+    twice(at(130, 60));
+    CHECK(bubble->isEditing());
+    CHECK(!view.hasTextSelection());
+    QTest::keyClick(bubble->editor(), Qt::Key_Escape);
+    CHECK(changed == 0);
+
+    // a highlight inside, though older than the area, is clicked; also right beside the line
+    view.setAnnotations({annotation("HIGHLIT1", "highlight", "", {66, 690, 160, 731}), frame});
+    QTest::mouseClick(view.viewport(), Qt::LeftButton, {}, at(100, 85));
+    CHECK(view.selectedAnnotation() == "HIGHLIT1");
+    QTest::mouseClick(view.viewport(), Qt::LeftButton, {}, at(130, 60) + QPoint(0, 4));
+    CHECK(view.selectedAnnotation() == "HIGHLIT1");
+    QTest::mouseClick(view.viewport(), Qt::LeftButton, {}, at(130, 60));
+    CHECK(view.selectedAnnotation() == "AREABOX1");
+
+    // of an area as low as a line of text, the middle is the page's
+    view.setAnnotations({annotation("AREABOX1", "image", "", {70, 694, 200, 706})});
+    view.selectAnnotation("", false);
+    QTest::mouseClick(view.viewport(), Qt::LeftButton, {}, at(100, 92));
+    CHECK(view.selectedAnnotation().isEmpty());
+    QTest::mouseClick(view.viewport(), Qt::LeftButton, {}, at(100, 98));
+    CHECK(view.selectedAnnotation() == "AREABOX1");
 }
 
 TEST_CASE("pdf view: a text box holds its text, stays on the page, and is taken hold of beside it")

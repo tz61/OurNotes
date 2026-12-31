@@ -580,6 +580,64 @@ TEST_CASE("reader: a comment's sign is beside its line; a tap on it chooses what
     CHECK((rig.reader->selectedKey() == qs(hello) || rig.reader->selectedKey() == qs(our)));
 }
 
+TEST_CASE("reader: an area is chosen and moved by its line; inside it the page is scrolled, its words held, its marks tapped")
+{
+    Rig rig;
+    std::string pdf;
+    rig.addPaper("Paper", 0, &pdf);
+    auto mark = [&](const char* type, const char* rect) {
+        return qs(jstr(rig.lib.createItem(rig.library, Json{{"itemType", "annotation"}, {"parentItem", pdf}, {"annotationType", type},
+            {"annotationText", ""}, {"annotationComment", ""}, {"annotationColor", "#a28ae5"}, {"annotationPageLabel", "1"},
+            {"annotationSortIndex", "00000|000000|00000"}, {"annotationPosition", std::string(R"({"pageIndex":0,"rects":[[)") + rect + "]]}"}}), "key"));
+    };
+    auto line = mark("highlight", "72,655,140,682");
+    auto area = mark("image", "50,560,450,740");  // (from the top, y 52 to 232)
+    rig.openPdf(pdf);
+    auto tap = [&](qreal x, qreal y) {
+        rig.touch(rig.at(x, y));
+        QTest::qWait(400);  // (not two taps)
+        return rig.reader->selectedKey();
+    };
+    CHECK(tap(300, 190) == "");
+    CHECK(tap(100, 124) == line);
+    CHECK(tap(300, 190) == "");
+    CHECK(tap(300, 232) == area);
+    rig.shot("area");
+
+    // chosen, a finger inside scrolls (nearer to it: all of the page is in sight); one on the line moves it
+    auto* flick = rig.find("flick");
+    auto frame = rig.reader->selectedFrame();
+    const QVariant fits = rig.view()->property("fitZoom");
+    auto zoom = [&](const QVariant& to) {
+        QMetaObject::invokeMethod(rig.view(), "zoomAt", Q_ARG(QVariant, 200), Q_ARG(QVariant, 200), Q_ARG(QVariant, to));
+        QTest::qWait(300);
+    };
+    zoom(fits.toReal() * 2);
+    REQUIRE(rig.reader->selectedKey() == area);
+    qreal before = flick->property("contentY").toReal();
+    rig.drag(rig.at(250, 180), rig.at(250, 180) - QPoint(0, 90));
+    QTest::qWait(300);
+    CHECK(rig.reader->selectedFrame() == frame);
+    CHECK(flick->property("contentY").toReal() > before + 50);
+    zoom(fits);
+    rig.reader->select(area);
+    rig.drag(rig.at(200, 232), rig.at(230, 272));
+    auto now = rig.reader->selectedFrame();
+    CHECK(now.x() == doctest::Approx(frame.x() + 30).epsilon(0.06));
+    CHECK(now.y() == doctest::Approx(frame.y() + 40).epsilon(0.06));
+    CHECK(now.width() == doctest::Approx(frame.width()).epsilon(0.01));
+    rig.reader->undo();
+
+    // a word inside is held, the area chosen or not
+    rig.reader->select(area);
+    QPoint word = rig.at(90, 85);
+    QTest::touchEvent(rig.window, rig.finger).press(++touchId, word, rig.window);
+    CHECK(QTest::qWaitFor([&] { return rig.reader->hasSelection(); }));
+    QTest::touchEvent(rig.window, rig.finger).release(touchId, word, rig.window);
+    CHECK(rig.reader->selectedText() == "Hello");
+    CHECK(rig.reader->selectedKey() == "");
+}
+
 TEST_CASE("a tablet shows the collections beside the items")
 {
     Rig rig(false);

@@ -32,6 +32,7 @@
 
 #include "core/schema.h"
 #include "gui/app_context.h"
+#include "gui/area_frame.h"
 #include "gui/comment_sign.h"
 #include "gui/common.h"
 #include "gui/icons.h"
@@ -1600,10 +1601,15 @@ PdfView::AnnView* PdfView::findAnn(const QString& key)
     return nullptr;
 }
 
+// How far from an area's line (pixels) it is still taken hold of
+constexpr double kLineOutside = 6, kLineInside = 4;
+
 const PdfView::AnnView* PdfView::annotationAt(int page, QPointF pt) const
 {
     // later annotations are drawn on top: search backwards; prefer point annotations
     const AnnView* found = nullptr;
+    const AnnView* area = nullptr;  // one whose line is near: after what is right there
+    double nearest = 0;
     for (auto it = anns_.rbegin(); it != anns_.rend(); ++it) {
         auto& a = *it;
         if (a.page == page - 1 && !found)  // (the rest of text across two pages, on this page)
@@ -1612,11 +1618,18 @@ const PdfView::AnnView* PdfView::annotationAt(int page, QPointF pt) const
                     found = &a;
         if (a.page != page)
             continue;
-        if (a.type == "note" || a.type == "text" || a.type == "image") {
-            QRectF b = a.bounds.adjusted(-2, -2, 2, 2);
-            if (a.type == "image" && !b.contains(pt))
+        if (a.isArea()) {
+            if (!onLine(a.bounds, pt, kLineOutside / scale_, kLineInside / scale_))
                 continue;
-            if (b.contains(pt))
+            const double away = awayFromLine(a.bounds, pt);
+            if (away * scale_ <= 2)
+                return &a;
+            if (!area || away < nearest) {
+                area = &a;
+                nearest = away;
+            }
+        } else if (a.type == "note" || a.type == "text" || a.type == "image") {
+            if (a.bounds.adjusted(-2, -2, 2, 2).contains(pt))
                 return &a;
         } else if (a.type == "ink") {
             for (auto& path : a.paths)
@@ -1629,7 +1642,7 @@ const PdfView::AnnView* PdfView::annotationAt(int page, QPointF pt) const
                     found = &a;
         }
     }
-    return found;
+    return found ? found : area;
 }
 
 // worked out when the annotation is loaded: this is asked on every paint and mouse move
@@ -1814,8 +1827,8 @@ bool PdfView::resizable(const AnnView& a) const
     return (a.type == "image" || a.type == "text") && !a.external && editable_;
 }
 
-// Which edges of a box are under the pointer (a corner is two edges); 0 when the
-// pointer is inside the box or away from it.
+// Which edges of a box the pointer would drag (a corner is two edges); 0 when it is
+// inside the box, away from it, or where an area's line moves it.
 int PdfView::edgesAt(const AnnView& a, QPointF pos) const
 {
     if (!resizable(a))
@@ -1824,6 +1837,8 @@ int PdfView::edgesAt(const AnnView& a, QPointF pos) const
     QRectF v = toView(a.page, a.bounds);
     if (!v.adjusted(-t, -t, t, t).contains(pos))
         return 0;
+    if (a.isArea() && !onLine(v, pos, 2 * t, kLineInside))  // (outside: as above, also at a corner)
+        return 0;
     double dl = std::abs(pos.x() - v.left()), dr = std::abs(pos.x() - v.right());
     double dt = std::abs(pos.y() - v.top()), db = std::abs(pos.y() - v.bottom());
     int edges = 0;
@@ -1831,7 +1846,20 @@ int PdfView::edgesAt(const AnnView& a, QPointF pos) const
         edges |= dl <= dr ? EdgeLeft : EdgeRight;
     if (std::min(dt, db) <= t)
         edges |= dt <= db ? EdgeTop : EdgeBottom;
+    // by its line an area is moved as well: between the corners it is sized at the handle in the middle
+    const bool across = edges & (EdgeTop | EdgeBottom), down = edges & (EdgeLeft | EdgeRight);
+    if (a.isArea() && across != down) {
+        const double way = across ? std::abs(pos.x() - v.center().x()) : std::abs(pos.y() - v.center().y());
+        if (way > std::min(8.0, (across ? v.width() : v.height()) / 8))
+            return 0;
+    }
     return edges;
+}
+
+bool PdfView::holds(const AnnView& a, QPointF pos) const
+{
+    QRectF v = toView(a.page, a.bounds);
+    return a.isArea() ? onLine(v, pos, kLineOutside, kLineInside) : v.contains(pos);
 }
 
 // The box whose edge is under the pointer: the selected annotation's first, then area
@@ -1880,11 +1908,11 @@ int PdfView::pageUnder(QPointF pos) const
     if (tool_ != ReaderTool::Select)
         return page;
     if (auto* a = const_cast<PdfView*>(this)->findAnn(selectedAnn_))
-        if (edgesAt(*a, pos) || (page < 0 && toView(a->page, a->bounds).contains(pos)))
+        if (edgesAt(*a, pos) || (page < 0 && holds(*a, pos)))
             return a->page;
     if (page < 0)
         for (auto it = anns_.rbegin(); it != anns_.rend(); ++it)
-            if ((it->type == "text" || it->type == "image" || it->type == "note") && toView(it->page, it->bounds).contains(pos))
+            if ((it->type == "text" || it->type == "image" || it->type == "note") && holds(*it, pos))
                 return it->page;
     return page;
 }
@@ -2925,7 +2953,8 @@ void PdfView::mousePressEvent(QMouseEvent* e)
         if (tool_ == ReaderTool::Select) {
             int edges = 0;
             if (auto* a = edgeAt(page, e->position(), &edges)) {
-                // an edge or corner of a box: resize from there
+                // an edge or corner of a box: resize from there (a click on an area's: as on its line)
+                pressedAnn_ = a->isArea() && selectedAnn_ == a->key ? a->key : QString();
                 selectedAnn_ = a->key;
                 clearTextSelection();
                 emit annotationSelected(a->key);
@@ -3221,6 +3250,10 @@ void PdfView::mouseDoubleClickEvent(QMouseEvent* e)
     if (tool_ == ReaderTool::Select)
         if (auto* a = annotationAt(page, pt); a && a->type == "text") {
             editTextAnnotation(a->key);
+            return;
+        } else if (a && a->isArea()) {  // (its line, not the word beside it)
+            pressedAnn_ = a->key;
+            pressPos_ = e->position();
             return;
         }
     if (tool_ != ReaderTool::Select && tool_ != ReaderTool::Highlight && tool_ != ReaderTool::Underline)

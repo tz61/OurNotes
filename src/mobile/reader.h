@@ -284,6 +284,7 @@ private:
         qreal width = 2, fontSize = 12;
         QString comment;
         bool external = false, picture = false;
+        bool isArea() const { return type == "image" && !picture; }
     };
     struct Edit {
         std::optional<Json> before, after;

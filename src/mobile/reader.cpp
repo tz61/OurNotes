@@ -19,6 +19,7 @@
 #include "core/hash.h"
 #include "core/schema.h"
 #include "gui/app_context.h"
+#include "gui/area_frame.h"
 #include "gui/common.h"
 #include "gui/comment_sign.h"
 #include "gui/math_text.h"
@@ -997,6 +998,8 @@ const Reader::Ann* Reader::annotationAt(int page, QPointF pt, qreal reach) const
             if (QRectF b = badge(a); !b.isNull() && b.adjusted(-reach / 2, -reach / 3, reach / 2, reach / 3).contains(pt))
                 return &a;
     const Ann* text = nullptr;
+    const Ann* area = nullptr;  // one whose line is near: after what is right there
+    qreal nearest = 0;
     for (auto it = anns_.rbegin(); it != anns_.rend(); ++it) {
         auto& a = *it;
         auto on = [&](const std::vector<QRectF>& rects) {
@@ -1006,7 +1009,17 @@ const Reader::Ann* Reader::annotationAt(int page, QPointF pt, qreal reach) const
             text = &a;
         if (a.page != page)
             continue;
-        if (a.type == "note" || a.type == "text" || a.type == "image") {
+        if (a.isArea()) {  // (by its line: what is inside is the page's)
+            if (!gui::onLine(a.bounds, pt, reach, reach))
+                continue;
+            const qreal away = gui::awayFromLine(a.bounds, pt);
+            if (away <= reach / 4)
+                return &a;
+            if (!area || away < nearest) {
+                area = &a;
+                nearest = away;
+            }
+        } else if (a.type == "note" || a.type == "text" || a.type == "image") {
             qreal m = a.type == "note" ? reach : 2;
             if (a.bounds.adjusted(-m, -m, m, m).contains(pt))
                 return &a;
@@ -1019,7 +1032,7 @@ const Reader::Ann* Reader::annotationAt(int page, QPointF pt, qreal reach) const
             text = &a;
         }
     }
-    return text;
+    return text ? text : area;
 }
 
 Json Reader::newAnnotation(const char* type, int page, int offset, qreal top) const
@@ -1167,7 +1180,8 @@ bool Reader::begin(qreal x, qreal y, qreal reach)
         bool sized = a->type == "text" || a->type == "image";
         if (sized && std::hypot(corner.x(), corner.y()) < reach)
             drag_ = Drag::Resizing;
-        else if (a->bounds.adjusted(-reach / 2, -reach / 2, reach / 2, reach / 2).contains(pt))
+        else if (a->isArea() ? gui::onLine(a->bounds, pt, reach * 0.75, reach * 0.75)  // (inside, the page is scrolled)
+                             : a->bounds.adjusted(-reach / 2, -reach / 2, reach / 2, reach / 2).contains(pt))
             drag_ = Drag::Moving;
         else
             return false;
