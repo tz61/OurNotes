@@ -91,6 +91,8 @@ public:
     void setTool(ReaderTool tool);
     QString color() const { return color_; }
     void setColor(const QString& color);
+    double lineWidth() const { return lineWidth_; }  // of the lines drawn next (schema::kLineWidths)
+    void setLineWidth(double width);
     void setEditable(bool editable);
     // Whether "Add to Note" is offered (a PDF filed under an item); on by default.
     void setNotesAvailable(bool available);
@@ -302,6 +304,8 @@ private:
     bool resizable(const AnnView& a) const;
     int edgesAt(const AnnView& a, QPointF viewPos) const;
     bool holds(const AnnView& a, QPointF viewPos) const;  // whether a box is taken hold of there
+    double halfLine(const AnnView& a) const;  // of an area's line, on the screen
+    double frameGap(const AnnView& a) const;  // from the selected one to the dashed line around it
     const AnnView* edgeAt(int page, QPointF viewPos, int* edges) const;
     QRectF resizedBounds(const AnnView& a) const;  // the box resized by the current drag
     // By a corner a text box is made larger or smaller with its text, as in Zotero; by an edge,
@@ -315,6 +319,7 @@ private:
     int pageUnder(QPointF pos) const;
     void deleteSelectedAnnotation();
     void setAnnotationColor(const QString& key, const QString& color);
+    void setAnnotationLineWidth(const QString& key, double width);
     void closeTextEditor(bool commit);
     void paintReadAloud(QPainter& p, int page);
     void followReadAloud();  // to the word being said, if it is not well in sight
@@ -329,7 +334,7 @@ private:
     void paintAnnotations(QPainter& p, int page);
     void paintTextSelection(QPainter& p, int page);
     void paintHighlight(QPainter& p, const QRectF& onView, QColor color) const;
-    void paintUnderline(QPainter& p, const QRectF& onView, const QColor& color) const;
+    void paintUnderline(QPainter& p, const QRectF& onView, const QColor& color, double width) const;
     void showPopup();
     void hidePopup();
     void selectionMade();  // with the select tool: the buttons, and the translation if at once
@@ -372,6 +377,7 @@ private:
 
     ReaderTool tool_ = ReaderTool::Select;
     QString color_ = "#ffd400";
+    double lineWidth_ = 2;
     bool editable_ = true;
     bool notesAvailable_ = true;
 

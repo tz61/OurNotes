@@ -538,6 +538,8 @@ int cmdAnnotations(Library& lib, Args& args)
                     out.back()["createdBy"] = jstr(a, "createdBy");
                 if (auto pos = a.value("annotationPosition", Json::object()); jstr(a, "annotationType") == "text" && pos.is_object() && pos.contains("fontSize"))
                     out.back()["textSize"] = pos["fontSize"];
+                if (double width = schema::lineWidthOf(a); schema::hasLine(a) && width != schema::kUsualLineWidth)
+                    out.back()["line"] = schema::lineWidthNearest(width).value;
                 continue;
             }
             std::cout << "p." << jstr(a, "annotationPageLabel", "?") << "  " << jstr(a, "annotationType") << "  "

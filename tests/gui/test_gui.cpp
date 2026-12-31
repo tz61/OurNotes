@@ -1389,6 +1389,153 @@ TEST_CASE("reader: [ and ] show or hide the panels, I and N open Info and Notes"
     CHECK(view->hasFocus());  // the page keeps the keys
 }
 
+TEST_CASE("reader: underlines, areas and drawings in three widths, from the toolbar and from their menu")
+{
+    app();
+    Env env;
+    TempDir tmp;
+    auto file = tmp.path / "one.pdf";
+    writeSamplePdf(file);
+    auto key = jstr(env.library.importAttachment(env.lib, file), "key");
+    ReaderTab tab(env.lib, qs(key));
+    tab.resize(1200, 1000);
+    tab.show();
+    QApplication::processEvents();
+    auto* view = tab.view();
+    view->setZoom(1.5);
+    view->goToPage(0, 0);
+    QApplication::processEvents();
+    auto anns = [&] { return env.library.annotations(env.lib, key); };
+    auto pick = [&](const char* name) {
+        auto* a = tab.findChild<QToolButton*>("lineWidth")->menu()->findChild<QAction*>(name);
+        REQUIRE(a);
+        a->trigger();
+        CHECK(a->isChecked());
+        CHECK(env.config.get("/reader/lineWidth", "").get<std::string>() == name);
+    };
+    auto at = [&](double x, double y) { return view->pageToViewport(0, {x, y}); };
+    // how thick what is drawn is, down a column of the screen (coloured, on the page's white or black)
+    auto thick = [&](double x, double from, double to) {
+        auto image = view->viewport()->grab().toImage();
+        const double dpr = image.devicePixelRatio();
+        double n = 0;
+        for (int y = int(at(x, from).y() * dpr); y < int(at(x, to).y() * dpr); ++y) {
+            QColor c = image.pixelColor(int(at(x, from).x() * dpr), y);
+            n += (std::max({c.red(), c.green(), c.blue()}) - std::min({c.red(), c.green(), c.blue()})) / 255.0;
+        }
+        return n / dpr / ((at(0, 100).y() - at(0, 0).y()) / 100);
+    };
+    view->setColor("#ff0000");
+    CHECK(view->lineWidth() == 2);
+
+    struct Made {
+        const char* name;
+        double width, area, ink;
+    };
+    double under[3];
+    int n = 0;
+    for (auto& w : {Made{"thin", 1, 0.75, 1}, {"medium", 2, 1.5, 2}, {"thick", 4, 3, 4}}) {
+        CAPTURE(w.name);
+        pick(w.name);
+        // an area, a drawing, an underline
+        view->setTool(ReaderTool::Area);
+        drag(view->viewport(), at(100, 200), at(250, 260));
+        view->setTool(ReaderTool::Ink);
+        drag(view->viewport(), at(300, 230), at(420, 230));
+        view->setTool(ReaderTool::Underline);
+        drag(view->viewport(), charCenter(*view, 0), charCenter(*view, 10));
+        view->setTool(ReaderTool::Select);
+        view->selectAnnotation("", false);
+        auto all = anns();
+        REQUIRE(all.size() == 3);
+        for (auto& a : all) {
+            CAPTURE(jstr(a, "annotationType"));
+            CHECK(schema::lineWidthOf(a) == w.width);
+            // the usual one is not written, but of a drawing (as Zotero's have it)
+            CHECK(a["annotationPosition"].contains("width") == (w.width != 2 || jstr(a, "annotationType") == "ink"));
+        }
+        QApplication::processEvents();
+        CHECK(thick(150, 190, 210) == doctest::Approx(w.area).epsilon(0.12));
+        CHECK(thick(360, 220, 240) == doctest::Approx(w.ink).epsilon(0.12));
+        under[n++] = thick(105, 93, 105);
+        if (auto dir = qEnvironmentVariable("OURNOTES_TEST_SNAPSHOT_DIR"); !dir.isEmpty())
+            tab.grab().save(dir + "/lines-" + w.name + ".png");
+        for (auto& a : all)
+            env.library.eraseItems(env.lib, {jstr(a, "key")});
+        view->setAnnotations({});
+        QApplication::processEvents();
+        REQUIRE(anns().empty());
+    }
+    CAPTURE(under[0]);
+    CAPTURE(under[1]);
+    CAPTURE(under[2]);
+    CHECK(under[0] < under[1] * 0.75);
+    CHECK(under[2] > under[1] * 1.6);
+
+    // two strokes one after the other are one drawing, but not of two widths
+    view->setTool(ReaderTool::Ink);
+    drag(view->viewport(), at(300, 230), at(420, 230));
+    drag(view->viewport(), at(300, 240), at(420, 240));
+    CHECK(anns().size() == 1);
+    pick("thin");
+    drag(view->viewport(), at(300, 250), at(420, 250));
+    REQUIRE(anns().size() == 2);
+    // another PDF opened now draws as thin; a value nobody can choose is as if there were none
+    ReaderTab other(env.lib, qs(key));
+    CHECK(other.view()->lineWidth() == 1);
+    env.config.set("/reader/lineWidth", "huge");
+    ReaderTab third(env.lib, qs(key));
+    CHECK(third.view()->lineWidth() == 2);
+
+    // one that is there, from its menu; undone as any change; one without a line has no such menu
+    view->setTool(ReaderTool::Area);
+    pick("medium");
+    drag(view->viewport(), at(100, 300), at(250, 380));
+    view->setTool(ReaderTool::Highlight);
+    drag(view->viewport(), charCenter(*view, 0), charCenter(*view, 10));
+    view->setTool(ReaderTool::Select);
+    auto choose = [&](const char* name, QPointF where) {
+        QString had = "no menu";
+        QTimer::singleShot(0, [&] {
+            auto* menu = qobject_cast<QMenu*>(QApplication::activePopupWidget());
+            REQUIRE(menu);
+            if (auto* widths = menu->findChild<QMenu*>("lineWidths")) {
+                for (auto* a : widths->actions())
+                    if (a->isChecked())
+                        had = a->objectName();
+                widths->findChild<QAction*>(name)->trigger();
+            }
+            menu->close();
+        });
+        QContextMenuEvent e(QContextMenuEvent::Mouse, where.toPoint(), view->viewport()->mapToGlobal(where.toPoint()));
+        QApplication::sendEvent(view->viewport(), &e);
+        QApplication::processEvents();
+        return had;
+    };
+    auto area = [&] {
+        for (auto& a : anns())
+            if (jstr(a, "annotationType") == "image")
+                return a;
+        return Json();
+    };
+    CHECK(choose("thick", at(130, 300)) == "medium");
+    CHECK(schema::lineWidthOf(area()) == 4);
+    CHECK(choose("medium", at(130, 300)) == "thick");
+    CHECK_FALSE(area()["annotationPosition"].contains("width"));
+    CHECK(choose("thick", at(100, 85)) == "no menu");
+    // moved, it stays as thick; its line is taken hold of all through
+    CHECK(choose("thick", at(130, 300)) == "medium");
+    view->setZoom(5);
+    view->goToPage(0, 280);
+    QApplication::processEvents();
+    view->selectAnnotation("", false);
+    QTest::mouseClick(view->viewport(), Qt::LeftButton, {}, (at(140, 300) + QPointF(0, 9)).toPoint());
+    CHECK(view->selectedAnnotation() == qs(jstr(area(), "key")));
+    drag(view->viewport(), at(140, 300), at(150, 310));
+    CHECK(schema::lineWidthOf(area()) == 4);
+    CHECK(area()["annotationPosition"]["rects"][0][0].get<double>() == doctest::Approx(110).epsilon(0.02));
+}
+
 TEST_CASE("reader: Q, W and E give three colours of one's own, set with the gear, in every PDF")
 {
     app();

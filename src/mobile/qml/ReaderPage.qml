@@ -1312,10 +1312,11 @@ AppPage {
             Way { objectName: "wayForward"; back: false; to: view.ahead[view.ahead.length - 1] }
         }
     }
-    Item {  // the tool's colours, and how thick the pen is
+    Item {  // the tool's colours, and how thick its lines are
         id: inkwell
         objectName: "colors"
         property bool shown: false
+        readonly property bool lines: pdf.tool === Reader.Ink || pdf.tool === Reader.Underline
         visible: opacity > 0
         opacity: shown && tools.shown ? 1 : 0
         scale: shown ? 1 : 0.94
@@ -1334,38 +1335,15 @@ AppPage {
             Dots {
                 colors: pdf.colors
                 current: pdf.color
-                onChosen: color => { pdf.color = color; inkwell.shown = pdf.tool === Reader.Ink }
+                onChosen: color => { pdf.color = color; inkwell.shown = inkwell.lines }
             }
-            Row {
-                visible: pdf.tool === Reader.Ink
+            Widths {
+                objectName: "strokeWidths"
+                visible: inkwell.lines
                 anchors.horizontalCenter: parent.horizontalCenter
-                spacing: 6
-                Repeater {
-                    model: [1, 2, 4, 8]
-                    T.AbstractButton {
-                        id: thick
-                        required property int modelData
-                        implicitWidth: 62
-                        implicitHeight: 44
-                        Accessible.name: qsTr("%1 points thick").arg(modelData)
-                        onClicked: { pdf.strokeWidth = modelData; inkwell.shown = false }
-                        background: Rectangle {
-                            anchors.fill: parent
-                            anchors.margins: 4
-                            radius: 12
-                            color: pdf.strokeWidth === thick.modelData ? Theme.tint : "transparent"
-                        }
-                        contentItem: Item {
-                            Rectangle {
-                                anchors.centerIn: parent
-                                width: 32
-                                height: 1.5 + thick.modelData
-                                radius: height / 2
-                                color: pdf.color
-                            }
-                        }
-                    }
-                }
+                current: pdf.strokeWidth
+                ink: pdf.color
+                onChosen: width => { pdf.strokeWidth = width; inkwell.shown = false }
             }
         }
     }
@@ -1434,6 +1412,14 @@ AppPage {
                 colors: pdf.colors
                 current: chosen.it.color ?? ""
                 onChosen: color => pdf.setSelectedColor(color)
+            }
+            Widths {
+                objectName: "chosenWidths"
+                anchors.horizontalCenter: parent.horizontalCenter
+                visible: chosen.it.editable === true && (chosen.it.lineWidth ?? 0) > 0
+                current: chosen.it.lineWidth ?? 0
+                ink: chosen.it.color ?? Theme.ink
+                onChosen: width => pdf.setSelectedLineWidth(width)
             }
             Row {
                 anchors.horizontalCenter: parent.horizontalCenter

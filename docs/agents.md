@@ -194,7 +194,7 @@ ournotes-cli annotate ABCD2345 --quote "attention is all" --comment "key idea" -
 ournotes-cli annotate ABCD2345 --quote "Theorem 2" --type underline --page 4
 ournotes-cli annotate ABCD2345 --type note --quote "Theorem 2" --comment "check the proof"
 ournotes-cli annotate ABCD2345 --type text --page 1 --at 72,700 --comment "Read for week 3"
-ournotes-cli annotation ANNO2345 --comment "..." --tags "exam"   # change one; --color, --rect
+ournotes-cli annotation ANNO2345 --comment "..." --tags "exam"   # change one; --color, --line-width, --rect
 ournotes-cli note-from-annotations ABCD2345        # a note quoting them, under the item
 ournotes-cli export-pdf ABCD2345 -o annotated.pdf  # a copy of the PDF with them in it
 ```

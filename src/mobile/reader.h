@@ -74,7 +74,7 @@ class Reader : public QObject {
     Q_PROPERTY(Tool tool READ tool WRITE setTool NOTIFY toolChanged)
     Q_PROPERTY(QString color READ color WRITE setColor NOTIFY colorChanged)
     Q_PROPERTY(QStringList colors READ colors CONSTANT)
-    Q_PROPERTY(qreal strokeWidth READ strokeWidth WRITE setStrokeWidth NOTIFY colorChanged)  // of the pen
+    Q_PROPERTY(qreal strokeWidth READ strokeWidth WRITE setStrokeWidth NOTIFY colorChanged)  // of a new line, drawn or under words
     Q_PROPERTY(bool canUndo READ canUndo NOTIFY undoChanged)
     Q_PROPERTY(bool canRedo READ canRedo NOTIFY undoChanged)
     Q_PROPERTY(QString selectedKey READ selectedKey NOTIFY selectedChanged)
@@ -180,7 +180,7 @@ public:
     Q_INVOKABLE void extendSelection(qreal x, qreal y);  // from that word on, either way, as far as there
     Q_INVOKABLE void moveSelectionEnd(bool first, qreal x, qreal y);
     const QPolygonF& stroke() const { return stroke_; }
-    qreal strokeWidth() const;  // of a new line, in points
+    qreal strokeWidth() const;  // of a new line (schema::kLineWidths)
     void setStrokeWidth(qreal width);
 
     // --- the selected text, the selected annotation -------------------------------------------
@@ -195,6 +195,7 @@ public:
     QRectF selectedFrame() const;
     Q_INVOKABLE void select(const QString& key);
     Q_INVOKABLE void setSelectedColor(const QString& color);
+    Q_INVOKABLE void setSelectedLineWidth(qreal width);
     Q_INVOKABLE void setComment(const QString& key, const QString& text);
     Q_INVOKABLE void removeAnnotation(const QString& key);
     // Text on the page: fontSize 0, as large as the last one in this PDF or as the page's own text

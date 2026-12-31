@@ -35,7 +35,10 @@ Windows, with an app for Android, iPhone and iPad to read, annotate, write notes
   two pages is highlighted or underlined on both as one annotation, as Zotero keeps it
   (across more pages: one for each two).
   Annotation tools: highlight, underline, sticky note, text box, area (image), ink,
-  eraser and picture, eight colours, comments, move/resize. A click on an annotation selects it (Delete
+  eraser and picture, eight colours, comments, move/resize. Underlines, areas and drawings are thin,
+  medium or thick: the button beside the colour says how the next are drawn, *Line Width* in the menu
+  of one changes it (on a phone: a second tap on the pen or the underline tool, and below the colours of
+  the one that is chosen); exported PDFs have them as thick. A click on an annotation selects it (Delete
   deletes it); a comment shows over the page while the mouse rests on its annotation and is
   edited right there after a click on the annotation selected (or on its badge), with `$…$`
   formulas as in notes. An area is selected and moved by its line, and resized by the handles on

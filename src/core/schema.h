@@ -16,6 +16,23 @@ struct Color {
 };
 extern const std::vector<Color> kAnnotationColors;
 
+// How thick the lines are that mark something on a page: of a drawing, of an area, under words. Kept in
+// annotationPosition's "width": of a drawing in points, as in Zotero; the others are thinner or thicker in
+// the same proportion, and the usual width is not written there.
+struct LineWidth {
+    const char* name;   // for people
+    const char* value;  // in the settings and on the command line
+    double width;
+};
+extern const std::vector<LineWidth> kLineWidths;  // thin, medium, thick
+constexpr double kUsualLineWidth = 2;
+
+bool hasLine(const Json& annotation);  // a drawing, an area (not a picture) or an underline
+double lineWidthOf(const Json& annotation);
+void setLineWidth(Json* annotation, double width);  // of one that has a line, with its position there
+double lineWidthNamed(const std::string& value);  // 0: there is none of that name
+const LineWidth& lineWidthNearest(double width);
+
 extern const char* const kLinkModes[];  // imported_file, imported_url, linked_file, linked_url, embedded_image
 
 bool isRegularType(const std::string& itemType);

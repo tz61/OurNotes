@@ -42,7 +42,7 @@ struct Args {
             "--target",   "--user",    "--password", "--style", "--pages",      "--add",       "--remove",
             "--parent",   "--to",      "--to-library", "--into", "--title",     "--tag",       "--position",
             "--type",     "--page",    "--quote",   "--at",     "--rect",       "--ink",       "--color",
-            "--comment",  "--tags",    "--font-size", "--zoom", "--limit",      "--name",      "--width",
+            "--comment",  "--tags",    "--font-size", "--line-width", "--zoom", "--limit",      "--name",      "--width",
             "--dpi",      "--margin",  "--height",  "--caption", "--from",      "--http",      "--server",
             "--fit",      "--most",   "--days",    "--links",
             "--in",       "--offset",  "--section", "--source", "--old",

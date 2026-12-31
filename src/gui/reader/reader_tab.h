@@ -115,6 +115,8 @@ private:
     bool forwardUndoToText(bool undo);
     void useColor(const QString& color);  // for the annotations made from now on
     void updatePalette();
+    void useLineWidth(double width);
+    void updateLineWidth();
 
     int64_t libraryId_;
     QString key_;
@@ -142,6 +144,7 @@ private:
     QLabel* zoomLabel_;
     SearchField* find_;
     QLabel* findStatus_;
+    QToolButton* widthButton_ = nullptr;  // how thick lines are drawn
     QToolButton* colorButton_;
     QToolButton* paletteButton_ = nullptr;  // the colours of Q, W and E
     QMenu* paletteMenus_[3] = {};

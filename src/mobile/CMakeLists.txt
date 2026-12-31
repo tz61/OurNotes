@@ -54,6 +54,7 @@ qt_add_qml_module(ournotes_mobile
         qml/Main.qml
         qml/LanguageSheet.qml
         qml/VoiceSheet.qml
+        qml/Widths.qml
         qml/LibraryPage.qml
         qml/LibraryPanel.qml
         qml/LinkCard.qml

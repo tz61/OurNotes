@@ -580,6 +580,100 @@ TEST_CASE("reader: a comment's sign is beside its line; a tap on it chooses what
     CHECK((rig.reader->selectedKey() == qs(hello) || rig.reader->selectedKey() == qs(our)));
 }
 
+TEST_CASE("reader: lines in three widths: of the pen, under words, and of what is chosen")
+{
+    Rig rig;
+    std::string pdf;
+    rig.addPaper("Paper", 0, &pdf);
+    auto area = jstr(rig.lib.createItem(rig.library, Json{{"itemType", "annotation"}, {"parentItem", pdf}, {"annotationType", "image"},
+        {"annotationText", ""}, {"annotationComment", ""}, {"annotationColor", "#ff0000"}, {"annotationPageLabel", "1"},
+        {"annotationSortIndex", "00000|000000|00000"}, {"annotationPosition", Json{{"pageIndex", 0}, {"rects", Json::array({Json::array({100, 500, 200, 600})})}}}}), "key");
+    rig.openPdf(pdf);
+    // the red down a column of the page, in points
+    auto thick = [&](double x, double from, double to) {
+        auto image = page1(rig.reader);
+        const double k = image.width() / 612.0;
+        double n = 0;
+        for (int y = int(from * k); y < int(to * k); ++y) {
+            QColor c = image.pixelColor(int(x * k), y);
+            n += (c.red() - std::min(c.green(), c.blue())) / 255.0;
+        }
+        return n / k;
+    };
+    const double usual = thick(150, 180, 204);
+    CHECK(usual > 1);
+
+    // the pen's and the underline's, from what opens with a second tap on the tool
+    auto widthOf = [&](const char* type) {
+        double w = 0;
+        for (auto& a : rig.annotations(pdf))
+            if (jstr(a, "annotationType") == type)
+                w = a["annotationPosition"].value("width", 0.0);
+        return w;
+    };
+    CHECK(rig.reader->strokeWidth() == 2);
+    auto touchWidth = [&](const char* row, const char* width) {
+        QQuickItem* one = nullptr;
+        for (auto* item : rig.find(row)->childItems())
+            if (item->objectName() == width)
+                one = item;
+        REQUIRE(one);
+        rig.touch(rig.middle(one));
+    };
+    auto choose = [&](const char* tool, const char* row, const char* width) {
+        rig.touch(tool);
+        if (!rig.find("colors")->property("shown").toBool())
+            rig.touch(tool);
+        REQUIRE(QTest::qWaitFor([&] { return rig.find("colors")->property("shown").toBool() && rig.find(row)->isVisible(); }));
+        QTest::qWait(250);
+        rig.shot("widths");
+        touchWidth(row, width);
+        QTest::qWait(250);
+        CHECK_FALSE(rig.find("colors")->property("shown").toBool());
+    };
+    choose("tool-ink", "strokeWidths", "width-4");
+    CHECK(rig.reader->strokeWidth() == 4);
+    rig.drag(rig.at(250, 400), rig.at(350, 400));
+    CHECK(widthOf("ink") == 4);
+    choose("tool-underline", "strokeWidths", "width-1");
+    rig.reader->setTool(Reader::Select);
+    rig.reader->selectWord(90, 85);
+    rig.reader->markSelection(true);
+    CHECK(widthOf("underline") == 1);
+    // what the four widths of before left in the settings: the nearest
+    gui::AppContext::get().config().set("/mobile/penWidth", 8.0);
+    CHECK(rig.reader->strokeWidth() == 4);
+
+    // an area from the computer, chosen: thick and thin, and back
+    rig.reader->select(qs(area));
+    REQUIRE(QTest::qWaitFor([&] { return rig.find("chosenWidths")->isVisible(); }));
+    QTest::qWait(300);
+    CHECK(rig.find("chosenWidths")->property("current").toReal() == 2);
+    rig.shot("chosen-widths");
+    touchWidth("chosenWidths", "width-4");
+    QTest::qWait(100);
+    CHECK(widthOf("image") == 4);
+    CHECK(rig.find("chosenWidths")->property("current").toReal() == 4);
+    CHECK(thick(150, 180, 204) == doctest::Approx(usual * 2).epsilon(0.1));
+    rig.shot("chosen-thick");
+    touchWidth("chosenWidths", "width-1");
+    QTest::qWait(100);
+    CHECK(thick(150, 180, 204) < usual * 0.8);
+    rig.reader->undo();
+    rig.reader->undo();
+    CHECK(widthOf("image") == 0);
+    // a highlight has none to choose
+    rig.reader->select("");
+    rig.reader->selectWord(90, 125);
+    rig.reader->markSelection(false);
+    for (auto& a : rig.annotations(pdf))
+        if (jstr(a, "annotationType") == "highlight")
+            rig.reader->select(gui::jqs(a, "key"));
+    QTest::qWait(300);
+    CHECK(rig.reader->selected()["lineWidth"].toReal() == 0);
+    CHECK_FALSE(rig.find("chosenWidths")->isVisible());
+}
+
 TEST_CASE("reader: an area is chosen and moved by its line; inside it the page is scrolled, its words held, its marks tapped")
 {
     Rig rig;

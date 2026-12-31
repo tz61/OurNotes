@@ -37,6 +37,7 @@
 #include <utility>
 
 #include "core/schema.h"
+#include "gui/reader/line_widths.h"
 #include "gui/app_context.h"
 #include "gui/common.h"
 #include "gui/icons.h"
@@ -491,6 +492,16 @@ void ReaderTab::buildToolbar()
     colorButton_->setIcon(colorIcon(color, 18));
     colorButton_->setEnabled(editable_);
     tb->addWidget(colorButton_);
+    widthButton_ = new QToolButton(tb);
+    widthButton_->setObjectName("lineWidth");
+    widthButton_->setPopupMode(QToolButton::InstantPopup);
+    widthButton_->setEnabled(editable_);
+    widthButton_->setMenu(addLineWidths(new QMenu(widthButton_), schema::kUsualLineWidth, this, [this](double width) { useLineWidth(width); }));
+    auto width = AppContext::get().config().get("/reader/lineWidth", "medium");
+    if (double w = width.is_string() ? schema::lineWidthNamed(width.get<std::string>()) : 0)
+        view_->setLineWidth(w);
+    updateLineWidth();
+    tb->addWidget(widthButton_);
     // Q, W and E: three colours of one's own, the same in every PDF, chosen here
     paletteButton_ = new QToolButton(tb);
     paletteButton_->setObjectName("colorPalette");
@@ -527,6 +538,7 @@ void ReaderTab::buildToolbar()
     updatePalette();
     connect(&AppContext::get(), &AppContext::annotationPaletteChanged, this, &ReaderTab::updatePalette);
     connect(&AppContext::get(), &AppContext::appearanceChanged, this, &ReaderTab::updatePalette);  // the gear's ink
+    connect(&AppContext::get(), &AppContext::appearanceChanged, this, &ReaderTab::updateLineWidth);
     connect(view_, &PdfView::paletteColorRequested, this,
             [this](int i) { useColor(annotationPalette().value(i)); });
 
@@ -650,6 +662,21 @@ void ReaderTab::useColor(const QString& color)
     view_->setColor(color);
     colorButton_->setIcon(colorIcon(color, 18));
     AppContext::get().config().set("/reader/color", ss(color));
+}
+
+void ReaderTab::useLineWidth(double width)
+{
+    view_->setLineWidth(width);
+    AppContext::get().config().set("/reader/lineWidth", schema::lineWidthNearest(width).value);
+    updateLineWidth();
+}
+
+void ReaderTab::updateLineWidth()
+{
+    const double width = view_->lineWidth();
+    widthButton_->setIcon(lineWidthIcon(width, 18));
+    widthButton_->setToolTip(tr("Line width of underlines, areas and drawings: %1").arg(tr(schema::lineWidthNearest(width).name).toLower()));
+    checkLineWidth(widthButton_->menu(), width);
 }
 
 void ReaderTab::updatePalette()

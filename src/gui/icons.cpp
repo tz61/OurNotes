@@ -274,6 +274,24 @@ QIcon colorIcon(const QString& color, int size, bool round)
     return icon = QIcon(pm);
 }
 
+QIcon lineWidthIcon(double width, int size)
+{
+    const QColor ink = QApplication::palette().color(QPalette::WindowText);
+    static auto& made = *new QHash<QString, QIcon>;  // (each annotation's card has three)
+    QIcon& icon = made[QString("%1 %2 %3").arg(ink.name()).arg(width).arg(size)];
+    if (!icon.isNull())
+        return icon;
+    QPixmap pm(size * 3, size * 3);
+    pm.setDevicePixelRatio(3);
+    pm.fill(Qt::transparent);
+    QPainter p(&pm);
+    p.setRenderHint(QPainter::Antialiasing);
+    p.setPen(QPen(ink, width * size / 18.0 + 0.2, Qt::SolidLine, Qt::RoundCap));
+    p.drawLine(QPointF(size * 0.2, size * 0.68), QPointF(size * 0.8, size * 0.32));
+    p.end();
+    return icon = QIcon(pm);
+}
+
 QIcon paletteIcon(const QStringList& colors, int size)
 {
     QPixmap pm(size * 3, size * 3);

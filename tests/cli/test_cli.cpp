@@ -664,6 +664,23 @@ TEST_CASE("cli: annotations made on a PDF and changed; a note of them; the PDF w
     CHECK(cli.run({"annotation", note, "--at", "30,30"}).first == 0);
     CHECK(cli.run({"annotation", hlKey, "--rect", "1,1,50,50"}).first == 1);  // a highlight stays on its words
     CHECK(cli.run({"annotation", area, "--font-size", "12"}).first == 1);
+    // how thick a line is: as said, or as the setting has it
+    CHECK(cli.run({"annotation", area, "--line-width", "thick"}).first == 0);
+    CHECK((*lib.item(mine, area))["annotationPosition"]["width"] == 4);
+    CHECK((*lib.item(mine, area))["annotationPosition"]["rects"][0][0] == 100.0);
+    CHECK(cli.run({"annotation", area, "--line-width", "medium"}).first == 0);
+    CHECK_FALSE((*lib.item(mine, area))["annotationPosition"].contains("width"));
+    CHECK(cli.run({"annotation", area, "--line-width", "3"}).first == 1);
+    CHECK(cli.run({"annotation", hlKey, "--line-width", "thin"}).first == 1);  // a highlight has none
+    CHECK(cli.run({"annotate", paper, "--quote", "second line", "--line-width", "thin"}).first == 1);
+    CHECK(cli.run({"config", "line-width", "thin"}).first == 0);
+    auto line = trim(cli.run({"annotate", paper, "--quote", "second line", "--type", "underline"}).second);
+    CHECK((*lib.item(mine, line))["annotationPosition"]["width"] == 1);
+    auto thick = trim(cli.run({"annotate", paper, "--type", "ink", "--ink", "100,400 150,420", "--line-width", "thick"}).second);
+    CHECK((*lib.item(mine, thick))["annotationPosition"]["width"] == 4);
+    CHECK(cli.run({"config", "line-width", "medium"}).first == 0);
+    CHECK(cli.run({"delete", line, "--yes"}).first == 0);
+    CHECK(cli.run({"delete", thick, "--yes"}).first == 0);
 
     // a note quoting them, under the paper; and the same added to a note
     auto noteKey = trim(cli.run({"note-from-annotations", paper}).second);
@@ -1961,6 +1978,18 @@ TEST_CASE("cli: mcp: a part of a note changed, several marks at once, and whose 
         CHECK(jstr(a, "createdBy") == "Claude");
         CHECK(marks.find(jstr(a, "key")) != std::string::npos);
     }
+    auto framed = [&] {
+        for (auto& a : lib.annotations(mine, pdf))
+            if (jstr(a, "annotationType") == "image")
+                return a;
+        return Json();
+    };
+    one("edit_annotation", Json{{"key", jstr(framed(), "key")}, {"line", "thick"}});
+    CHECK(framed()["annotationPosition"]["width"] == 4);
+    CHECK(one("get_annotations", Json{{"key", paper}}).find("\"line\":\"thick\"") != std::string::npos);
+    auto lined = one("annotate_pdf", Json{{"key", paper}, {"marks", Json::array({Json{{"quote", "Hello"}, {"type", "underline"}, {"line", "thin"}}})}});
+    CHECK((*lib.item(mine, trim(lined).substr(0, 8)))["annotationPosition"]["width"] == 1);
+    lib.eraseItems(mine, {trim(lined).substr(0, 8)});
     one("annotate_pdf", Json{{"key", paper}, {"marks", Json::array({Json{{"quote", "nowhere"}}})}}, true);
     one("annotate_pdf", Json{{"key", paper}, {"marks", Json::array({"x"})}}, true);
     // the user's own is not deleted with them, unless that is said

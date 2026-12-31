@@ -1026,6 +1026,7 @@ const std::vector<Tool>& tools()
                              {"page", prop("integer", "The page to look on; an area's page")},
                              {"area", Json{{"type", "array"}, {"items", Json{{"type", "number"}}}, {"minItems", 4}, {"maxItems", 4}, {"description", kArea}}},
                              {"color", prop("string", "yellow (default), red, green, blue, purple, magenta, orange, gray, or #rrggbb")},
+                             {"line", choice({"thin", "medium", "thick"}, "The line of an underline or an area")},
                              {"comment", prop("string", "A comment on it")},
                              {"marks", Json{{"type", "array"},
                                             {"items", Json{{"type", "object"},
@@ -1034,6 +1035,7 @@ const std::vector<Tool>& tools()
                                                                                {"page", prop("integer", "The page to look on; an area's page")},
                                                                                {"area", Json{{"type", "array"}, {"items", Json{{"type", "number"}}}, {"description", kArea}}},
                                                                                {"color", prop("string", "As above")},
+                                                                               {"line", choice({"thin", "medium", "thick"}, "As above")},
                                                                                {"comment", prop("string", "A comment on it")}}}}},
                                             {"description", "Several marks in this PDF, each with its own quote (or area), type, page, color and comment"}}}},
                             {"key"}),
@@ -1053,6 +1055,10 @@ const std::vector<Tool>& tools()
                                      one["rect"] = areaText(m, true);
                                  }
                                  one.erase("area");
+                                 if (one.contains("line")) {
+                                     one["line-width"] = one["line"];
+                                     one.erase("line");
+                                 }
                                  marks.push_back(std::move(one));
                              }
                              l.option("--marks", compact(marks));
@@ -1070,18 +1076,20 @@ const std::vector<Tool>& tools()
                          }
                          l.option("--page", number(a, "page"));
                          l.option("--color", text(a, "color"));
+                         l.option("--line-width", text(a, "line"));
                          l.option("--comment", text(a, "comment"));
                          l.positionals = {text(a, "key", true)};
                          return l.words("annotate");
                      }, {}});
         t.push_back({"edit_annotation", "Change an annotation",
                      "Changes the comment or the colour of an annotation in a PDF (a highlight, an underline, a "
-                     "note...; its key from get_annotations), or how large the text of a text box is. What is not "
-                     "given stays; an empty comment takes the comment away.",
+                     "note...; its key from get_annotations), how large the text of a text box is, or how thick the line of "
+                     "an underline, an area or a drawing. What is not given stays; an empty comment takes the comment away.",
                      schema({{"key", prop("string", "The annotation's key")},
                              {"comment", prop("string", "The new comment, whole")},
                              {"color", prop("string", "yellow, red, green, blue, purple, magenta, orange, gray, or #rrggbb")},
-                             {"text_size", prop("number", "Of a text box (type text): its text's size in points; the box with it")}},
+                             {"text_size", prop("number", "Of a text box (type text): its text's size in points; the box with it")},
+                             {"line", choice({"thin", "medium", "thick"}, "Of an underline, an area or a drawing: how thick its line is")}},
                             {"key"}),
                      true, true, false,
                      [](const Json& a) {
@@ -1093,8 +1101,9 @@ const std::vector<Tool>& tools()
                          }
                          if (a.contains("text_size") && !a["text_size"].is_null())
                              l.option("--font-size", a["text_size"].is_string() ? text(a, "text_size") : a["text_size"].dump());
+                         l.option("--line-width", text(a, "line"));
                          if (l.options.empty())
-                             throw ToolError("give a comment, a color or a text size");
+                             throw ToolError("give a comment, a color, a text size or a line");
                          l.positionals = {text(a, "key", true)};
                          return l.words("annotation");
                      }, {}});

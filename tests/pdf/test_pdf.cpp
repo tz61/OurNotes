@@ -120,6 +120,55 @@ TEST_CASE("export annotations and read them back")
     CHECK(maxDiff <= 8);
 }
 
+TEST_CASE("lines are exported and drawn as thick as they are")
+{
+    TempDir tmp;
+    auto file = tmp.path / "sample.pdf";
+    writeSamplePdf(file);
+    auto doc = Document::open(file);
+    auto words = doc->pageToPdf(0, doc->text(0).rectsOf(0, 10)[0]);  // "Hello World"
+    // the red in a column of the page, in points: at x, from one y to the other
+    auto thick = [&](const fs::path& png, float x, float from, float to) {
+        auto image = Document::open(png)->render(0, 4);  // (a picture's page is as large as its resolution says)
+        const double k = image.width / 612.0;
+        double n = 0;
+        for (int y = int(from * k); y < int(to * k); ++y) {
+            auto* p = &image.pixels[y * image.stride + int(x * k) * 3];
+            n += (p[0] - std::min(p[1], p[2])) / 255.0;
+        }
+        return n / k;
+    };
+    double area[3], under[3], usual[2];
+    int i = 0;
+    for (int width : {1, 2, 4, 0}) {  // (0: not said)
+        auto position = [&](const Rect& r) {
+            Json pos{{"pageIndex", 0}, {"rects", Json::array({{r.x0, r.y0, r.x1, r.y1}})}};
+            if (width)
+                pos["width"] = width;
+            return pos;
+        };
+        std::vector<Json> all{Json{{"annotationType", "image"}, {"annotationColor", "#ff0000"}, {"annotationPosition", position({100, 500, 200, 600})}},
+                              Json{{"annotationType", "underline"}, {"annotationColor", "#ff0000"}, {"annotationPosition", position(words)}}};
+        auto out = tmp.path / "out.pdf", png = tmp.path / "out.png";
+        doc->exportWithAnnotations(out, all);
+        auto exported = Document::open(out);
+        CHECK(exported->embeddedAnnotations().size() == 2);
+        exported->renderPng(0, 4, {}, {}, true, png);
+        const double a = thick(png, 150, 186, 198), u = thick(png, 103, 86, 106);
+        (width ? area[i] : usual[0]) = a;
+        (width ? under[i] : usual[1]) = u;
+        ++i;
+    }
+    CHECK(under[1] > 0.8);
+    CHECK(area[0] == doctest::Approx(1).epsilon(0.1));
+    CHECK(area[1] == doctest::Approx(2).epsilon(0.1));
+    CHECK(area[2] == doctest::Approx(4).epsilon(0.1));
+    CHECK(under[0] == doctest::Approx(under[1] / 2).epsilon(0.15));
+    CHECK(under[2] == doctest::Approx(under[1] * 2).epsilon(0.15));
+    CHECK(usual[0] == doctest::Approx(area[1]));
+    CHECK(usual[1] == doctest::Approx(under[1]));
+}
+
 TEST_CASE("sort index format")
 {
     CHECK(sortIndex(3, 904, 257.8f) == "00003|000904|00257");

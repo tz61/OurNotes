@@ -19,7 +19,7 @@
 #include "core/hash.h"
 #include "core/schema.h"
 #include "gui/app_context.h"
-#include "gui/area_frame.h"
+#include "gui/annotation_lines.h"
 #include "gui/common.h"
 #include "gui/comment_sign.h"
 #include "gui/math_text.h"
@@ -548,7 +548,7 @@ void Reader::setColor(const QString& color)
 qreal Reader::strokeWidth() const
 {
     auto w = AppContext::get().config().get("/mobile/penWidth", 2.0);
-    return w.is_number() ? std::clamp(w.get<double>(), 0.5, 20.0) : 2;
+    return schema::lineWidthNearest(w.is_number() ? w.get<double>() : schema::kUsualLineWidth).width;
 }
 
 void Reader::setStrokeWidth(qreal width)
@@ -763,8 +763,7 @@ void Reader::paint(QPainter& p, int page, qreal scale)
                     p.fillRect(v, light);
                     p.setCompositionMode(QPainter::CompositionMode_SourceOver);
                 } else {
-                    qreal th = std::max(1.5, v.height() * 0.09);
-                    p.fillRect(QRectF(v.left(), v.bottom() - th, v.width(), th), c);
+                    p.fillRect(gui::underlinePlace(v, a.width), c);
                 }
             }
         } else if (a.type == "note") {
@@ -794,7 +793,7 @@ void Reader::paint(QPainter& p, int page, qreal scale)
             QSizeF s = QSizeF(image.size()).scaled(v.size(), Qt::KeepAspectRatio);
             p.drawImage(QRectF(v.center() - QPointF(s.width() / 2, s.height() / 2), s), image);
         } else if (a.type == "image") {
-            p.setPen(QPen(c, std::max(1.5, 1.5 * scale)));
+            p.setPen(QPen(c, gui::areaLine(a.width, scale)));
             p.setBrush(Qt::NoBrush);
             p.drawRect(at(a.bounds));
         } else if (a.type == "ink") {
@@ -925,7 +924,7 @@ Reader::Ann Reader::view(const Json& data) const
         return it != j.end() && it->is_number() ? it->get<double>() : def;
     };
     v.page = page;
-    v.width = number(pos, "width", 2);
+    v.width = schema::lineWidthOf(data);
     v.fontSize = number(pos, "fontSize", 12);
     auto rects = [&](const char* name, int on) {
         std::vector<QRectF> out;
@@ -1013,7 +1012,7 @@ const Reader::Ann* Reader::annotationAt(int page, QPointF pt, qreal reach) const
             if (!gui::onLine(a.bounds, pt, reach, reach))
                 continue;
             const qreal away = gui::awayFromLine(a.bounds, pt);
-            if (away <= reach / 4)
+            if (away <= std::max(reach / 4, gui::areaLine(a.width, 1) / 2))
                 return &a;
             if (!area || away < nearest) {
                 area = &a;
@@ -1306,7 +1305,8 @@ void Reader::end()
             path.push_back(r3(pp.y));
         }
         auto data = newAnnotation("ink", dragPage_, 0, top);
-        data["annotationPosition"] = Json{{"pageIndex", dragPage_}, {"width", strokeWidth()}, {"paths", Json::array({path})}};
+        data["annotationPosition"] = Json{{"pageIndex", dragPage_}, {"paths", Json::array({path})}};
+        schema::setLineWidth(&data, strokeWidth());
         edit(std::nullopt, data);
         emit strokeChanged();
         break;
@@ -1564,6 +1564,8 @@ void Reader::mark(const Selection& s, bool underline, const QString& color)
         data["annotationColor"] = ss(color);
     data["annotationText"] = text.textOf(s.from, s.to);
     data["annotationPosition"] = position(s.page, rects);
+    if (underline)
+        schema::setLineWidth(&data, strokeWidth());
     edit(std::nullopt, data);
 }
 
@@ -1614,6 +1616,7 @@ QVariantMap Reader::selected() const
             {"text", jqs(a->data, "annotationText")},
             {"picture", a->picture},
             {"textSize", a->type == "text" ? a->fontSize : 0},
+            {"lineWidth", schema::hasLine(a->data) ? a->width : 0},
             {"editable", editable_ && !a->external},
             {"resizable", box && editable_ && !a->external}};
 }
@@ -1631,6 +1634,18 @@ void Reader::setSelectedColor(const QString& color)
         return;
     Json before = a->data, after = before;
     after["annotationColor"] = ss(color);
+    ++group_;
+    if (after != before)
+        edit(before, after);
+}
+
+void Reader::setSelectedLineWidth(qreal width)
+{
+    auto* a = ann(selected_);
+    if (!a || a->external || !schema::hasLine(a->data))
+        return;
+    Json before = a->data, after = before;
+    schema::setLineWidth(&after, width);
     ++group_;
     if (after != before)
         edit(before, after);
