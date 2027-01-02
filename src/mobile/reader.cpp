@@ -1038,8 +1038,11 @@ const Reader::Ann* Reader::annotationAt(int page, QPointF pt, qreal reach) const
     qreal nearest = 0;
     for (auto it = anns_.rbegin(); it != anns_.rend(); ++it) {
         auto& a = *it;
+        // (an underline by its line, as near as a finger comes; the words over it are the page's)
         auto on = [&](const std::vector<QRectF>& rects) {
-            return std::any_of(rects.begin(), rects.end(), [&](const QRectF& r) { return r.contains(pt); });
+            return std::any_of(rects.begin(), rects.end(), [&](const QRectF& r) {
+                return a.type == "underline" ? gui::onUnderline(r, pt, a.width, reach) : r.contains(pt);
+            });
         };
         if (a.page == page - 1 && !text && on(a.nextRects))
             text = &a;

@@ -920,6 +920,112 @@ TEST_CASE("pdf view: only an area's line is its own; inside it the page's text a
     CHECK(view.selectedAnnotation() == "AREABOX1");
 }
 
+TEST_CASE("pdf view: an underline is clicked on its line; the words over it are selected as any")
+{
+    app();
+    TempDir tmp;
+    auto file = tmp.path / "sample.pdf";
+    writeSamplePdf(file);
+    PdfView view;
+    view.resize(800, 1000);
+    view.open(file);
+    view.show();
+    QApplication::processEvents();
+    std::vector<Json> made;
+    QObject::connect(&view, &PdfView::annotationCreated, [&](const Json& d) { made.push_back(d); });
+    view.setTool(ReaderTool::Underline);
+    drag(view.viewport(), charCenter(view, 0), charCenter(view, 10));  // "Hello World"
+    REQUIRE(made.size() == 1);
+    auto underline = made[0];
+    underline["annotationComment"] = "a greeting";
+    const auto key = qs(jstr(underline, "key"));
+    view.setTool(ReaderTool::Select);
+    auto cursorAt = [&](QPointF pos) {
+        QTest::mouseMove(view.viewport(), pos.toPoint());
+        return view.viewport()->cursor().shape();
+    };
+    auto click = [&](QPointF pos) {
+        QTest::mouseClick(view.viewport(), Qt::LeftButton, {}, pos.toPoint());
+        return view.selectedAnnotation();
+    };
+    for (double width : {1.0, 2.0, 4.0}) {
+        CAPTURE(width);
+        schema::setLineWidth(&underline, width);
+        view.setAnnotations({underline});
+        view.selectAnnotation("", false);
+        // where its line is drawn (view pixels), under the fifth letter
+        auto r = underline["annotationPosition"]["rects"][0];
+        const double foot = view.pageToViewport(0, {0, 792 - r[1].get<double>()}).y();
+        const double high = foot - view.pageToViewport(0, {0, 792 - r[3].get<double>()}).y();
+        const QPointF letter = charCenter(view, 4), line(letter.x(), foot - high * 0.045);
+
+        // the words: selected by a drag, by two clicks, and from low in them, just over the line
+        CHECK(cursorAt(letter) == Qt::IBeamCursor);
+        CHECK(click(letter).isEmpty());
+        drag(view.viewport(), charCenter(view, 2), charCenter(view, 8));
+        CHECK(view.selectedText() == "llo Wor");
+        drag(view.viewport(), charCenter(view, 2) + QPointF(0, high * 0.15), charCenter(view, 8));
+        CHECK(view.selectedText() == "llo Wor");
+        CHECK(view.selectedAnnotation().isEmpty());
+        QTest::mouseDClick(view.viewport(), Qt::LeftButton, {}, letter.toPoint());
+        QTest::mouseRelease(view.viewport(), Qt::LeftButton, {}, letter.toPoint());
+        CHECK(view.selectedText().trimmed() == "Hello");
+
+        // the line: a pixel or two off it too; the line of text below is none of it
+        CHECK(click(line + QPointF(0, high)).isEmpty());
+        CHECK(cursorAt(line) == Qt::PointingHandCursor);
+        for (double off : {0.0, -2.0, 2.0}) {
+            CAPTURE(off);
+            view.selectAnnotation("", false);
+            CHECK(click(line + QPointF(0, off)) == key);
+        }
+        CHECK(!view.hasTextSelection());
+        // again: its comment is edited
+        CHECK(click(line) == key);
+        CHECK(view.commentBubble()->isEditing());
+        QTest::keyClick(view.commentBubble()->editor(), Qt::Key_Escape);
+    }
+
+    // its comment is shown over the words as well
+    view.selectAnnotation("", false);
+    QTest::mouseMove(view.viewport(), view.pageToViewport(0, {300, 400}).toPoint());
+    CHECK(QTest::qWaitFor([&] { return !view.commentBubble()->isVisible(); }, 2000));
+    QTest::mouseMove(view.viewport(), charCenter(view, 4).toPoint());
+    CHECK(QTest::qWaitFor([&] { return view.commentBubble()->isVisible(); }, 2000));
+
+    // the same words highlighted afterwards: each is clicked where it is
+    Json highlight = underline;
+    highlight["key"] = "HIGHLIT1";
+    highlight["annotationType"] = "highlight";
+    highlight["annotationComment"] = "";
+    view.setAnnotations({underline, highlight});
+    auto r = underline["annotationPosition"]["rects"][0];
+    const double foot = view.pageToViewport(0, {0, 792 - r[1].get<double>()}).y();
+    CHECK(click(charCenter(view, 4)) == "HIGHLIT1");
+    CHECK(click(QPointF(charCenter(view, 4).x(), foot - 1)) == key);
+
+    // its menu: from the words while none are selected, else what is selected is meant
+    view.setAnnotations({underline});
+    auto menuAt = [&](QPointF where) {
+        bool its = false;
+        QTimer::singleShot(0, [&] {
+            auto* menu = qobject_cast<QMenu*>(QApplication::activePopupWidget());
+            REQUIRE(menu);
+            its = menu->findChild<QMenu*>("lineWidths");
+            menu->close();
+        });
+        QContextMenuEvent e(QContextMenuEvent::Mouse, where.toPoint(), view.viewport()->mapToGlobal(where.toPoint()));
+        QApplication::sendEvent(view.viewport(), &e);
+        return its;
+    };
+    click(view.pageToViewport(0, {300, 400}));
+    CHECK(menuAt(charCenter(view, 4)));
+    drag(view.viewport(), charCenter(view, 2), charCenter(view, 8));
+    REQUIRE(view.hasTextSelection());
+    CHECK_FALSE(menuAt(charCenter(view, 4)));
+    CHECK(view.hasTextSelection());
+}
+
 TEST_CASE("pdf view: a text box holds its text, stays on the page, and is taken hold of beside it")
 {
     app();

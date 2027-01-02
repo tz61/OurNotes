@@ -674,6 +674,38 @@ TEST_CASE("reader: lines in three widths: of the pen, under words, and of what i
     CHECK_FALSE(rig.find("chosenWidths")->isVisible());
 }
 
+TEST_CASE("reader: an underline is tapped at its line, near in; the words over it are held as any")
+{
+    Rig rig;
+    std::string pdf;
+    rig.addPaper("Paper", 0, &pdf);
+    rig.openPdf(pdf);
+    rig.reader->selectWord(90, 85);
+    rig.reader->markSelection(true);
+    REQUIRE(rig.annotations(pdf).size() == 1);
+    const auto key = gui::jqs(rig.annotations(pdf)[0], "key");
+    rig.reader->select("");
+    const double foot = 792 - rig.annotations(pdf)[0]["annotationPosition"]["rects"][0][1].get<double>();
+    auto tap = [&](qreal x, qreal y) {
+        rig.reader->select("");
+        rig.touch(rig.at(x, y));
+        QTest::qWait(400);  // (not two taps)
+        return rig.reader->selectedKey();
+    };
+    CHECK(tap(95, foot) == key);
+    // all of the page in sight, the words are as high as a finger is wide; larger, they are beside the line
+    QMetaObject::invokeMethod(rig.view(), "zoomAt", Q_ARG(QVariant, 50), Q_ARG(QVariant, 100), Q_ARG(QVariant, 2.0));
+    QTest::qWait(300);
+    CHECK(tap(95, 79) == "");
+    CHECK(tap(95, foot + 3) == key);
+    rig.reader->select("");
+    QPoint word = rig.at(95, 84);
+    QTest::touchEvent(rig.window, rig.finger).press(++touchId, word, rig.window);
+    CHECK(QTest::qWaitFor([&] { return rig.reader->hasSelection(); }));
+    QTest::touchEvent(rig.window, rig.finger).release(touchId, word, rig.window);
+    CHECK(rig.reader->selectedText() == "Hello");
+}
+
 TEST_CASE("reader: an area is chosen and moved by its line; inside it the page is scrolled, its words held, its marks tapped")
 {
     Rig rig;

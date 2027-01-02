@@ -25,6 +25,13 @@ inline QRectF underlinePlace(const QRectF& text, double width)
     return {text.left(), text.bottom() - (usual + thick) / 2, text.width(), thick};
 }
 
+// Whether the line under a text's rectangle is taken hold of there, as far over and under it as `reach`
+// says: the words themselves are the page's, to be selected.
+inline bool onUnderline(const QRectF& text, QPointF pt, double width, double reach)
+{
+    return underlinePlace(text, width).adjusted(0, -reach, 0, reach).contains(pt);
+}
+
 // --- an area is taken hold of by its line alone: what is inside is the page's, its text to be selected
 // and its links and marks to be clicked
 

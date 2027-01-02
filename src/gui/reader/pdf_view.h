@@ -275,7 +275,8 @@ private:
 
     // annotations
     AnnView makeView(const Json& data) const;
-    const AnnView* annotationAt(int page, QPointF pt) const;
+    // An underline is there where its line is; with `words`, all over the text above it too.
+    const AnnView* annotationAt(int page, QPointF pt, bool words = false) const;
     bool hasCommentBadge(const AnnView& a) const;
     QRectF commentBadge(const AnnView& a, const QRectF& bounds) const;  // bounds in page space
     const AnnView* commentBadgeAt(QPointF viewPos) const;

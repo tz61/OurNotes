@@ -1613,18 +1613,26 @@ constexpr double kLineOutside = 6, kLineInside = 4;
 double PdfView::halfLine(const AnnView& a) const { return areaLine(a.width, scale_) / 2; }
 double PdfView::frameGap(const AnnView& a) const { return a.isArea() ? std::max(3.0, halfLine(a) + 1.5) : 3; }
 
-const PdfView::AnnView* PdfView::annotationAt(int page, QPointF pt) const
+const PdfView::AnnView* PdfView::annotationAt(int page, QPointF pt, bool words) const
 {
+    auto on = [&](const AnnView& a, const std::vector<QRectF>& rects) {
+        return std::any_of(rects.begin(), rects.end(), [&](const QRectF& r) {
+            if (a.type != "underline" || words)
+                return r.contains(pt);
+            const QRectF v(r.topLeft() * scale_, r.size() * scale_);
+            return onUnderline(v, pt * scale_, a.width, std::clamp(v.height() * 0.15, 2.0, 4.0));
+        });
+    };
+    // (the line of an underline is there on highlighted words as well, whichever was made first)
+    auto before = [](const AnnView& a, const AnnView* found) { return !found || (a.type == "underline" && found->type == "highlight"); };
     // later annotations are drawn on top: search backwards; prefer point annotations
     const AnnView* found = nullptr;
     const AnnView* area = nullptr;  // one whose line is near: after what is right there
     double nearest = 0;
     for (auto it = anns_.rbegin(); it != anns_.rend(); ++it) {
         auto& a = *it;
-        if (a.page == page - 1 && !found)  // (the rest of text across two pages, on this page)
-            for (auto& r : a.nextRects)
-                if (r.contains(pt))
-                    found = &a;
+        if (a.page == page - 1 && before(a, found) && on(a, a.nextRects))  // (the rest of text across two pages, on this page)
+            found = &a;
         if (a.page != page)
             continue;
         if (a.isArea()) {
@@ -1646,10 +1654,8 @@ const PdfView::AnnView* PdfView::annotationAt(int page, QPointF pt) const
                 for (int i = 1; i < path.size(); ++i)
                     if (distanceToSegment(pt, path[i - 1], path[i]) < a.width + 3)
                         return &a;
-        } else if (!found) {
-            for (auto& r : a.rects)
-                if (r.contains(pt))
-                    found = &a;
+        } else if (before(a, found) && on(a, a.rects)) {
+            found = &a;
         }
     }
     return found ? found : area;
@@ -2243,7 +2249,7 @@ QString PdfView::commentKeyAt(QPointF viewPos) const
         QPointF content = viewPos + scrollOffset();
         int page = pageAt(content, false);
         if (page >= 0)
-            a = annotationAt(page, toPage(page, content));
+            a = annotationAt(page, toPage(page, content), true);
     }
     // a text box shows its text on the page already
     return a && !a->comment.isEmpty() && a->type != "text" ? a->key : QString();
@@ -2916,8 +2922,8 @@ void PdfView::updateCursor(QPointF pos)
                 shape = resizeCursor(edges);
                 break;
             }
-            if (auto* a = annotationAt(page, pt); a && a->type != "highlight" && a->type != "underline") {
-                shape = a->external || !editable_ ? Qt::PointingHandCursor : Qt::SizeAllCursor;
+            if (auto* a = annotationAt(page, pt); a && a->type != "highlight") {
+                shape = a->external || !editable_ || a->type == "underline" ? Qt::PointingHandCursor : Qt::SizeAllCursor;
                 break;
             }
             if (!links_.count(page))
@@ -3301,7 +3307,7 @@ void PdfView::mouseDoubleClickEvent(QMouseEvent* e)
             editTextAnnotation(a->key);
             return;
         }
-        if (a->isArea()) {  // (its line, not the word beside it)
+        if (a->isArea() || a->type == "underline") {  // (its line, not the word beside it)
             pressedAnn_ = a->key;
             pressPos_ = e->position();
             return;
@@ -3491,7 +3497,7 @@ void PdfView::contextMenuEvent(QContextMenuEvent* e)
     auto characterAt = [&](QPointF pt) { return doc_->text(page).hitTest({(float)pt.x(), (float)pt.y()}, true); };
     if (page >= 0) {
         QPointF pt = toPage(page, content);
-        if (auto* a = annotationAt(page, pt)) {
+        if (auto* a = annotationAt(page, pt, !hasTextSelection())) {  // (underlined words: what is selected of them first)
             selectedAnn_ = a->key;
             emit annotationSelected(a->key);
             viewport()->update();
