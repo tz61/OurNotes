@@ -8,6 +8,7 @@ import android.content.IntentFilter;
 import android.media.AudioAttributes;
 import android.media.AudioFocusRequest;
 import android.media.AudioManager;
+import android.os.Build;
 import android.os.Bundle;
 import android.speech.tts.TextToSpeech;
 import android.speech.tts.UtteranceProgressListener;
@@ -46,6 +47,8 @@ public class Voice {
     private final List<Text> waiting = new ArrayList<>();
     private String language = "";
     private boolean reading;
+    private boolean focused;   // the sound is ours alone
+    private Object callsHeard;  // beside music: told of calls (Android 12)
 
     private final BroadcastReceiver unplugged = new BroadcastReceiver() {
         @Override
@@ -162,8 +165,9 @@ public class Voice {
             speech.stop();
     }
 
-    // While it is read the screen stays on, and the sound of other apps waits. A PDF (it has a title)
-    // is read behind other apps as well.
+    // While it is read the screen stays on. Music of another app that is playing plays on beside it; else
+    // the sound is this app's, and what begins later in another one ends the reading. A PDF (it has a
+    // title) is read behind other apps as well.
     public synchronized void use(int use, String title) {
         if (!title.isEmpty())
             ReadingService.show(context, this, use, title);
@@ -172,10 +176,17 @@ public class Voice {
             return;
         reading = on;
         if (on) {
-            audio.requestAudioFocus(focus);
+            focused = !audio.isMusicActive();
+            if (focused)
+                audio.requestAudioFocus(focus);
+            else
+                hearCalls(true);
             context.registerReceiver(unplugged, new IntentFilter(AudioManager.ACTION_AUDIO_BECOMING_NOISY));
         } else {
-            audio.abandonAudioFocusRequest(focus);
+            if (focused)
+                audio.abandonAudioFocusRequest(focus);
+            hearCalls(false);
+            focused = false;
             context.unregisterReceiver(unplugged);
         }
         if (context instanceof Activity) {
@@ -186,6 +197,23 @@ public class Voice {
                 else
                     activity.getWindow().clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
             });
+        }
+    }
+
+    // Without the audio focus nothing tells of a call, which the reading has to wait for
+    private void hearCalls(boolean on) {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.S)
+            return;
+        if (on && callsHeard == null) {
+            AudioManager.OnModeChangedListener heard = mode -> {
+                if (mode != AudioManager.MODE_NORMAL)
+                    tellInterrupted();
+            };
+            audio.addOnModeChangedListener(context.getMainExecutor(), heard);
+            callsHeard = heard;
+        } else if (!on && callsHeard != null) {
+            audio.removeOnModeChangedListener((AudioManager.OnModeChangedListener) callsHeard);
+            callsHeard = null;
         }
     }
 
