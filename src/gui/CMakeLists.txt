@@ -76,6 +76,7 @@ set(OURNOTES_GUI_SOURCES
     x11_size_hints.cpp
     reader/annotation_sidebar.cpp
     reader/comment_bubble.cpp
+    reader/ink_shapes.cpp
     reader/pdf_view.cpp
     reader/read_aloud_bar.cpp
     reader/picture_source.cpp

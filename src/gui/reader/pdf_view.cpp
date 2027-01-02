@@ -40,6 +40,7 @@
 #include "gui/memory.h"
 #include "gui/read_aloud.h"
 #include "gui/reader/comment_bubble.h"
+#include "gui/reader/ink_shapes.h"
 #include "gui/reader/line_widths.h"
 #include "gui/reader/picture_source.h"
 #include "gui/reader/read_aloud_bar.h"
@@ -1371,10 +1372,14 @@ void PdfView::paintEvent(QPaintEvent*)
         if (dragPage_ == i && drag_ == Drag::Ink && ink_.size() > 1) {
             p.setRenderHint(QPainter::Antialiasing);
             p.setPen(QPen(QColor(color_), std::max(1.0, lineWidth_ * scale_), Qt::SolidLine, Qt::RoundCap, Qt::RoundJoin));
-            QPolygonF poly;
-            for (auto& pt : ink_)
-                poly << toView(i, pt);
-            p.drawPolyline(poly);
+            std::vector<QPolygonF> strokes =
+                inkMode_ == InkMode::Freehand ? std::vector<QPolygonF>{ink_} : inkShape(inkMode_, ink_.first(), ink_.last(), lineWidth_);
+            for (auto& path : strokes) {
+                QPolygonF poly;
+                for (auto& pt : path)
+                    poly << toView(i, pt);
+                p.drawPolyline(poly);
+            }
         }
     }
 }
@@ -1771,27 +1776,44 @@ void PdfView::createInk()
 {
     if (ink_.size() < 2 || dragPage_ < 0)
         return;
-    Json path = Json::array();
-    for (auto& pt : ink_) {
-        auto pp = doc_->pageToPdf(dragPage_, pdf::Point{(float)pt.x(), (float)pt.y()});
-        path.push_back(r3(pp.x));
-        path.push_back(r3(pp.y));
+    std::vector<QPolygonF> strokes;
+    if (inkMode_ == InkMode::Freehand) {
+        strokes.push_back(ink_);
+    } else {
+        if (QLineF(ink_.first(), ink_.last()).length() < 2)
+            return;
+        strokes = inkShape(inkMode_, ink_.first(), ink_.last(), lineWidth_);
+        if (strokes.empty())
+            return;
     }
-    // strokes drawn in quick succession on the same page belong to one annotation
-    if (auto* last = findAnn(lastInkKey_);
-        last && last->page == dragPage_ && lastInkTime_.isValid() && lastInkTime_.elapsed() < 2500 &&
-        last->color == QColor(color_) && last->width == lineWidth_) {
-        Json data = last->data;
-        data["annotationPosition"]["paths"].push_back(path);
-        lastInkTime_.restart();
-        emit annotationChanged(data, Json(last->data));
-        return;
+    Json paths = Json::array();
+    QRectF bounds;
+    for (auto& stroke : strokes) {
+        Json path = Json::array();
+        for (auto& pt : stroke) {
+            auto pp = doc_->pageToPdf(dragPage_, pdf::Point{(float)pt.x(), (float)pt.y()});
+            path.push_back(r3(pp.x));
+            path.push_back(r3(pp.y));
+        }
+        paths.push_back(path);
+        auto box = stroke.boundingRect();
+        bounds = bounds.isNull() ? box : bounds.united(box);
     }
-    auto bounds = ink_.boundingRect();
+    // freehand strokes drawn in quick succession on the same page belong to one annotation
+    if (inkMode_ == InkMode::Freehand)
+        if (auto* last = findAnn(lastInkKey_);
+            last && last->page == dragPage_ && lastInkTime_.isValid() && lastInkTime_.elapsed() < 2500 &&
+            last->color == QColor(color_) && last->width == lineWidth_) {
+            Json data = last->data;
+            data["annotationPosition"]["paths"].push_back(paths[0]);
+            lastInkTime_.restart();
+            emit annotationChanged(data, Json(last->data));
+            return;
+        }
     auto data = baseAnnotation("ink", dragPage_, 0, bounds.top());
-    data["annotationPosition"] = Json{{"pageIndex", dragPage_}, {"paths", Json::array({path})}};
+    data["annotationPosition"] = Json{{"pageIndex", dragPage_}, {"paths", paths}};
     schema::setLineWidth(&data, lineWidth_);
-    lastInkKey_ = qs(jstr(data, "key"));
+    lastInkKey_ = inkMode_ == InkMode::Freehand ? qs(jstr(data, "key")) : QString();
     lastInkTime_.restart();
     emit annotationCreated(data);
 }
@@ -2859,6 +2881,7 @@ void PdfView::setTool(ReaderTool tool)
 
 void PdfView::setColor(const QString& color) { color_ = color; }
 void PdfView::setLineWidth(double width) { lineWidth_ = width; }
+void PdfView::setInkMode(InkMode mode) { inkMode_ = mode; }
 
 void PdfView::setEditable(bool editable)
 {
@@ -3157,8 +3180,14 @@ void PdfView::mouseMoveEvent(QMouseEvent* e)
         break;
     }
     case Drag::Ink:
-        if (ink_.isEmpty() || std::hypot(ink_.last().x() - pt.x(), ink_.last().y() - pt.y()) > 0.6)
+        if (inkMode_ != InkMode::Freehand) {
+            if (ink_.size() < 2)
+                ink_ << pt;
+            else
+                ink_.last() = pt;
+        } else if (ink_.isEmpty() || std::hypot(ink_.last().x() - pt.x(), ink_.last().y() - pt.y()) > 0.6) {
             ink_ << pt;
+        }
         break;
     case Drag::Erasing:
         eraseAt(dragPage_, pt);

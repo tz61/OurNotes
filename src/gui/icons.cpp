@@ -98,6 +98,8 @@ const QHash<QString, QString>& sources()
         {"tool-area", R"(<rect x="3.5" y="3.5" width="17" height="17" fill="none" stroke="CUR" stroke-width="1.6" stroke-dasharray="3 2"/><path d="M8 16l3-4 2 2.5 2-2 2 3.5z" fill="CUR"/>)"},
         {"tool-picture", R"(<path d="M14 4.5H4.5v15h15V11" fill="none" stroke="CUR" stroke-width="1.6" stroke-linejoin="round"/><path d="M6.5 17l3.5-5 2.5 3 1.8-1.8L17.5 17z" fill="CUR"/><path d="M19.5 2v7M16 5.5h7" stroke="CUR" stroke-width="1.7"/>)"},
         {"tool-ink", R"(<path d="M3 19c3-1 4-6 7-6s2 5 5 5 4-5 6-7" fill="none" stroke="CUR" stroke-width="2" stroke-linecap="round"/>)"},
+        {"tool-line", R"(<path d="M4 18L20 6" fill="none" stroke="CUR" stroke-width="2" stroke-linecap="round"/>)"},
+        {"tool-arrow", R"(<path d="M4 18L17.5 6.5" fill="none" stroke="CUR" stroke-width="2" stroke-linecap="round"/><path d="M11 6.5h7v7" fill="none" stroke="CUR" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/>)"},
         {"tool-eraser", R"(<path d="M14 3l7 7-10 10H6l-3-3z" fill="none" stroke="CUR" stroke-width="1.6" stroke-linejoin="round"/><path d="M9 8l7 7" stroke="CUR" stroke-width="1.6"/><path d="M11 20h10" stroke="CUR" stroke-width="1.6"/>)"},
         {"read-aloud", R"(<path d="M4 9.500v5h3.500L12 18.500v-13L7.500 9.500z" fill="none" stroke="CUR" stroke-width="1.7" stroke-linejoin="round"/><path d="M15 9a4.200 4.200 0 0 1 0 6M17.500 6.300a8 8 0 0 1 0 11.400" fill="none" stroke="CUR" stroke-width="1.7" stroke-linecap="round"/>)"},
         {"play", R"(<path d="M8 5l11 7-11 7z" fill="CUR" stroke="CUR" stroke-width="1.5" stroke-linejoin="round"/>)"},

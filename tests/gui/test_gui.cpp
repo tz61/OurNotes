@@ -663,6 +663,22 @@ TEST_CASE("pdf view: highlight, note and ink tools create Zotero-style annotatio
     REQUIRE(created.size() == 3);
     CHECK(created[2]["annotationType"] == "ink");
     CHECK(created[2]["annotationPosition"]["paths"][0].size() >= 4);
+
+    view.setInkMode(InkMode::Line);
+    drag(view.viewport(), view.pageToViewport(0, {120, 480}), view.pageToViewport(0, {220, 480}));
+    REQUIRE(created.size() == 4);
+    CHECK(created[3]["annotationType"] == "ink");
+    CHECK(created[3]["annotationPosition"]["paths"].size() == 1);
+    CHECK(created[3]["annotationPosition"]["paths"][0].size() == 4);
+
+    view.setInkMode(InkMode::Arrow);
+    drag(view.viewport(), view.pageToViewport(0, {120, 440}), view.pageToViewport(0, {220, 440}));
+    REQUIRE(created.size() == 5);
+    CHECK(created[4]["annotationType"] == "ink");
+    CHECK(created[4]["annotationPosition"]["paths"].size() == 3);
+    CHECK(created[4]["annotationPosition"]["paths"][0].size() == 4);
+    CHECK(created[4]["annotationPosition"]["paths"][1].size() == 4);
+    CHECK(created[4]["annotationPosition"]["paths"][2].size() == 4);
 }
 
 TEST_CASE("pdf view: an annotation with a comment shows a badge, and clicking it selects the annotation")

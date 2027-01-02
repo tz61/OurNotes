@@ -18,6 +18,7 @@
 
 #include "core/json.h"
 #include "gui/page_colors.h"
+#include "gui/reader/ink_shapes.h"
 #include "gui/reader/picture_source.h"
 #include "pdf/document.h"
 
@@ -93,6 +94,8 @@ public:
     void setColor(const QString& color);
     double lineWidth() const { return lineWidth_; }  // of the lines drawn next (schema::kLineWidths)
     void setLineWidth(double width);
+    InkMode inkMode() const { return inkMode_; }  // of the Draw tool: freehand, a line, an arrow
+    void setInkMode(InkMode mode);
     void setEditable(bool editable);
     // Whether "Add to Note" is offered (a PDF filed under an item); on by default.
     void setNotesAvailable(bool available);
@@ -378,6 +381,7 @@ private:
     ReaderTool tool_ = ReaderTool::Select;
     QString color_ = "#ffd400";
     double lineWidth_ = 2;
+    InkMode inkMode_ = InkMode::Freehand;
     bool editable_ = true;
     bool notesAvailable_ = true;
 

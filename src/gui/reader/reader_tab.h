@@ -117,6 +117,8 @@ private:
     void updatePalette();
     void useLineWidth(double width);
     void updateLineWidth();
+    void useInkMode(InkMode mode);
+    void updateInkMode();
 
     int64_t libraryId_;
     QString key_;
@@ -145,6 +147,7 @@ private:
     SearchField* find_;
     QLabel* findStatus_;
     QToolButton* widthButton_ = nullptr;  // how thick lines are drawn
+    QAction* inkAction_ = nullptr;        // Draw: freehand, a line, or an arrow
     QToolButton* colorButton_;
     QToolButton* paletteButton_ = nullptr;  // the colours of Q, W and E
     QMenu* paletteMenus_[3] = {};

@@ -6,6 +6,7 @@
 #include <QFile>
 #include <QGuiApplication>
 #include <QImageReader>
+#include <QLineF>
 #include <QPainter>
 #include <QPainterPath>
 #include <QPointer>
@@ -559,6 +560,42 @@ void Reader::setStrokeWidth(qreal width)
     config.set("/mobile/penWidth", width);
     config.save();
     emit colorChanged();
+}
+
+QString Reader::inkMode() const
+{
+    auto v = AppContext::get().config().get("/mobile/inkMode", "freehand");
+    return gui::inkModeName(gui::inkModeNamed(v.is_string() ? qs(v.get<std::string>()) : QString()));
+}
+
+void Reader::setInkMode(const QString& mode)
+{
+    auto name = gui::inkModeName(gui::inkModeNamed(mode));
+    if (name == inkMode())
+        return;
+    auto& config = AppContext::get().config();
+    config.set("/mobile/inkMode", ss(name));
+    config.save();
+    emit inkModeChanged();
+}
+
+std::vector<QPolygonF> Reader::previewStrokes() const
+{
+    if (stroke_.isEmpty())
+        return {};
+    auto mode = gui::inkModeNamed(inkMode());
+    if (mode == gui::InkMode::Freehand || stroke_.size() < 2 || dragPage_ < 0)
+        return {stroke_};
+    auto& paper = places_[dragPage_];
+    QPointF from = onPage(dragPage_, stroke_.first()), to = onPage(dragPage_, stroke_.last());
+    std::vector<QPolygonF> out;
+    for (auto& path : gui::inkShape(mode, from, to, strokeWidth())) {
+        QPolygonF line;
+        for (auto& pt : path)
+            line << pt + paper.topLeft();
+        out.push_back(line);
+    }
+    return out;
 }
 
 // --- pages ----------------------------------------------------------------------------------------
@@ -1230,7 +1267,13 @@ void Reader::move(qreal x, qreal y)
     }
     case Drag::Ink: {
         QPointF p = pt + paper.topLeft();
-        if (QPointF d = p - stroke_.back(); std::hypot(d.x(), d.y()) >= 0.4) {
+        if (gui::inkModeNamed(inkMode()) != gui::InkMode::Freehand) {
+            if (stroke_.size() < 2)
+                stroke_ << p;
+            else
+                stroke_.last() = p;
+            emit strokeChanged();
+        } else if (QPointF d = p - stroke_.back(); std::hypot(d.x(), d.y()) >= 0.4) {
             stroke_ << p;
             emit strokeChanged();
         }
@@ -1293,21 +1336,38 @@ void Reader::end()
     }
     case Drag::Ink: {
         auto line = std::exchange(stroke_, {});
-        if (line.size() == 1)
-            line << line[0] + QPointF(0.1, 0.1);  // a dot
-        Json path = Json::array();
-        qreal top = line[0].y();
-        for (auto& p : line) {
-            QPointF pt = onPage(dragPage_, p);
-            top = std::min(top, pt.y());
-            auto pp = doc_->pageToPdf(dragPage_, toP(pt));
-            path.push_back(r3(pp.x));
-            path.push_back(r3(pp.y));
+        auto mode = gui::inkModeNamed(inkMode());
+        std::vector<QPolygonF> strokes;
+        if (mode == gui::InkMode::Freehand) {
+            if (line.size() == 1)
+                line << line[0] + QPointF(0.1, 0.1);  // a dot
+            QPolygonF page;
+            for (auto& p : line)
+                page << onPage(dragPage_, p);
+            strokes.push_back(page);
+        } else if (line.size() >= 2) {
+            QPointF from = onPage(dragPage_, line.first()), to = onPage(dragPage_, line.last());
+            if (QLineF(from, to).length() >= 2)
+                strokes = gui::inkShape(mode, from, to, strokeWidth());
         }
-        auto data = newAnnotation("ink", dragPage_, 0, top);
-        data["annotationPosition"] = Json{{"pageIndex", dragPage_}, {"paths", Json::array({path})}};
-        schema::setLineWidth(&data, strokeWidth());
-        edit(std::nullopt, data);
+        if (!strokes.empty()) {
+            Json paths = Json::array();
+            qreal top = strokes[0][0].y();
+            for (auto& stroke : strokes) {
+                Json path = Json::array();
+                for (auto& pt : stroke) {
+                    top = std::min(top, pt.y());
+                    auto pp = doc_->pageToPdf(dragPage_, toP(pt));
+                    path.push_back(r3(pp.x));
+                    path.push_back(r3(pp.y));
+                }
+                paths.push_back(path);
+            }
+            auto data = newAnnotation("ink", dragPage_, 0, top);
+            data["annotationPosition"] = Json{{"pageIndex", dragPage_}, {"paths", paths}};
+            schema::setLineWidth(&data, strokeWidth());
+            edit(std::nullopt, data);
+        }
         emit strokeChanged();
         break;
     }

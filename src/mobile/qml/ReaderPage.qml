@@ -1149,7 +1149,7 @@ AppPage {
             Tool { objectName: "tool-select"; kind: Reader.Select; colored: false; name: "hand"; label: qsTr("Read and Select") }
             Tool { objectName: "tool-highlight"; kind: Reader.Highlight; name: "highlight"; label: qsTr("Highlight") }
             Tool { objectName: "tool-underline"; kind: Reader.Underline; name: "underline"; label: qsTr("Underline") }
-            Tool { objectName: "tool-ink"; kind: Reader.Ink; name: "pen"; label: qsTr("Draw") }
+            Tool { objectName: "tool-ink"; kind: Reader.Ink; name: pdf.inkMode === "line" ? "line" : pdf.inkMode === "arrow" ? "arrow" : "pen"; label: qsTr("Draw") }
             Tool { objectName: "tool-eraser"; kind: Reader.Eraser; colored: false; name: "eraser"; label: qsTr("Erase") }
             Tool { objectName: "tool-text"; kind: Reader.Text; name: "text"; label: qsTr("Text") }
             Tool { objectName: "tool-note"; kind: Reader.Note; name: "note"; label: qsTr("Note") }
@@ -1317,6 +1317,7 @@ AppPage {
         objectName: "colors"
         property bool shown: false
         readonly property bool lines: pdf.tool === Reader.Ink || pdf.tool === Reader.Underline
+        readonly property bool drawing: pdf.tool === Reader.Ink
         visible: opacity > 0
         opacity: shown && tools.shown ? 1 : 0
         scale: shown ? 1 : 0.94
@@ -1332,6 +1333,28 @@ AppPage {
             id: inks
             x: 12
             y: 6
+            Row {
+                visible: inkwell.drawing
+                anchors.horizontalCenter: parent.horizontalCenter
+                spacing: 4
+                Repeater {
+                    model: [
+                        { mode: "freehand", glyph: "pen", label: qsTr("Freehand") },
+                        { mode: "line", glyph: "line", label: qsTr("Line") },
+                        { mode: "arrow", glyph: "arrow", label: qsTr("Arrow") }
+                    ]
+                    IconButton {
+                        required property var modelData
+                        objectName: "ink-" + modelData.mode
+                        implicitWidth: 48
+                        implicitHeight: 40
+                        on: pdf.inkMode === modelData.mode
+                        name: modelData.glyph
+                        label: modelData.label
+                        onClicked: pdf.inkMode = modelData.mode
+                    }
+                }
+            }
             Dots {
                 colors: pdf.colors
                 current: pdf.color

@@ -37,6 +37,7 @@
 #include <utility>
 
 #include "core/schema.h"
+#include "gui/reader/ink_shapes.h"
 #include "gui/reader/line_widths.h"
 #include "gui/app_context.h"
 #include "gui/common.h"
@@ -478,7 +479,31 @@ void ReaderTab::buildToolbar()
         if (d.tool == ReaderTool::Select)
             a->setChecked(true);
         connect(a, &QAction::triggered, this, [this, tool = d.tool] { setTool(tool); });
+        if (d.tool == ReaderTool::Ink)
+            inkAction_ = a;
     }
+    // Draw: the button picks the tool; its arrow chooses freehand, a line or an arrow
+    if (inkAction_)
+        if (auto* btn = qobject_cast<QToolButton*>(tb->widgetForAction(inkAction_))) {
+            btn->setObjectName("tool-ink");
+            btn->setPopupMode(QToolButton::MenuButtonPopup);
+            auto* modes = new QMenu(btn);
+            modes->setObjectName("inkModes");
+            auto* group = new QActionGroup(modes);
+            for (InkMode mode : {InkMode::Freehand, InkMode::Line, InkMode::Arrow}) {
+                auto* one = modes->addAction(icon(inkModeIcon(mode)), tr(inkModeLabel(mode)), this, [this, mode] {
+                    useInkMode(mode);
+                    setTool(ReaderTool::Ink);
+                });
+                one->setObjectName(inkModeName(mode));
+                one->setCheckable(true);
+                group->addAction(one);
+            }
+            btn->setMenu(modes);
+            auto saved = qs(AppContext::get().config().get("/reader/inkMode", "freehand").get<std::string>());
+            view_->setInkMode(inkModeNamed(saved));
+            updateInkMode();
+        }
     colorButton_ = new QToolButton(tb);
     colorButton_->setObjectName("annotationColor");
     colorButton_->setPopupMode(QToolButton::InstantPopup);
@@ -677,6 +702,26 @@ void ReaderTab::updateLineWidth()
     widthButton_->setIcon(lineWidthIcon(width, 18));
     widthButton_->setToolTip(tr("Line width of underlines, areas and drawings: %1").arg(tr(schema::lineWidthNearest(width).name).toLower()));
     checkLineWidth(widthButton_->menu(), width);
+}
+
+void ReaderTab::useInkMode(InkMode mode)
+{
+    view_->setInkMode(mode);
+    AppContext::get().config().set("/reader/inkMode", ss(inkModeName(mode)));
+    updateInkMode();
+}
+
+void ReaderTab::updateInkMode()
+{
+    if (!inkAction_)
+        return;
+    const InkMode mode = view_->inkMode();
+    inkAction_->setIcon(icon(inkModeIcon(mode)));
+    inkAction_->setToolTip(tr("%1 (%2)").arg(tr(inkModeLabel(mode))).arg(7));
+    if (auto* btn = toolbar_ ? qobject_cast<QToolButton*>(toolbar_->widgetForAction(inkAction_)) : nullptr)
+        if (auto* menu = btn->menu())
+            for (auto* a : menu->actions())
+                a->setChecked(a->objectName() == inkModeName(mode));
 }
 
 void ReaderTab::updatePalette()

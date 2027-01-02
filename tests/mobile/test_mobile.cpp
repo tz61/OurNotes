@@ -1613,6 +1613,32 @@ TEST_CASE("reader: drawing, erasing; a second finger zooms in place of drawing")
     CHECK(rig.annotations(pdf)[0]["annotationPosition"]["paths"].size() == 1);
 }
 
+TEST_CASE("reader: Draw can make a straight line or an arrow")
+{
+    Rig rig;
+    std::string pdf;
+    rig.addPaper("Paper", 0, &pdf);
+    rig.openPdf(pdf);
+    rig.reader->setTool(Reader::Ink);
+
+    rig.reader->setInkMode("line");
+    CHECK(rig.reader->inkMode() == "line");
+    rig.drag(rig.at(100, 340), rig.at(400, 340), 8);
+    auto all = rig.annotations(pdf);
+    REQUIRE(all.size() == 1);
+    CHECK(jstr(all[0], "annotationType") == "ink");
+    CHECK(all[0]["annotationPosition"]["paths"].size() == 1);
+    CHECK(all[0]["annotationPosition"]["paths"][0].size() == 4);
+
+    rig.reader->setInkMode("arrow");
+    rig.drag(rig.at(100, 380), rig.at(400, 380), 8);
+    all = rig.annotations(pdf);
+    REQUIRE(all.size() == 2);
+    CHECK(all[1]["annotationPosition"]["paths"].size() == 3);
+    CHECK(all[1]["annotationPosition"]["paths"][0].size() == 4);
+    rig.reader->setInkMode("freehand");
+}
+
 TEST_CASE("reader: a text box is as high as its text, and is brought back onto the page")
 {
     Rig rig;

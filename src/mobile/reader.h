@@ -20,6 +20,7 @@
 
 #include "gui/page_colors.h"
 #include "core/json.h"
+#include "gui/reader/ink_shapes.h"
 #include "gui/reader/picture_source.h"
 #include "mobile/page_images.h"
 #include "mobile/page_renderer.h"
@@ -75,6 +76,7 @@ class Reader : public QObject {
     Q_PROPERTY(QString color READ color WRITE setColor NOTIFY colorChanged)
     Q_PROPERTY(QStringList colors READ colors CONSTANT)
     Q_PROPERTY(qreal strokeWidth READ strokeWidth WRITE setStrokeWidth NOTIFY colorChanged)  // of a new line, drawn or under words
+    Q_PROPERTY(QString inkMode READ inkMode WRITE setInkMode NOTIFY inkModeChanged)  // of Draw: freehand, line, arrow
     Q_PROPERTY(bool canUndo READ canUndo NOTIFY undoChanged)
     Q_PROPERTY(bool canRedo READ canRedo NOTIFY undoChanged)
     Q_PROPERTY(QString selectedKey READ selectedKey NOTIFY selectedChanged)
@@ -180,8 +182,11 @@ public:
     Q_INVOKABLE void extendSelection(qreal x, qreal y);  // from that word on, either way, as far as there
     Q_INVOKABLE void moveSelectionEnd(bool first, qreal x, qreal y);
     const QPolygonF& stroke() const { return stroke_; }
+    std::vector<QPolygonF> previewStrokes() const;  // of the line being drawn, in document points
     qreal strokeWidth() const;  // of a new line (schema::kLineWidths)
     void setStrokeWidth(qreal width);
+    QString inkMode() const;
+    void setInkMode(const QString& mode);
 
     // --- the selected text, the selected annotation -------------------------------------------
     bool hasSelection() const { return selection_.from >= 0; }
@@ -250,6 +255,7 @@ signals:
     void darkChanged();
     void toolChanged();
     void colorChanged();
+    void inkModeChanged();
     void undoChanged();
     void selectedChanged();
     void selectionChanged();
