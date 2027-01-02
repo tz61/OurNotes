@@ -21,4 +21,9 @@ const char* inkModeGlyph(InkMode mode);             // phone glyph
 // is sized for `width` (and shortened when the shaft is short). A line of no length is empty.
 std::vector<QPolygonF> inkShape(InkMode mode, QPointF from, QPointF to, double width);
 
+// What the eraser leaves of a stroke, rubbing out what is nearer to `at` than `reach`: its pieces, cut
+// where the eraser's edge crosses it (a straight line has points at its ends alone). Specks of it are
+// not left. False: it was not touched, and nothing is added to `kept`.
+bool eraseStroke(const QPolygonF& stroke, QPointF at, double reach, std::vector<QPolygonF>* kept);
+
 }  // namespace on::gui

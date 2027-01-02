@@ -626,7 +626,7 @@ TEST_CASE("reader: lines in three widths: of the pen, under words, and of what i
             rig.touch(tool);
         REQUIRE(QTest::qWaitFor([&] { return rig.find("colors")->property("shown").toBool() && rig.find(row)->isVisible(); }));
         QTest::qWait(250);
-        rig.shot("widths");
+        rig.shot((std::string(tool) + "-widths").c_str());
         touchWidth(row, width);
         QTest::qWait(250);
         CHECK_FALSE(rig.find("colors")->property("shown").toBool());
@@ -1668,6 +1668,21 @@ TEST_CASE("reader: Draw can make a straight line or an arrow")
     REQUIRE(all.size() == 2);
     CHECK(all[1]["annotationPosition"]["paths"].size() == 3);
     CHECK(all[1]["annotationPosition"]["paths"][0].size() == 4);
+
+    // rubbed across the middle, two pieces of the line are left, and of the arrow its head too
+    rig.reader->setTool(Reader::Eraser);
+    rig.drag(rig.at(250, 325), rig.at(250, 395));
+    auto pathsOf = [&](const std::string& key) { return (*rig.lib.item(rig.library, key))["annotationPosition"]["paths"]; };
+    const auto line = pathsOf(jstr(all[0], "key")), arrow = pathsOf(jstr(all[1], "key"));
+    REQUIRE(line.size() == 2);
+    CHECK(line[0][0].get<double>() == doctest::Approx(100).epsilon(0.03));
+    CHECK(line[0][2].get<double>() > 220);
+    CHECK(line[0][2].get<double>() < 249);
+    CHECK(line[1][0].get<double>() > 251);
+    CHECK(line[1][2].get<double>() == doctest::Approx(400).epsilon(0.02));
+    CHECK(arrow.size() == 4);
+    rig.reader->undo();
+    CHECK(pathsOf(jstr(all[0], "key")).size() == 1);
     rig.reader->setInkMode("freehand");
 }
 

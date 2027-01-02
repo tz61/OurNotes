@@ -1834,19 +1834,10 @@ void PdfView::eraseAt(int page, QPointF pt)
         std::vector<QPolygonF> kept;
         bool changed = false;
         for (auto& path : paths) {
-            QPolygonF cur;
-            for (auto& p : path) {
-                if (std::hypot(p.x() - pt.x(), p.y() - pt.y()) < radius + a.width) {
-                    changed = true;
-                    if (cur.size() > 1)
-                        kept.push_back(cur);
-                    cur.clear();
-                } else {
-                    cur << p;
-                }
-            }
-            if (cur.size() > 1)
-                kept.push_back(cur);
+            if (eraseStroke(path, pt, radius + a.width, &kept))
+                changed = true;
+            else
+                kept.push_back(path);
         }
         if (changed) {
             paths = kept;
@@ -3155,11 +3146,11 @@ void PdfView::mouseMoveEvent(QMouseEvent* e)
     else if (e->position().y() > viewport()->height())
         verticalScrollBar()->setValue(verticalScrollBar()->value() + 20);
     QPointF pt = toPage(dragPage_, content);
-    if (drag_ == Drag::Area) {  // (of the page alone)
+    if (drag_ == Drag::Area || drag_ == Drag::Ink) {  // (on the page alone)
         QSizeF paper = pageRects_[dragPage_].size() / scale_;
         pt = {std::clamp(pt.x(), 0.0, paper.width()), std::clamp(pt.y(), 0.0, paper.height())};
     }
-    dragNow_ = pt;
+    const QPointF was = std::exchange(dragNow_, pt);
     switch (drag_) {
     case Drag::Selecting: {
         // on to the page the mouse is over (a selection across pages): its character nearest
@@ -3196,7 +3187,9 @@ void PdfView::mouseMoveEvent(QMouseEvent* e)
         }
         break;
     case Drag::Erasing:
-        eraseAt(dragPage_, pt);
+        // (a quick move skips places, and may skip a line: all along the way)
+        for (int i = 1, n = std::max(1, int(QLineF(was, pt).length() / 4)); i <= n; ++i)
+            eraseAt(dragPage_, was + (pt - was) * i / n);
         break;
     default:
         break;

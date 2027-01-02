@@ -1442,24 +1442,10 @@ void Reader::eraseAt(QPointF at)
         bool changed = false;
         qreal reach = reach_ * 0.6 + a.width / 2;  // (as wide on the screen at any zoom)
         for (auto& path : paths) {
-            QPolygonF part;
-            auto flush = [&] {
-                if (part.size() > 1)
-                    kept.push_back(part);
-                part.clear();
-            };
-            for (int i = 0; i < path.size(); ++i) {
-                bool hit = std::hypot(path[i].x() - pt.x(), path[i].y() - pt.y()) < reach;
-                // (between two points far apart, as a straight line has)
-                bool cut = !hit && i > 0 && toSegment(pt, path[i - 1], path[i]) < reach;
-                if (hit || cut) {
-                    changed = true;
-                    flush();
-                }
-                if (!hit)
-                    part << path[i];
-            }
-            flush();
+            if (gui::eraseStroke(path, pt, reach, &kept))
+                changed = true;
+            else
+                kept.push_back(path);
         }
         if (changed) {
             erased_[a.key] = std::move(kept);

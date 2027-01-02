@@ -681,6 +681,75 @@ TEST_CASE("pdf view: highlight, note and ink tools create Zotero-style annotatio
     CHECK(created[4]["annotationPosition"]["paths"][2].size() == 4);
 }
 
+TEST_CASE("pdf view: a straight line and an arrow are erased where they are rubbed, and end on the page")
+{
+    app();
+    TempDir tmp;
+    auto file = tmp.path / "sample.pdf";
+    writeSamplePdf(file);  // (612 by 792 points)
+    PdfView view;
+    view.resize(1400, 1000);
+    view.open(file);
+    view.show();
+    QApplication::processEvents();
+    view.fitPage();  // (room beside it)
+    std::vector<Json> now;
+    std::vector<QString> deleted;
+    QObject::connect(&view, &PdfView::annotationCreated, [&](const Json& d) { now = {d}; });
+    QObject::connect(&view, &PdfView::annotationChanged, [&](const Json& d) { now = {d}; view.setAnnotations(now); });
+    QObject::connect(&view, &PdfView::annotationDeleted, [&](const QString& key) { deleted.push_back(key); });
+    auto at = [&](double x, double y) { return view.pageToViewport(0, {x, y}); };
+    auto paths = [&] { return now.at(0)["annotationPosition"]["paths"]; };
+    auto make = [&](InkMode mode, QPointF from, QPointF to) {
+        now.clear();
+        view.setAnnotations({});
+        view.setTool(ReaderTool::Ink);
+        view.setInkMode(mode);
+        drag(view.viewport(), from, to);
+        REQUIRE(now.size() == 1);
+        view.setAnnotations(now);
+        view.setTool(ReaderTool::Eraser);
+    };
+
+    // across its middle, at once (the mouse is seen on either side of it, not on it): two lines are left
+    make(InkMode::Line, at(100, 400), at(400, 400));
+    drag(view.viewport(), at(250, 340), at(250, 480));
+    REQUIRE(paths().size() == 2);
+    CHECK(paths()[0][0].get<double>() == doctest::Approx(100).epsilon(0.02));
+    CHECK(paths()[0][2].get<double>() == doctest::Approx(242).epsilon(0.01));
+    CHECK(paths()[1][0].get<double>() == doctest::Approx(258).epsilon(0.01));
+    CHECK(paths()[1][2].get<double>() == doctest::Approx(400).epsilon(0.01));
+    // at one end: shorter, not gone
+    make(InkMode::Line, at(100, 400), at(400, 400));
+    drag(view.viewport(), at(400, 380), at(400, 420));
+    REQUIRE(paths().size() == 1);
+    CHECK(paths()[0][0].get<double>() == doctest::Approx(100).epsilon(0.02));
+    CHECK(paths()[0][2].get<double>() == doctest::Approx(392).epsilon(0.01));
+    // beside it: as it was
+    drag(view.viewport(), at(200, 430), at(300, 430));
+    CHECK(paths().size() == 1);
+    // an arrow's tail: the rest of its shaft and its head stay
+    make(InkMode::Arrow, at(100, 400), at(400, 400));
+    drag(view.viewport(), at(100, 380), at(100, 420));
+    REQUIRE(paths().size() == 3);
+    CHECK(paths()[0][0].get<double>() == doctest::Approx(108).epsilon(0.01));
+    CHECK(deleted.empty());
+    // all along it: gone
+    drag(view.viewport(), at(90, 400), at(410, 400));
+    CHECK(deleted.size() == 1);
+
+    // drawn on beside the page or below it, it ends at the page's edge, with its head
+    for (QPointF to : {at(700, 400), at(300, 830)}) {
+        make(InkMode::Arrow, at(300, 400), to);
+        REQUIRE(paths().size() == 3);
+        for (auto& path : paths())
+            for (size_t i = 0; i < path.size(); i += 2) {
+                CHECK(path[i].get<double>() <= 612.01);
+                CHECK(path[i + 1].get<double>() >= -0.01);
+            }
+    }
+}
+
 TEST_CASE("pdf view: an annotation with a comment shows a badge, and clicking it selects the annotation")
 {
     app();
