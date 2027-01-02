@@ -4722,6 +4722,12 @@ TEST_CASE("notes: a list stands in as far as its numbers need, at any text size"
 TEST_CASE("notes: a line is as high with Chinese in it as without, at any text size; the letters keep their font")
 {
     app();
+#ifdef Q_OS_MACOS
+    // (the tests' font, "Sans Serif", is not there on a Mac: the system's, which the app has)
+    const auto usual = QApplication::font();
+    QApplication::setFont(QFont(".AppleSystemUIFont", usual.pointSize()));
+    const auto back = qScopeGuard([&] { QApplication::setFont(usual); });
+#endif
     Env env;
     const std::string html = "<p>12/27</p>\n<p>Plan: \u590d\u4e60\u4e0bDreamZero, VICES</p>\n<p>\u4e2d\u6587</p>\n<p></p>\n"
                              "<p><strong>Bold \u7c97</strong> <em>slanted</em></p>\n<p><a href=\"https://example.org\">(Kareer et al., 2024)</a></p>\n"

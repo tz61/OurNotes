@@ -17,7 +17,8 @@ T.AbstractButton {
     property int lines: 2
     default property alias extra: end.data
     width: parent ? parent.width : 0
-    implicitHeight: Math.max(54, words.implicitHeight + 22)
+    // (of the words themselves: the layout, asked while it is at work, would answer once more)
+    implicitHeight: Math.max(54, title.implicitHeight + (under.text !== "" ? words.spacing + under.implicitHeight : 0) + 22)
     enabled: true
     Accessible.name: text
     background: Item {
@@ -56,6 +57,7 @@ T.AbstractButton {
             Layout.rightMargin: 8
             spacing: 2
             Text {
+                id: title
                 Layout.fillWidth: true
                 text: row.text
                 textFormat: Text.PlainText
@@ -66,6 +68,7 @@ T.AbstractButton {
                 elide: Text.ElideRight
             }
             Text {
+                id: under
                 Layout.fillWidth: true
                 visible: text !== ""
                 text: row.subtitle

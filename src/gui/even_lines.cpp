@@ -165,17 +165,19 @@ std::array<qreal, 3> lineOf(const QFont& font, const QString& text)
     return {line.ascent(), line.descent(), std::max<qreal>(line.leading(), 0)};
 }
 
-// Nothing where a line with Chinese in it is as high as one without (Apple's own font)
+// Nothing where a line with Chinese in it, or of Chinese alone, is as high as one without (Apple's own
+// font). Chinese alone: where a font is not there, Qt takes another for it than for letters
 std::optional<Measures> measuresOf(QFont font)
 {
     font.setPixelSize(kPixels);
     font.setWeight(QFont::Normal);
     font.setItalic(false);
     font.setHintingPreference(QFont::PreferNoHinting);
-    const auto letters = lineOf(font, QStringLiteral("Ag")), both = lineOf(font, QStringLiteral("Ag\u4e2d"));
-    if (std::equal(letters.begin(), letters.end(), both.begin(), [](qreal a, qreal b) { return std::abs(a - b) < 1; }))
+    const auto letters = lineOf(font, QStringLiteral("Ag")), both = lineOf(font, QStringLiteral("Ag\u4e2d")), alone = lineOf(font, QStringLiteral("\u4e2d"));
+    const auto alike = [&](auto& line) { return std::equal(letters.begin(), letters.end(), line.begin(), [](qreal a, qreal b) { return std::abs(a - b) < 1; }); };
+    if (alike(both) && alike(alone))
         return std::nullopt;
-    const auto [ascent, descent, leading] = both;
+    const qreal ascent = std::max(both[0], alone[0]), descent = std::max(both[1], alone[1]), leading = std::max(both[2], alone[2]);
     const QFontMetricsF own(font);
     auto units = [](qreal pixels) { return int(std::lround(pixels * kEm / kPixels)); };
     // (a little more than it: rounded to pixels, a line in it is never lower than a Chinese one)
