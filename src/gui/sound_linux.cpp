@@ -8,6 +8,7 @@
 #include <condition_variable>
 #include <mutex>
 #include <thread>
+#include <utility>
 
 // Linux: PulseAudio, which PipeWire stands in for as well, else ALSA. Their libraries are looked for
 // when they are first needed; what is used of them is written down here (pulse/simple.h, asoundlib.h).
@@ -183,6 +184,7 @@ public:
         // (one that is over is not cut off: it was heard to its end)
         drop_ = drop_ || (!samples_.values.empty() && state_ == Playing);
         samples_ = std::move(samples);
+        loud_ = atVolume(samples_, volume_);
         written_ = 0;
         heard_ = 0;
         paused_ = false;
@@ -195,6 +197,7 @@ public:
         std::lock_guard lock(mutex_);
         drop_ = drop_ || !samples_.values.empty();
         samples_ = {};
+        loud_ = {};
         written_ = 0;
         heard_ = 0;
         paused_ = false;
@@ -221,6 +224,22 @@ public:
     {
         std::lock_guard lock(mutex_);
         return heard_;
+    }
+    void setVolume(double volume) override
+    {
+        std::lock_guard lock(mutex_);
+        if (volume == volume_)
+            return;
+        volume_ = volume;
+        if (samples_.values.empty())
+            return;
+        // (from the one to the other in a hundredth of a second: a step would click)
+        const auto was = std::exchange(loud_, atVolume(samples_, volume_));
+        const size_t over = (size_t)samples_.rate / 100;
+        for (size_t i = 0; i < over && written_ + i < loud_.values.size(); ++i) {
+            auto& v = loud_.values[written_ + i];
+            v = (int16_t)((was.values[written_ + i] * (int)(over - i) + v * (int)i) / (int)over);
+        }
     }
     State state() override
     {
@@ -270,7 +289,7 @@ private:
             const size_t step = (size_t)rate / 50, size = samples_.values.size();
             piece.assign(step, 0);
             for (size_t i = 0; i < step && written_ + i < size; ++i)
-                piece[i] = samples_.values[written_ + i];
+                piece[i] = loud_.values[written_ + i];
             lock.unlock();
             const bool ok = out->write(piece.data(), step);
             const double behind = out->behind();
@@ -291,7 +310,8 @@ private:
 
     std::mutex mutex_;
     std::condition_variable changed_;
-    Samples samples_;
+    Samples samples_, loud_;  // as it came, and at the volume
+    double volume_ = 1;
     size_t written_ = 0;
     double heard_ = 0;
     bool paused_ = false, drop_ = false, ended_ = false;

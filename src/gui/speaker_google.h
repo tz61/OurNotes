@@ -57,6 +57,7 @@ public:
     bool isStale() const override;  // another server is in use by now
     void say(int id, const QString& text, const QString& language, double rate) override;
     void stop() override;
+    bool followsVolume() const override { return true; }
     int lettersAhead() const override { return 260; }
     bool pause() override;
     void resume() override;
@@ -82,6 +83,7 @@ private:
     bool playing_ = false, paused_ = false;
     int turn_ = 0;  // since the last stop()
     QTimer tick_;
+    QTimer turning_;  // the volume
     std::shared_ptr<Speaker> systems_;  // a phone: its lock screen and calls
 };
 

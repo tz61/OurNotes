@@ -646,8 +646,8 @@ AppPage {
                 toggles = false
                 if (away && pdf.linkAt(view.docX(x), view.docY(y), 10 / view.zoom).box === undefined)
                     return
-                if (inkwell.shown || paceBox.shown) {
-                    inkwell.shown = paceBox.shown = false
+                if (inkwell.shown || paceBox.shown || volumeBox.shown) {
+                    inkwell.shown = paceBox.shown = volumeBox.shown = false
                     return
                 }
                 // read aloud: on from the word that is touched, be it marked or a link
@@ -1171,7 +1171,7 @@ AppPage {
             id: readRow
             x: 8
             anchors.verticalCenter: parent.verticalCenter
-            readonly property real each: Math.min(56, (view.width - 36) / 5)
+            readonly property real each: Math.min(54, (view.width - 36) / 6)
             component Act: IconButton { implicitWidth: readRow.each; focusPolicy: Qt.NoFocus }
             Act { objectName: "readAloudBack"; name: "sentence-back"; label: qsTr("This Sentence Again, or the One Before"); onClicked: { view.followVoice(); pdf.stepReading(-1) } }
             Act {
@@ -1197,7 +1197,7 @@ AppPage {
                 implicitHeight: 44
                 focusPolicy: Qt.NoFocus
                 Accessible.name: qsTr("Speed: %1").arg(paces.name(pdf.speed))
-                onClicked: paceBox.shown = !paceBox.shown
+                onClicked: { volumeBox.shown = false; paceBox.shown = !paceBox.shown }
                 contentItem: Text {
                     horizontalAlignment: Text.AlignHCenter
                     verticalAlignment: Text.AlignVCenter
@@ -1209,15 +1209,21 @@ AppPage {
                     font.weight: Font.DemiBold
                 }
             }
+            Act {
+                objectName: "readAloudVolume"
+                name: "read-aloud"
+                label: qsTr("Volume: %1%").arg(Math.round(App.readAloudVolume * 100))
+                color: volumeBox.shown ? Theme.accent : Theme.ink
+                onClicked: { paceBox.shown = false; volumeBox.shown = !volumeBox.shown }
+            }
             Act { objectName: "readAloudEnd"; name: "close"; label: qsTr("Stop Reading Aloud"); iconSize: 21; onClicked: pdf.endReading() }
         }
     }
-    Item {  // how fast
-        id: paceBox
-        objectName: "paceBox"
+    component Above: Item {  // over the bar of what is read aloud, asked for by one of its buttons
+        id: above
         property bool shown: false
         readonly property bool there: shown && reading.shown
-        Connections { target: reading; function onShownChanged() { if (!reading.shown) paceBox.shown = false } }
+        Connections { target: reading; function onShownChanged() { if (!reading.shown) above.shown = false } }
         visible: opacity > 0
         enabled: there
         opacity: there ? 1 : 0
@@ -1227,9 +1233,19 @@ AppPage {
         Behavior on scale { NumberAnimation { duration: 180; easing.type: Easing.OutCubic } }
         anchors.horizontalCenter: parent.horizontalCenter
         width: Math.min(view.width - 20, 360)
-        height: paceColumn.height + 24
         y: reading.y - height - 10
         Float { anchors.fill: parent; radius: 24 }
+    }
+    Above {  // how loud: every PDF
+        id: volumeBox
+        objectName: "volumeBox"
+        height: 56
+        Volume { objectName: "volume"; width: parent.width; anchors.verticalCenter: parent.verticalCenter }
+    }
+    Above {  // how fast
+        id: paceBox
+        objectName: "paceBox"
+        height: paceColumn.height + 24
         Column {
             id: paceColumn
             x: 14

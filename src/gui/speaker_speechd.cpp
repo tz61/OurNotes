@@ -40,6 +40,7 @@ struct Library {
     int (*mode)(Connection*, int) = nullptr;
     int (*rate)(Connection*, int) = nullptr;
     int (*volume)(Connection*, int) = nullptr;
+    int (*volumeNow)(Connection*) = nullptr;  // null: an old one has it not
     int (*language)(Connection*, const char*) = nullptr;
     char** (*modules)(Connection*) = nullptr;
     char* (*module)(Connection*) = nullptr;  // the one in use
@@ -69,6 +70,7 @@ struct Library {
         find(module, "spd_get_output_module");
         find(use, "spd_set_output_module");
         find(voices, "spd_list_synthesis_voices");
+        volumeNow = reinterpret_cast<decltype(volumeNow)>(lib.resolve("spd_get_volume"));
     }
 };
 
@@ -79,6 +81,9 @@ QString missing(const QString& what)
 
 // -100 … 100, as eSpeak has it: 100 is about three times as fast, -100 half as fast
 int speechdRate(double rate) { return std::clamp((int)std::lround(rate >= 1 ? (rate - 1) / 2.1 * 100 : (rate - 1) / 0.52 * 100), -100, 100); }
+
+// -100 … 100; 1: as it is set there (own), which is 100 if nobody has changed it
+int speechdVolume(double volume, int own) { return std::clamp((int)std::lround((own + 100) * volume) - 100, -100, 100); }
 
 // The service can have several synthesizers ("modules"). The best first: the one the user has made its
 // own, if it is not eSpeak, which comes with it; then those that sound like someone; others the user
@@ -126,6 +131,7 @@ struct Job {
     int id = -1;  // -1: be silent
     QByteArray text, language;
     int rate = 0;
+    double volume = 1;
 };
 
 struct Event {
@@ -195,6 +201,7 @@ void talk(std::shared_ptr<Line> line)
     Connection* to = nullptr;
     std::vector<Module> modules;
     QByteArray module;  // in use
+    int ownVolume = 100;
     auto fail = [&](const QString& message) {
         std::lock_guard lock(line->mutex);
         line->jobs.clear();
@@ -242,12 +249,12 @@ void talk(std::shared_ptr<Line> line)
         };
         lib.notify(to, kAllNotifications);
         lib.mode(to, kSsml);
-        if (Speaker::isQuiet())
-            lib.volume(to, -100);
+        ownVolume = lib.volumeNow ? std::clamp(lib.volumeNow(to), -100, 100) : 100;
         return true;
     };
     QByteArray language;
     int rate = 0;
+    double volume = 1;
     for (;;) {
         Job job;
         {
@@ -277,8 +284,11 @@ void talk(std::shared_ptr<Line> line)
                 lib.language(to, job.language.constData());
             if (fresh || job.rate != rate)
                 lib.rate(to, job.rate);
+            if (Speaker::isQuiet() ? fresh : job.volume != (fresh ? 1 : volume))
+                lib.volume(to, Speaker::isQuiet() ? -100 : speechdVolume(job.volume, ownVolume));
             language = job.language;
             rate = job.rate;
+            volume = job.volume;
             const int message = lib.say(to, kMessage, job.text.constData());
             if (message >= 0) {
                 std::lock_guard lock(line->mutex);
@@ -333,7 +343,7 @@ public:
     void say(int id, const QString& text, const QString& language, double rate) override
     {
         // ("en-US" is a voice's of eSpeak, "zh-CN" is not known to every service)
-        push({id, ssml(text), (language.startsWith("en") ? language : language.section('-', 0, 0)).toUtf8(), speechdRate(rate)});
+        push({id, ssml(text), (language.startsWith("en") ? language : language.section('-', 0, 0)).toUtf8(), speechdRate(rate), volume()});
     }
     void stop() override
     {

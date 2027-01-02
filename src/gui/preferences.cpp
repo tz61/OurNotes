@@ -47,6 +47,7 @@
 #include "gui/theme.h"
 #include "gui/ui_scale.h"
 #include "gui/voice_trial.h"
+#include "gui/volume_slider.h"
 #include "sync/http_transport.h"
 
 namespace on::gui {
@@ -336,6 +337,7 @@ QWidget* PreferencesDialog::readingPage()
     addControl(form, tr("Read aloud at:"), readAloud);
     connect(readAloud, &QComboBox::currentIndexChanged, this,
             [readAloud] { ReadAloud::setDefaultSpeed(readAloud->currentData().toDouble()); });
+    addControl(form, tr("Read aloud volume:"), new VolumeSlider(page));
     addVoices(form, page);
 
     addHeading(form, tr("Notes"));

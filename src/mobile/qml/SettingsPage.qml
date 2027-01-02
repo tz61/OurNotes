@@ -400,7 +400,7 @@ AppPage {
                     enabled: aloud.offered
                     onClicked: voiceSheet.open()
                 }
-                remark: qsTr("How fast PDFs are read aloud (in a PDF's menu). One that was given a speed of its own keeps it.")
+                remark: qsTr("How fast PDFs are read aloud (in a PDF's menu), and how loud, on this device. One that was given a speed of its own keeps it.")
                 Item {
                     width: parent.width
                     height: paces.height + 28
@@ -414,6 +414,7 @@ AppPage {
                         onChosen: speed => App.readAloudSpeed = speed
                     }
                 }
+                Volume { objectName: "readAloudVolume"; width: parent.width }
             }
             Card {
                 title: qsTr("Translation")

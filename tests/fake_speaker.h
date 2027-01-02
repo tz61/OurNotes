@@ -12,7 +12,7 @@ public:
     struct Text {
         int id;
         QString text, language;
-        double rate;
+        double rate, volume;
     };
     std::vector<Text> texts;  // not said yet; the first is being said
     std::vector<Text> all;    // ever given
@@ -46,7 +46,7 @@ public:
             QMetaObject::invokeMethod(this, [this] { emit failed(failure); }, Qt::QueuedConnection);
             return;
         }
-        texts.push_back({id, text, language, rate});
+        texts.push_back({id, text, language, rate, volume()});
         all.push_back(texts.back());
     }
     void stop() override

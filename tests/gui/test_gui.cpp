@@ -16471,6 +16471,121 @@ TEST_CASE("read aloud: the language is told by the letters, and Chinese is said 
     CHECK(Speaker::words("one two  three.").size() == 3);
 }
 
+TEST_CASE("sound: louder than it is by itself without being cut off, softer, and a WAV that goes there and back")
+{
+    Sound::Samples voice;
+    voice.rate = 24000;
+    constexpr double kTurn = 2 * 3.14159265358979323846;
+    // a second that is loud, and one that is soft, with some loud samples in its middle
+    for (int i = 0; i < 48000; ++i)
+        voice.values.push_back((int16_t)std::lround((i < 24000 ? 20000 : i > 36000 && i < 36240 ? 30000 : 3000) * std::sin(i * kTurn * 200 / 24000)));
+    auto most = [](const Sound::Samples& s, int from, int to) {
+        int m = 0;
+        for (int i = from; i < to; ++i)
+            m = std::max(m, std::abs((int)s.values[(size_t)i]));
+        return m;
+    };
+    CHECK(Sound::atVolume(voice, 1).values == voice.values);
+    const auto half = Sound::atVolume(voice, 0.5);
+    CHECK(most(half, 0, 24000) == 10000);
+    CHECK(half.values.size() == voice.values.size());
+    const auto loud = Sound::atVolume(voice, 3);
+    REQUIRE(loud.values.size() == voice.values.size());
+    CHECK(loud.rate == 24000);
+    CHECK(most(loud, 0, 48000) <= 32001);
+    CHECK(most(loud, 2000, 22000) >= 31900);
+    CHECK(std::abs(most(loud, 25500, 35000) - 9000) <= 2);  // (the soft one is three times as loud)
+    CHECK(std::abs(most(loud, 37500, 48000) - 9000) <= 2);  // (and is again after the loud place)
+    // Held down, not cut off: what was a sine is one
+    double off = 0;
+    for (int i = 2000; i < 22000; ++i)
+        off = std::max(off, std::abs(loud.values[(size_t)i] - 32000 * std::sin(i * kTurn * 200 / 24000)));
+    CHECK(off < 20);
+    // Nowhere does it jump: from one sample to the next as the gain times the sound's own steps at most
+    for (int i = 1; i < 48000; ++i) {
+        const int step = std::abs(voice.values[(size_t)i] - voice.values[(size_t)i - 1]), now = std::abs(loud.values[(size_t)i] - loud.values[(size_t)i - 1]);
+        if (now > 3 * step + 120)
+            FAIL_CHECK("a jump at " << i);
+    }
+    const auto wav = Sound::wavOf(loud);
+    const auto back = Sound::samplesOf(wav);
+    CHECK(back.rate == 24000);
+    CHECK(back.values == loud.values);
+    // short ones, and none
+    for (size_t n : {0, 1, 2, 100, 500}) {
+        Sound::Samples brief{24000, std::vector<int16_t>(n, (int16_t)-32768)};
+        const auto out = Sound::atVolume(brief, 2);
+        CHECK(out.values.size() == n);
+        for (auto v : out.values)
+            CHECK(v <= -31990);
+    }
+}
+
+TEST_CASE("read aloud: how loud, one for the program: heard at once with Google's voice, from the word on with the system's")
+{
+    app();
+    Env env;
+    int told = 0;
+    QObject::connect(&AppContext::get(), &AppContext::readAloudVolumeChanged, [&] { ++told; });
+    CHECK(Speaker::volume() == 1);
+    Speaker::setVolume(1.5);
+    CHECK(told == 1);
+    CHECK(env.config.get("/readAloud/volume", 0.0) == 1.5);
+    CHECK(Config(env.config.path()).get("/readAloud/volume", 0.0) == 1.5);
+    Speaker::setVolume(2, false);  // (being moved: not written yet)
+    CHECK(Speaker::volume() == 2);
+    CHECK(Config(env.config.path()).get("/readAloud/volume", 0.0) == 1.5);
+    Speaker::setVolume(2);
+    CHECK(told == 2);
+    CHECK(Config(env.config.path()).get("/readAloud/volume", 0.0) == 2);
+    Speaker::setVolume(50);
+    CHECK(Speaker::volume() == Speaker::kLoudest);
+    Speaker::setVolume(0);
+    CHECK(Speaker::volume() == Speaker::kSoftest);
+    Speaker::setVolume(1.5);
+    {
+        FakeSound::InTests sounds;
+        GoogleSpeaker::maker = [] { return GoogleSpeaker::Access{}; };
+        GoogleSpeaker speaker;
+        CHECK(speaker.followsVolume());
+        CHECK(Speaker::loudest() == Speaker::kLoudest);
+        CHECK(FakeSound::last()->volume == 1.5);
+        Speaker::setVolume(2.5);
+        CHECK(QTest::qWaitFor([&] { return FakeSound::last()->volume == 2.5; }, 2000));
+        GoogleSpeaker::setWanted(false);
+#ifndef Q_OS_ANDROID
+        CHECK(Speaker::loudest() == 1);
+#endif
+        GoogleSpeaker::setWanted(true);
+        GoogleSpeaker::maker = nullptr;
+    }
+    FakeSpeaker::InTests fake;
+    TempDir tmp;
+    writePaperPdf(tmp.path / "paper.pdf");
+    auto doc = pdf::Document::open(tmp.path / "paper.pdf");
+    ReadAloud reader;
+    reader.setDocument(doc.get());
+    REQUIRE(reader.startAt(0, QPointF(80, 191)));  // "All the text"
+    auto* voice = FakeSpeaker::last();
+    CHECK(voice->texts[0].volume == 2.5);
+    voice->say(3);
+    CHECK(reader.text() == "text");
+    Speaker::setVolume(0.8);
+    Speaker::setVolume(0.6);
+    REQUIRE(QTest::qWaitFor([&] { return !voice->texts.empty() && voice->texts[0].volume == 0.6; }, 2000));
+    CHECK(voice->texts[0].text.startsWith("text of a column"));
+    CHECK(voice->stops <= 3);  // (once for both)
+    // paused within a word: said anew from it, at the volume it has then
+    voice->pauses = true;
+    voice->say(2);
+    reader.pause();
+    CHECK(voice->paused);
+    Speaker::setVolume(0.9);
+    reader.resume();
+    CHECK(voice->texts[0].volume == 0.9);
+    CHECK(voice->texts[0].text.startsWith("of a column"));
+}
+
 TEST_CASE("google's voice: sentences are fetched ahead, their words told by the sound's time, and a step back asks nothing")
 {
     app();
@@ -17065,6 +17180,26 @@ TEST_CASE("reader: a PDF is read aloud with the mouse and the keys, and the page
         CHECK(reader->speed() == 2);
         CHECK(ReadAloud::defaultSpeed() == 1);
         CHECK(bar->findChild<QToolButton*>("readAloudSpeed")->text() == ReadAloud::speedName(2));
+
+        // how loud: of every PDF
+        auto* louder = bar->findChild<QToolButton*>("readAloudVolume")->menu();
+        REQUIRE(louder);
+        louder->popup(bar->mapToGlobal(QPoint(0, 40)));
+        QTest::qWait(50);
+        auto* slider = louder->findChild<QSlider*>("volume");
+        REQUIRE(slider);
+        CHECK(slider->isVisible());
+        CHECK(slider->maximum() == 20);  // (the system's voice: not louder than it is)
+        CHECK(slider->value() == 20);
+        if (!snapshots.isEmpty())
+            louder->grab().save(snapshots + "/read-aloud-volume.png");
+        slider->setValue(12);
+        CHECK(Speaker::volume() == doctest::Approx(0.6));
+        CHECK(louder->findChild<QLabel*>("volumeSaid")->text() == "60%");
+        CHECK(reader->isOn());
+        CHECK(QTest::qWaitFor([&] { return !FakeSpeaker::last()->texts.empty() && FakeSpeaker::last()->texts[0].volume == doctest::Approx(0.6); }, 2000));
+        louder->close();
+        Speaker::setVolume(1);
     }  // (closed while it reads)
     CHECK(!FakeSpeaker::last());
     {
@@ -17112,6 +17247,34 @@ TEST_CASE("preferences: how fast PDFs are read aloud")
     box->setCurrentText(ReadAloud::speedName(1.5));
     CHECK(reader.speed() == 1.5);
     CHECK(told == 1);
+}
+
+TEST_CASE("preferences: how loud PDFs are read aloud, as far as the voice that is chosen gets")
+{
+    app();
+    Env env;
+    FakeSound::InTests sounds;
+    GoogleSpeaker::maker = [] { return GoogleSpeaker::Access{[](int64_t) { return std::string("key"); }, [](int64_t) {}, [](auto&) { return false; }}; };
+    SyncController sync;
+    PreferencesDialog preferences(&sync);
+    auto* slider = preferences.findChild<QSlider*>("volume");
+    auto* said = preferences.findChild<QLabel*>("volumeSaid");
+    auto* with = preferences.findChild<QComboBox*>("readAloudVoice");
+    REQUIRE((slider && said && with));
+    CHECK(said->text() == "100%");
+    CHECK(slider->maximum() == 60);
+    slider->setValue(45);
+    CHECK(said->text() == "225%");
+    CHECK(Speaker::volume() == 2.25);
+    CHECK(Config(env.config.path()).get("/readAloud/volume", 0.0) == 2.25);
+    with->setCurrentIndex(0);  // the system's own: at its loudest; what was chosen is kept for Google's
+    CHECK(slider->maximum() == 20);
+    CHECK(said->text() == "100%");
+    CHECK(Speaker::volume() == 2.25);
+    with->setCurrentIndex(1);
+    CHECK(slider->value() == 45);
+    CHECK(said->text() == "225%");
+    GoogleSpeaker::maker = nullptr;
 }
 
 extern const unsigned char on_tex_commands[];

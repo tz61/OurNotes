@@ -55,6 +55,7 @@ set(OURNOTES_GUI_SOURCES
     sound.cpp
     speaker.cpp
     speaker_google.cpp
+    volume_slider.cpp
     voice_trial.cpp
     server_dialogs.cpp
     side_pane.cpp

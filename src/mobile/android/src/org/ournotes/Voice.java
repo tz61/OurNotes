@@ -32,12 +32,13 @@ public class Voice {
     private static class Text {
         int id;
         String text, language;
-        float rate;
+        float rate, volume;
     }
 
     private final Context context;
     private final AudioManager audio;
     private final AudioFocusRequest focus;
+    private final Loudness loudness;
     private long to;  // 0: nobody listens any more
     private TextToSpeech speech;
     private boolean ready, none;
@@ -66,6 +67,7 @@ public class Voice {
                     if (change < 0)
                         tellInterrupted();
                 }).build();
+        loudness = new Loudness(context);
         speech = new TextToSpeech(context.getApplicationContext(), status -> begun(status, attributes));
     }
 
@@ -128,13 +130,16 @@ public class Voice {
         }
         speech.setSpeechRate(text.rate);
         Bundle how = new Bundle();
-        if (quiet)
-            how.putFloat(TextToSpeech.Engine.KEY_PARAM_VOLUME, 0);
+        how.putFloat(TextToSpeech.Engine.KEY_PARAM_VOLUME, quiet ? 0 : Math.min(text.volume, 1));
+        loudness.set(text.volume);
+        if (text.volume > 1)
+            how.putInt(TextToSpeech.Engine.KEY_PARAM_SESSION_ID, loudness.session());
         if (speech.speak(text.text, TextToSpeech.QUEUE_ADD, how, Integer.toString(text.id)) != TextToSpeech.SUCCESS && to != 0)
             failed(to, false);
     }
 
-    public synchronized void say(int id, String text, String language, float rate) {
+    // volume: 1 as the voice is by itself, up to 3 (Speaker::kLoudest)
+    public synchronized void say(int id, String text, String language, float rate, float volume) {
         if (none && to != 0)
             failed(to, true);
         if (none || speech == null)
@@ -144,6 +149,7 @@ public class Voice {
         t.text = text;
         t.language = language;
         t.rate = rate;
+        t.volume = volume;
         if (ready)
             speak(t);
         else
@@ -190,6 +196,7 @@ public class Voice {
         if (speech != null)
             speech.shutdown();
         speech = null;
+        loudness.release();
         ready = false;
     }
 

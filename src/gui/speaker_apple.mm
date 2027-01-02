@@ -174,8 +174,7 @@ public:
         utterance.number = id;
         utterance.voice = voiceFor(language.toNSString());
         utterance.rate = appleRate(rate);
-        if (isQuiet())
-            utterance.volume = 0;
+        utterance.volume = isQuiet() ? 0 : (float)std::min(volume(), 1.0);
         [voice_->synthesizer speakUtterance:utterance];
     }
     void stop() override

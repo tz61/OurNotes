@@ -9,7 +9,7 @@ namespace on::gui {
 
 class ReadAloud;
 
-// Over the page while it is read aloud: a sentence back, pause, a sentence on, how fast, and the end.
+// Over the page while it is read aloud: a sentence back, pause, a sentence on, how fast, how loud, and the end.
 class ReadAloudBar : public QFrame {
     Q_OBJECT
 public:

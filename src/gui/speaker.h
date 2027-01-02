@@ -33,6 +33,8 @@ public:
     // by itself. At most ReadAloud::kMostBytes of text.
     virtual void say(int id, const QString& text, const QString& language, double rate) = 0;
     virtual void stop() = 0;  // at once, and what was to come as well
+    // Follows volume() in what it is saying as well. False: in what it is given next
+    virtual bool followsVolume() const { return false; }
     virtual int lettersAhead() const { return 60; }  // how much it wants of what comes next
     // Within a word, to go on from there. False: this one cannot, stop it and say the rest again
     virtual bool pause() { return false; }
@@ -46,6 +48,15 @@ public:
     // Where the words of a text are: offset and length. Chinese and Japanese, written without
     // spaces: a few letters at a time
     static std::vector<std::pair<int, int>> words(const QString& text);
+    // How loud, beside what else is heard (music): 1 as the voice is by itself. One for the program, on
+    // this device alone, like all in its Config. AppContext::readAloudVolumeChanged() tells
+    static double volume();
+    static void setVolume(double volume, bool kept = true);  // kept: false while it is being moved
+    static constexpr double kSoftest = 0.1, kLoudest = 3;
+    // As loud as the voice that is chosen now gets: kLoudest, or 1. Most systems' voices are at their
+    // loudest by themselves; a sound that is ours to play, and all of Android's, can be made louder
+    static double loudest();
+
     static bool isQuiet();  // OURNOTES_QUIET_SPEECH, to try it: all but the sound
 
 signals:

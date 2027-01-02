@@ -26,14 +26,25 @@ public:
     virtual double position() = 0;  // of what is heard now, in seconds
     enum State { Playing, Over, Broken };
     virtual State state() = 0;
+    // How loud: 1 as the sound is by itself, more than that is louder (atVolume). At once, in the
+    // middle of a sound as well
+    virtual void setVolume(double volume) = 0;
+    // It can follow a slider to there. False: each time it stops for some hundredths of a second, so
+    // it is told once the slider rests
+    virtual bool glidesTo(double) const { return true; }
 
-protected:
     struct Samples {
         int rate = 0;
         std::vector<int16_t> values;  // of one channel
     };
     static Samples samplesOf(const std::string& wav);  // empty: it is none
-    static bool isQuiet();                             // (Speaker's)
+    static std::string wavOf(const Samples& samples);
+    // Louder, its loudest places are held down for a moment in place of being cut off, which would
+    // crackle: what was soft gets as much louder as it is asked for, what was loud less
+    static Samples atVolume(const Samples& samples, double volume);
+
+protected:
+    static bool isQuiet();  // (Speaker's)
 };
 
 } // namespace on::gui

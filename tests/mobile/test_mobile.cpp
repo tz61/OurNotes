@@ -1264,6 +1264,28 @@ TEST_CASE("reader: a PDF is read aloud: a bar in the place of the tools, a tap o
     CHECK(QTest::qWaitFor([&] { return !rig.find("paceBox")->isVisible(); }));
     REQUIRE(QTest::qWaitFor([&] { return !voice->texts.empty() && voice->texts[0].rate == 2; }));
 
+    // how loud: every PDF, on this device; the system's voice no louder than it is
+    rig.touch("readAloudSpeed");
+    REQUIRE(QTest::qWaitFor([&] { return rig.find("paceBox")->opacity() == 1; }));
+    rig.touch("readAloudVolume");
+    REQUIRE(QTest::qWaitFor([&] { return rig.find("volumeBox")->opacity() == 1 && !rig.find("paceBox")->isVisible(); }));
+    rig.shot("read-aloud-volume");
+    {
+        auto* slider = rig.find("volume");
+        REQUIRE(slider);
+        CHECK(slider->property("to").toReal() == 1);
+        const auto at = [&](double part) { return slider->mapToScene(QPointF(44 + 12 + (slider->width() - 44 - 62 - 24) * part, slider->height() / 2)).toPoint(); };
+        rig.drag(at(1), at(0.5), 12);
+        CHECK(std::abs(gui::Speaker::volume() - 0.55) < 0.06);
+        CHECK(Config(rig.config.path()).get("/readAloud/volume", 0.0) == gui::Speaker::volume());
+        REQUIRE(QTest::qWaitFor([&] { return !voice->texts.empty() && voice->texts[0].volume == gui::Speaker::volume(); }));
+        CHECK(reader->voice() != Reader::Silent);
+        gui::Speaker::setVolume(1);
+    }
+    rig.touch("readAloudVolume");
+    CHECK(QTest::qWaitFor([&] { return !rig.find("volumeBox")->isVisible(); }));
+    REQUIRE(QTest::qWaitFor([&] { return !voice->texts.empty() && voice->texts[0].volume == 1; }));
+
     // zoomed in, the page goes along with the words, down and across
     auto inSight = [&] {
         const auto word = reader->spokenWord().value(0).toRectF();
@@ -1378,6 +1400,8 @@ TEST_CASE("reader: a PDF is read aloud: a bar in the place of the tools, a tap o
     CHECK(rig.find("readAloudSpeeds")->property("current").toReal() == 1.5);
     rig.window->resize(360, 2000);
     rig.shot("read-aloud-settings");
+    REQUIRE(rig.find("readAloudVolume"));
+    CHECK(rig.find("readAloudVolume")->property("value").toReal() == 1);
     rig.app->setReadAloudSpeed(1.25);
     CHECK(rig.find("readAloudSpeeds")->property("current").toReal() == 1.25);
     CHECK(rig.reader->speed() == 2);

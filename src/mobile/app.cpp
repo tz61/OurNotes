@@ -39,6 +39,7 @@
 #include "gui/note_html.h"
 #include "gui/note_numbers.h"
 #include "gui/read_aloud.h"
+#include "gui/speaker.h"
 #include "gui/recent_reading.h"
 #include "gui/rich_text_images.h"
 #include "gui/signing_in.h"
@@ -87,6 +88,8 @@ App::App(QObject* parent) : QObject(parent), items_(this)
     gui::setDefaultPageTones(0, 45);
     connect(&ctx, &AppContext::pageToneChanged, this, &App::brightnessChanged);
     connect(&ctx, &AppContext::readAloudSpeedChanged, this, &App::readAloudSpeedChanged);
+    connect(&ctx, &AppContext::readAloudVolumeChanged, this, &App::readAloudVolumeChanged);
+    connect(&ctx, &AppContext::googleVoicesChanged, this, &App::readAloudVolumeChanged);
 
     connect(&sync_, &gui::SyncController::started, this, [this] {
         syncStatus_ = tr("Syncing…");
@@ -1088,6 +1091,11 @@ void App::keepBrightness() { AppContext::get().config().save(); }
 
 qreal App::readAloudSpeed() const { return gui::ReadAloud::defaultSpeed(); }
 void App::setReadAloudSpeed(qreal speed) { gui::ReadAloud::setDefaultSpeed(speed); }
+
+qreal App::readAloudVolume() const { return std::min(gui::Speaker::volume(), gui::Speaker::loudest()); }
+void App::setReadAloudVolume(qreal volume) { gui::Speaker::setVolume(volume, false); }
+qreal App::readAloudLoudest() const { return gui::Speaker::loudest(); }
+void App::keepReadAloudVolume() { gui::Speaker::setVolume(gui::Speaker::volume()); }
 
 QVariantList App::readAloudSpeeds() const
 {

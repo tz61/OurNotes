@@ -95,7 +95,9 @@ Windows, with an app for Android, iPhone and iPad to read, annotate, write notes
   from that one; Space pauses, Esc ends it (with another tool than the first in hand, or a
   translation open, Esc goes back to the first tool and closes the translation, and the next
   Esc ends the reading). A bar over the page goes back and on by sentences
-  and sets the speed, from half to three times as fast, for all PDFs or for this one. Page
+  and sets the speed, from half to three times as fast, for all PDFs or for this one, and the
+  volume, so that it is heard over music: kept on each device by itself, and with Google's voices
+  (on Android with all) up to three times as loud as the voice is. Page
   numbers, running heads, citations, tables and long formulas are left out. The voices are the
   system's own, or, with a [key for Google](docs/server.md#a-key-for-google) on your server,
   Google's WaveNet voices, which sound much better: chosen for each language in Preferences,
