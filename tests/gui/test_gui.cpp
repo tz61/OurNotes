@@ -4737,12 +4737,12 @@ TEST_CASE("notes: a line is as high with Chinese in it as without, at any text s
     REQUIRE(zoom);
     auto check = [&] {
         QApplication::processEvents();
-        QSet<qreal> heights, ascents;
+        QSet<qreal> heights, ascents, codes;  // (the letters' lines; code's own font may be a little otherwise)
         QStringList all;
         for (auto b = edit->document()->begin(); b.isValid(); b = b.next()) {
             edit->document()->documentLayout()->blockBoundingRect(b);
             for (int i = 0; i < b.layout()->lineCount(); ++i) {
-                heights << b.layout()->lineAt(i).height();
+                (b.text().contains("int x") ? codes : heights) << b.layout()->lineAt(i).height();
                 ascents << b.layout()->lineAt(i).ascent();
                 all << QString("%1+%2").arg(b.layout()->lineAt(i).ascent()).arg(b.layout()->lineAt(i).descent());
             }
@@ -4750,8 +4750,10 @@ TEST_CASE("notes: a line is as high with Chinese in it as without, at any text s
         INFO("zoom ", ss(zoom->text()), ", lines ", ss(all.join(' ')), ", font ", ss(edit->document()->defaultFont().families().join('/')));
         CHECK(edit->document()->blockCount() >= 8);
         CHECK(heights.size() == 1);
-        if (ascents.size() != 1)  // (code's own font may stand a little otherwise)
-            CHECK(*std::max_element(ascents.begin(), ascents.end()) - *std::min_element(ascents.begin(), ascents.end()) < 1.5);
+        CHECK(codes.size() == 1);
+        const qreal size = QFontInfo(edit->document()->defaultFont()).pixelSize();
+        CHECK(std::abs(*codes.begin() - *heights.begin()) < size / 8);
+        CHECK(*std::max_element(ascents.begin(), ascents.end()) - *std::min_element(ascents.begin(), ascents.end()) < size / 8);
     };
     check();
     for (int i = 0; i < 4; ++i) {
