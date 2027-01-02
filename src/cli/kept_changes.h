@@ -5,13 +5,14 @@
 
 #include "cli/commands.h"
 
-// What Claude changed or deleted over the internet (mcp_http.h), with what was there before: in
-// DIR/changes.json beside the user's copy of the library, so that it can be put back. Only of
+// What a chat changed or deleted (`mcp --write`, and over the internet: mcp_http.h), with what was
+// there before: in DIR/changes.json beside the library, so that it can be put back. Only of
 // the tools that change something; the last changes, and no more than a few MB. What was added is
 // kept too: undone, it goes to the trash (an annotation, which has none, is deleted).
 class KeptChanges {
 public:
     explicit KeptChanges(on::fs::path dir);
+    static bool keeps(const std::string& tool);  // what this one changes
 
     // Before a tool runs: what it is about to change is written down. Throws when it cannot be,
     // and the tool is not to run then.

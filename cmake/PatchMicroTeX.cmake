@@ -511,6 +511,278 @@ ournotes_microtex_fix(src/latex.cpp [=[
     delete userdata_fallback;]=] [=[
     free(userdata_fallback);  // OurNotes]=])
 
+# ---- A sign in a style whose font does not have it (\mathit{\Omega}): read past nothing
+ournotes_microtex_fix(src/fonts/fonts.cpp [=[
+  if (_isBold && cf.fontId == cf.boldFontId) {
+    id = info->getBoldId();
+    info = getInfo(id);
+    cf = CharFont(cf.chr, id);
+  }
+  if (_isRoman) {
+    id = info->getRomanId();
+    info = getInfo(id);
+    cf = CharFont(cf.chr, id);
+  }
+  if (_isSs) {
+    id = info->getSsId();
+    info = getInfo(id);
+    cf = CharFont(cf.chr, id);
+  }
+  if (_isTt) {
+    id = info->getTtId();
+    info = getInfo(id);
+    cf = CharFont(cf.chr, id);
+  }
+  if (_isIt) {
+    id = info->getItId();
+    info = getInfo(id);
+    cf = CharFont(cf.chr, id);
+  }]=] [=[
+  // OurNotes: into the font of a style as far as that has the sign. What some have at 173 (the
+  // capital omega, a circled times) others have at 171.
+  auto into = [&](int to) {
+    const int c = (int) cf.chr, other = c == 171 ? 173 : c == 173 ? 171 : c;
+    auto there = getInfo(to);
+    for (int chr : {c, other}) {
+      if (there->getMetrics((wchar_t) chr) == nullptr) continue;
+      id = to;
+      info = there;
+      cf = CharFont((wchar_t) chr, to);
+      return;
+    }
+  };
+  if (_isBold && cf.fontId == cf.boldFontId) into(info->getBoldId());
+  if (_isRoman) into(info->getRomanId());
+  if (_isSs) into(info->getSsId());
+  if (_isTt) into(info->getTtId());
+  if (_isIt) into(info->getItId());]=])
+ournotes_microtex_fix(src/fonts/fonts.cpp [=[
+  const float* m = info->getMetrics(cf.chr);
+]=] [=[
+  static const float none[4] = {0, 0, 0, 0};  // OurNotes
+  const float* m = info->getMetrics(cf.chr);
+  if (m == nullptr) m = none;
+]=])
+
+# ---- Signs that were not drawn, or others in their place. The fonts have some at codes that are
+# nothing to see to Unicode (the \langle of \big at that of the soft hyphen, 173, those of stmaryrd
+# at control characters), and Qt leaves those out of a text. And it finds a font by its name: where
+# LyX's are installed, which have the same names and some signs elsewhere, an \Omega was drawn as
+# "«". Such are drawn as the glyphs they are in the font's own file.
+ournotes_microtex_fix(src/platform/qt/graphic_qt.h [=[
+  static QMap<QString, QString> _loaded_families;
+
+public:
+]=] [=[
+  static QMap<QString, QString> _loaded_families;
+  QString _file;  // OurNotes
+
+public:
+  const QString& getFile() const { return _file; }  // OurNotes: "" for one given by its name
+]=])
+ournotes_microtex_fix(src/platform/qt/graphic_qt.cpp [=[
+  if(_loaded_families.contains(filename)) {
+]=] [=[
+  _file = filename;  // OurNotes
+  if(_loaded_families.contains(filename)) {
+]=])
+ournotes_microtex_fix(src/platform/qt/graphic_qt.cpp [=[
+#include <QFontDatabase>
+#include <QPainter>]=] [=[
+#include <QFontDatabase>
+#include <QGlyphRun>  // OurNotes
+#include <QHash>
+#include <QPainterPath>
+#include <QRawFont>
+#include <QPainter>]=])
+ournotes_microtex_fix(src/platform/qt/graphic_qt.cpp [=[
+void Graphics2D_qt::drawChar(wchar_t c, float x, float y) {
+]=] [=[
+// OurNotes: a font from its own file (never let go: it would be after Qt's fonts are gone)
+static const qreal kRawPixels = 40;
+static const QRawFont& rawFont(const QString& file) {
+  static auto* fonts = new QHash<QString, QRawFont>;
+  auto it = fonts->find(file);
+  if (it == fonts->end()) it = fonts->insert(file, QRawFont(file, kRawPixels, QFont::PreferNoHinting));
+  return *it;
+}
+
+// Whether the font of that name is another one, installed on this computer
+static bool isAnother(const QString& file, const QString& family) {
+#if defined(Q_OS_ANDROID) || defined(Q_OS_IOS)
+  return false;
+#else
+  static QHash<QString, bool> known;
+  auto it = known.find(file);
+  if (it == known.end())
+    it = known.insert(file, QRawFont::fromFont(QFont(family)).fontTable("head") != rawFont(file).fontTable("head"));
+  return *it;
+#endif
+}
+
+void Graphics2D_qt::drawChar(wchar_t c, float x, float y) {
+  if (const QString& file = _font->getFile();
+      !file.isEmpty() && (c < 0x20 || (c >= 0x7f && c < 0xa0) || c == 0xad || isAnother(file, _font->getQFont().family()))) {
+    const QRawFont& raw = rawFont(file);
+    const auto glyphs = raw.glyphIndexesForString(QString(QChar(ushort(c))));
+    if (glyphs.size() == 1 && glyphs[0] != 0) {
+      const qreal size = _font->getQFont().pointSizeF();  // (a point is a pixel here)
+      _painter->save();
+      _painter->translate(x, y);
+      _painter->scale(size / kRawPixels, size / kRawPixels);
+      if (_painter->combinedTransform().determinant() > 1) {  // (large, Qt draws nothing of a run)
+        _painter->fillPath(raw.pathForGlyph(glyphs[0]), _painter->pen().brush());
+      } else {
+        QGlyphRun run;
+        run.setRawFont(raw);
+        run.setGlyphIndexes(glyphs);
+        run.setPositions({QPointF(0, 0)});
+        _painter->drawGlyphRun(QPointF(0, 0), run);
+      }
+      _painter->restore();
+      return;
+    }
+  }
+]=])
+
+# ---- \\[6pt] and \\*: how much further down the next line is. MicroTeX showed the brackets.
+ournotes_microtex_fix(src/core/parser.h [=[
+  void addRow() const;
+]=] [=[
+  void addRow() const;
+
+  // OurNotes: what may follow a \\, a star and a length in brackets: kept for the row it ends
+  void readRowSpace();
+  mutable sptr<SpaceAtom> _rowSpace;
+]=])
+ournotes_microtex_fix(src/core/parser.h [=[
+class TeXParser {]=] [=[
+class SpaceAtom;  // OurNotes
+
+class TeXParser {]=])
+ournotes_microtex_fix(src/core/parser.cpp [=[
+  ((ArrayFormula*) _formula)->addRow();
+}
+
+wstring TeXParser::getDollarGroup(]=] [=[
+  if (_rowSpace != nullptr) ((ArrayFormula*) _formula)->addRowSpace(_rowSpace);  // OurNotes
+  _rowSpace = nullptr;
+  ((ArrayFormula*) _formula)->addRow();
+}
+
+void TeXParser::readRowSpace() {
+  _rowSpace = nullptr;
+  if (_pos < _len && _latex[_pos] == '*') _pos++;
+  int at = _pos;
+  while (at < _len && iswspace(_latex[at])) at++;
+  if (at >= _len || _latex[at] != '[') return;
+  const auto close = _latex.find(L']', at);
+  if (close == wstring::npos) return;
+  // a length and nothing else: the next line may begin with a [ of its own
+  string in;
+  for (auto i = (size_t) at + 1; i < close; i++) {
+    if (_latex[i] > 126) return;
+    if (!iswspace(_latex[i])) in += (char) _latex[i];
+  }
+  size_t digits = 0;
+  while (digits < in.size() && (isdigit((unsigned char) in[digits]) || strchr("+-.", in[digits]) != nullptr)) digits++;
+  float number = 1;
+  if (digits > 0) valueof(in.substr(0, digits), number);
+  if (in.substr(0, digits) == "-") number = -1;
+  const string unit = in.substr(digits);
+  // (what is absolute, by a text of 10 points, as LaTeX's own is)
+  static const std::map<string, float> points{
+    {"pt", 1.f}, {"bp", 1.004f}, {"pc", 12.f}, {"in", 72.27f}, {"cm", 28.45f}, {"mm", 2.845f}, {"\\jot", 3.f},
+    {"\\baselineskip", 12.f}, {"\\normalbaselineskip", 12.f}, {"\\smallskipamount", 3.f}, {"\\medskipamount", 6.f},
+    {"\\bigskipamount", 12.f}};
+  auto known = points.find(unit);
+  if (known != points.end() && (digits > 0 || unit[0] == '\\')) {
+    _rowSpace = sptrOf<SpaceAtom>(UnitType::em, 0.f, number * known->second / 10, 0.f);
+  } else if (digits > 0 && (unit == "em" || unit == "ex" || unit == "mu")) {
+    _rowSpace = sptrOf<SpaceAtom>(unit == "em" ? UnitType::em : unit == "ex" ? UnitType::ex : UnitType::mu, 0.f, number, 0.f);
+  } else {
+    return;
+  }
+  _pos = (int) close + 1;
+}
+
+wstring TeXParser::getDollarGroup(]=])
+ournotes_microtex_fix(src/core/parser.cpp [=[
+#include "core/parser.h"
+]=] [=[
+#include "core/parser.h"
+
+#include <cstring>  // OurNotes
+#include <cwctype>
+#include <map>
+]=])
+ournotes_microtex_fix(src/core/formula.h [=[
+  void addRowSpecifier(const sptr<CellSpecifier>& spe);
+]=] [=[
+  void addRowSpecifier(const sptr<CellSpecifier>& spe);
+
+  // OurNotes: more room under the row being filled
+  void addRowSpace(const sptr<SpaceAtom>& space) { _rowSpaces[(int) _row] = space; }
+  std::map<int, sptr<SpaceAtom>> _rowSpaces;
+]=])
+ournotes_microtex_fix(src/core/formula.cpp [=[
+  for (auto& c : _array) {
+    for (auto& j : c) vr->append(j);
+  }
+]=] [=[
+  for (size_t i = 0; i < _array.size(); i++) {  // OurNotes
+    auto space = _rowSpaces.find((int) i);
+    for (size_t j = 0; j < _array[i].size(); j++) {
+      auto atom = _array[i][j];
+      if (space != _rowSpaces.end() && j + 1 == _array[i].size() && atom != nullptr) {
+        auto more = sptrOf<VRowAtom>(atom);
+        more->append(space->second);
+        atom = more;
+      }
+      vr->append(atom);
+    }
+  }
+]=])
+ournotes_microtex_fix(src/core/macro_impl.h [=[
+    arr.add(tp._formula->_root);
+    arr.addRow();
+    TeXParser parser(]=] [=[
+    arr.add(tp._formula->_root);
+    if (tp._rowSpace != nullptr) arr.addRowSpace(tp._rowSpace);  // OurNotes
+    tp._rowSpace = nullptr;
+    arr.addRow();
+    TeXParser parser(]=])
+ournotes_microtex_fix(src/core/macro_impl.h [=[
+inline macro(backslashcr) {
+]=] [=[
+inline macro(backslashcr) {
+  tp.readRowSpace();  // OurNotes
+]=])
+ournotes_microtex_fix(src/atom/atom_matrix.cpp [=[
+  // Recalculate the height of the row
+  recalculateLine(rows,]=] [=[
+  for (auto& [row, space] : _matrix->_rowSpaces)  // OurNotes
+    if (row < rows) lineDepth[row] += space->createBox(env)->_height;
+  // Recalculate the height of the row
+  recalculateLine(rows,]=])
+ournotes_microtex_fix(src/atom/atom_matrix.cpp [=[
+    if (atom->_alignment != Alignment::none) alignment = atom->_alignment;
+    vb->add(Vsep);
+    vb->add(sptrOf<HBox>(atom->createBox(env), tw, alignment));
+  }
+
+  if (_column->rows() > 1) {]=] [=[
+    if (atom->_alignment != Alignment::none) alignment = atom->_alignment;
+    vb->add(Vsep);
+    if (auto more = _column->_rowSpaces.find((int) i - 1); more != _column->_rowSpaces.end())  // OurNotes
+      vb->add(more->second->createBox(env));
+    vb->add(sptrOf<HBox>(atom->createBox(env), tw, alignment));
+  }
+
+  if (_column->rows() > 1) {
+    if (auto more = _column->_rowSpaces.find(_column->rows() - 2); more != _column->_rowSpaces.end())
+      vb->add(more->second->createBox(env));]=])
+
 # ---- Android: a font of 1 point drawn enlarged, as every letter of a formula is, comes out
 # as nothing there (its outlines at that size are). One of 32 points drawn smaller is right.
 ournotes_microtex_fix(src/platform/qt/graphic_qt.cpp [=[
@@ -531,3 +803,107 @@ ournotes_microtex_fix(src/platform/qt/graphic_qt.cpp [=[
 #endif
   _painter->drawText(QPointF(x, y), text);
 }]=])
+
+# Chinese (what TeX's fonts lack) in a formula: a third larger than its letters, as points were
+# taken for pixels, and in whatever serif font there is, a bold one. Now as large as they are, in
+# the program's own font, that of the words around it. (Measured ten times as large: exactly.)
+ournotes_microtex_fix(src/platform/qt/graphic_qt.cpp [=[
+  _font(f->getQFont()),
+  _text(wstring_to_QString(src))
+{
+}
+
+void TextLayout_qt::getBounds(Rect& r) {
+  QFontMetricsF fm(_font);
+  QRectF br(fm.boundingRect(_text));
+
+  r.x = br.left();
+  r.y = br.top();
+  r.w = br.width();
+  r.h = br.height();
+}
+
+void TextLayout_qt::draw(Graphics2D& g2, float x, float y) {
+  Graphics2D_qt& g = static_cast<Graphics2D_qt&>(g2);
+  g.getQPainter()->setFont(_font);
+  g.getQPainter()->drawText(QPointF(x, y), _text);
+}]=] [=[
+  _font(f->getQFont()),
+  _text(wstring_to_QString(src))
+{
+  const qreal size = _font.pointSizeF();  // OurNotes: it is in pixels
+  if (_font.family() == QLatin1String("Serif") || _font.family() == QLatin1String("SansSerif")) {
+    QFont own = QGuiApplication::font();
+    own.setBold(_font.bold());
+    own.setItalic(_font.italic());
+    _font = own;
+  }
+  _font.setPixelSize(qMax(1, qRound(size * kTextTimes)));
+}
+
+void TextLayout_qt::getBounds(Rect& r) {
+  QFontMetricsF fm(_font);
+  QRectF br(fm.boundingRect(_text));
+
+  r.x = br.left() / kTextTimes;
+  r.y = br.top() / kTextTimes;
+  r.w = br.width() / kTextTimes;
+  r.h = br.height() / kTextTimes;
+}
+
+void TextLayout_qt::draw(Graphics2D& g2, float x, float y) {
+  QPainter* p = static_cast<Graphics2D_qt&>(g2).getQPainter();
+  p->save();
+  p->setFont(_font);
+  p->translate(x, y);
+  p->scale(1.0 / kTextTimes, 1.0 / kTextTimes);
+  p->drawText(QPointF(0, 0), _text);
+  p->restore();
+}]=])
+ournotes_microtex_fix(src/platform/qt/graphic_qt.cpp [=[
+TextLayout_qt::TextLayout_qt(const std::wstring& src, const sptr<Font_qt>& f) :]=] [=[
+#include <QGuiApplication>
+static const int kTextTimes = 10;  // OurNotes
+
+TextLayout_qt::TextLayout_qt(const std::wstring& src, const sptr<Font_qt>& f) :]=])
+
+# \underbrace{a}_{text wider than the brace}: the brace stood lower, by as much as it is thick and
+# more. Put in the middle of a wider box, it lost where it begins (its height, less than nothing).
+ournotes_microtex_fix(src/atom/atom_basic.cpp [=[
+  del = sptrOf<HBox>(del, mx, Alignment::center);
+  if (sb != nullptr && mx - sb->_width > PREC) {]=] [=[
+  const float over = del->_height, under = del->_depth;  // OurNotes
+  del = sptrOf<HBox>(del, mx, Alignment::center);
+  del->_height = over;
+  del->_depth = under;
+  if (sb != nullptr && mx - sb->_width > PREC) {]=])
+
+# ---- A colour changes no spacing
+
+# m(x) \textcolor{blue}{- u}: the minus at the start of what is coloured was one of a number (nothing
+# after "it"), and so was one at its end, \textcolor{blue}{m(x) -} u
+ournotes_microtex_fix(src/atom/atom_row.cpp [=[
+      && ((prev == nullptr || _binSet[static_cast<i8>(prev->rightType())]) || next == nullptr)) {]=] [=[
+      && ((prev == nullptr || _binSet[static_cast<i8>(prev->rightType())])
+          || (next == nullptr && cur->rightType() == AtomType::binaryOperator))) {  // OurNotes]=])
+ournotes_microtex_fix(src/atom/atom_row.cpp [=[
+    changeToOrd(atom.get(), _previousAtom.get(), nextAtom.get());]=] [=[
+    changeToOrd(atom.get(), _previousAtom.get(), nextAtom == nullptr && _followed ? at.get() : nextAtom.get());  // OurNotes]=])
+ournotes_microtex_fix(src/atom/atom_row.h [=[
+  bool _lookAtLastAtom;
+
+  RowAtom() :]=] [=[
+  bool _lookAtLastAtom;
+  bool _followed = false;  // OurNotes: a part of a row, and what is after it is not known here
+
+  RowAtom() :]=])
+ournotes_microtex_fix(src/atom/atom_basic.cpp [=[
+  _elements = sptrOf<RowAtom>(atom);
+}
+
+void ColorAtom::defineColor]=] [=[
+  _elements = sptrOf<RowAtom>(atom);
+  _elements->_followed = true;  // OurNotes
+}
+
+void ColorAtom::defineColor]=])

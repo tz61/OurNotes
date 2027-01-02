@@ -8,6 +8,7 @@ import android.content.IntentFilter;
 import android.media.AudioAttributes;
 import android.media.AudioFocusRequest;
 import android.media.AudioManager;
+import android.os.Build;
 import android.os.Bundle;
 import android.speech.tts.TextToSpeech;
 import android.speech.tts.UtteranceProgressListener;
@@ -32,12 +33,13 @@ public class Voice {
     private static class Text {
         int id;
         String text, language;
-        float rate;
+        float rate, volume;
     }
 
     private final Context context;
     private final AudioManager audio;
     private final AudioFocusRequest focus;
+    private final Loudness loudness;
     private long to;  // 0: nobody listens any more
     private TextToSpeech speech;
     private boolean ready, none;
@@ -45,6 +47,8 @@ public class Voice {
     private final List<Text> waiting = new ArrayList<>();
     private String language = "";
     private boolean reading;
+    private boolean focused;   // the sound is ours alone
+    private Object callsHeard;  // beside music: told of calls (Android 12)
 
     private final BroadcastReceiver unplugged = new BroadcastReceiver() {
         @Override
@@ -66,6 +70,7 @@ public class Voice {
                     if (change < 0)
                         tellInterrupted();
                 }).build();
+        loudness = new Loudness(context);
         speech = new TextToSpeech(context.getApplicationContext(), status -> begun(status, attributes));
     }
 
@@ -128,13 +133,16 @@ public class Voice {
         }
         speech.setSpeechRate(text.rate);
         Bundle how = new Bundle();
-        if (quiet)
-            how.putFloat(TextToSpeech.Engine.KEY_PARAM_VOLUME, 0);
+        how.putFloat(TextToSpeech.Engine.KEY_PARAM_VOLUME, quiet ? 0 : Math.min(text.volume, 1));
+        loudness.set(text.volume);
+        if (text.volume > 1)
+            how.putInt(TextToSpeech.Engine.KEY_PARAM_SESSION_ID, loudness.session());
         if (speech.speak(text.text, TextToSpeech.QUEUE_ADD, how, Integer.toString(text.id)) != TextToSpeech.SUCCESS && to != 0)
             failed(to, false);
     }
 
-    public synchronized void say(int id, String text, String language, float rate) {
+    // volume: 1 as the voice is by itself, up to 3 (Speaker::kLoudest)
+    public synchronized void say(int id, String text, String language, float rate, float volume) {
         if (none && to != 0)
             failed(to, true);
         if (none || speech == null)
@@ -144,6 +152,7 @@ public class Voice {
         t.text = text;
         t.language = language;
         t.rate = rate;
+        t.volume = volume;
         if (ready)
             speak(t);
         else
@@ -156,8 +165,9 @@ public class Voice {
             speech.stop();
     }
 
-    // While it is read the screen stays on, and the sound of other apps waits. A PDF (it has a title)
-    // is read behind other apps as well.
+    // While it is read the screen stays on. Music of another app that is playing plays on beside it; else
+    // the sound is this app's, and what begins later in another one ends the reading. A PDF (it has a
+    // title) is read behind other apps as well.
     public synchronized void use(int use, String title) {
         if (!title.isEmpty())
             ReadingService.show(context, this, use, title);
@@ -166,10 +176,17 @@ public class Voice {
             return;
         reading = on;
         if (on) {
-            audio.requestAudioFocus(focus);
+            focused = !audio.isMusicActive();
+            if (focused)
+                audio.requestAudioFocus(focus);
+            else
+                hearCalls(true);
             context.registerReceiver(unplugged, new IntentFilter(AudioManager.ACTION_AUDIO_BECOMING_NOISY));
         } else {
-            audio.abandonAudioFocusRequest(focus);
+            if (focused)
+                audio.abandonAudioFocusRequest(focus);
+            hearCalls(false);
+            focused = false;
             context.unregisterReceiver(unplugged);
         }
         if (context instanceof Activity) {
@@ -183,6 +200,23 @@ public class Voice {
         }
     }
 
+    // Without the audio focus nothing tells of a call, which the reading has to wait for
+    private void hearCalls(boolean on) {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.S)
+            return;
+        if (on && callsHeard == null) {
+            AudioManager.OnModeChangedListener heard = mode -> {
+                if (mode != AudioManager.MODE_NORMAL)
+                    tellInterrupted();
+            };
+            audio.addOnModeChangedListener(context.getMainExecutor(), heard);
+            callsHeard = heard;
+        } else if (!on && callsHeard != null) {
+            audio.removeOnModeChangedListener((AudioManager.OnModeChangedListener) callsHeard);
+            callsHeard = null;
+        }
+    }
+
     public synchronized void end() {
         use(ReadingService.OFF, "OurNotes");
         to = 0;
@@ -190,6 +224,7 @@ public class Voice {
         if (speech != null)
             speech.shutdown();
         speech = null;
+        loudness.release();
         ready = false;
     }
 

@@ -36,7 +36,9 @@
 #include "gui/connector_server.h"
 #include "gui/icons.h"
 #include "gui/note_editor.h"
+#include "gui/note_numbers.h"
 #include "gui/read_aloud.h"
+#include "gui/reading_timer.h"
 #include "gui/reader/translation_popup.h"
 #include "gui/speaker_google.h"
 #include "gui/server_dialogs.h"
@@ -45,6 +47,7 @@
 #include "gui/theme.h"
 #include "gui/ui_scale.h"
 #include "gui/voice_trial.h"
+#include "gui/volume_slider.h"
 #include "sync/http_transport.h"
 
 namespace on::gui {
@@ -334,10 +337,11 @@ QWidget* PreferencesDialog::readingPage()
     addControl(form, tr("Read aloud at:"), readAloud);
     connect(readAloud, &QComboBox::currentIndexChanged, this,
             [readAloud] { ReadAloud::setDefaultSpeed(readAloud->currentData().toDouble()); });
+    addControl(form, tr("Read aloud volume:"), new VolumeSlider(page));
     addVoices(form, page);
 
     addHeading(form, tr("Notes"));
-    // the size notes start at; each note view also has its own −/+ (Ctrl+wheel)
+    // the size of notes that were not given one of their own with −/+ (Ctrl+wheel)
     auto* noteZoom = new QComboBox(page);
     noteZoom->setObjectName("noteZoomDefault");
     int zoom = NoteEditor::defaultZoom();
@@ -346,8 +350,8 @@ QWidget* PreferencesDialog::readingPage()
     if (noteZoom->findData(zoom) < 0)
         noteZoom->addItem(QString("%1%").arg(zoom), zoom);
     noteZoom->setCurrentIndex(noteZoom->findData(zoom));
-    noteZoom->setToolTip(tr("The text size of notes; each note view can be made larger or smaller with its "
-                            "\u2212 and + buttons or Ctrl+wheel."));
+    noteZoom->setToolTip(tr("The text size of notes; one made larger or smaller with its \u2212 and + buttons or "
+                            "Ctrl+wheel keeps its own."));
     addControl(form, tr("Text size:"), noteZoom);
     connect(noteZoom, &QComboBox::currentIndexChanged, this, [noteZoom] {
         auto& ctx = AppContext::get();
@@ -356,6 +360,13 @@ QWidget* PreferencesDialog::readingPage()
         emit ctx.appearanceChanged();
     });
     form->addRow(tr("Formula colour:"), formulaColorRow(page));
+    auto* numberNew = new QCheckBox(tr("Number new display formulas ($$…$$): (1), (2)…"), page);
+    numberNew->setObjectName("numberFormulas");
+    numberNew->setChecked(numbersNewFormulas());
+    numberNew->setToolTip(tr("Each formula's number can be put on or taken off by itself in its menu (a right-click), "
+                             "and those of a whole note with the formula button over it."));
+    form->addRow(QString(), numberNew);
+    connect(numberNew, &QCheckBox::toggled, this, [](bool on) { setNumbersNewFormulas(on); });
 
     addHeading(form, tr("Reading Time"));
     // reading time (see ReadingTimer)
@@ -365,7 +376,7 @@ QWidget* PreferencesDialog::readingPage()
         ctx.config().save();
         emit ctx.readingSettingsChanged();
     };
-    auto* reading = new QCheckBox(tr("Count the time spent reading PDFs, kept in your own library and synced with it"),
+    auto* reading = new QCheckBox(tr("Count the time spent on PDFs and notes, kept in your own library and synced with it"),
                                   page);
     reading->setObjectName("readingEnabled");
     reading->setChecked(cfg.get("/reading/enabled", true).get<bool>());
@@ -374,15 +385,16 @@ QWidget* PreferencesDialog::readingPage()
     idle->setObjectName("readingIdleMinutes");
     idle->setRange(1, 30);
     idle->setSuffix(tr(" min"));
-    idle->setValue(std::clamp(cfg.get("/reading/idleMinutes", 2).get<int>(), 1, 30));
+    idle->setValue(ReadingTimer::idleMinutes());
     auto* idleRow = new QWidget(page);
     auto* idleLayout = new QHBoxLayout(idleRow);
     idleLayout->setContentsMargins(0, 0, 0, 0);
-    idleLayout->addWidget(new QLabel(tr("Pause after"), idleRow));
+    idleLayout->addWidget(new QLabel(tr("Count up to"), idleRow));
     idleLayout->addWidget(idle);
     idleLayout->addWidget(new QLabel(tr("without mouse or keyboard input"), idleRow), 1);
-    idleRow->setToolTip(tr("The time after the last input is not counted. Reading a page can take a minute or two "
-                           "without touching anything."));
+    idleRow->setToolTip(tr("A page is read without touching anything: so long counts as well, and what is beyond it does "
+                           "not, until the next input. A PDF read aloud counts throughout. In another window or program, "
+                           "or minimized, nothing counts. The same on all your devices."));
     form->addRow(QString(), idleRow);
     auto* showReading = new QCheckBox(tr("Show today's reading time in the status bar"), page);
     showReading->setObjectName("readingInStatusBar");
@@ -397,7 +409,10 @@ QWidget* PreferencesDialog::readingPage()
         changedReading("/reading/enabled", on);
         follow();
     });
-    connect(idle, &QSpinBox::valueChanged, this, [changedReading](int v) { changedReading("/reading/idleMinutes", v); });
+    connect(idle, &QSpinBox::valueChanged, this, [](int v) {
+        ReadingTimer::setIdleMinutes(v);
+        emit AppContext::get().readingSettingsChanged();
+    });
     connect(showReading, &QCheckBox::toggled, this,
             [changedReading](bool on) { changedReading("/reading/showInStatusBar", on); });
 

@@ -15,5 +15,7 @@ QIcon colorIcon(const QString& color, int size = 14, bool round = true);
 // the second at the upper right, the third below), drawn now: call it again after a
 // change of theme.
 QIcon paletteIcon(const QStringList& colors, int size = 18);
+// A line as thick as schema::kLineWidths has it, in the text's colour.
+QIcon lineWidthIcon(double width, int size = 18);
 
 } // namespace on::gui

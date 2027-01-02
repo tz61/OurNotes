@@ -12,6 +12,7 @@ namespace on::gui {
 // windows and on the phone's pages.
 QString syncTimeText(const std::string& iso);  // "Today 14:05"
 QString syncKindText(const std::string& kind);  // "Annotation", "Journal Article"
+QString syncChangeKind(const Json& change);  // the same, of a setting what it is: "Reading time", "Reading place"
 QString syncActionText(const std::string& action);
 QString syncRunText(const Json& run);  // "↓ 3 received  ↑ 1 sent", or what went wrong
 QString syncChangeTitle(const Json& change);

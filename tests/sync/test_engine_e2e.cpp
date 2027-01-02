@@ -155,6 +155,67 @@ TEST_CASE("e2e: switching targets re-uploads everything")
     CHECK(r.pushed == 1);
 }
 
+TEST_CASE("e2e: read on in two places at once: where one was last, and no conflict to be told of")
+{
+    TempDir tmp;
+    auto folder = tmp / "shared";
+    Library a(tmp / "a"), b(tmp / "b");
+    LocalTransport ta(folder), tb(folder);
+    auto la = a.defaultLibrary();
+    auto paper = jstr(a.createItem(la, Json{{"itemType", "book"}, {"title", "The paper"}}), "key");
+    auto pdf = jstr(a.createItem(la, Json{{"itemType", "attachment"}, {"linkMode", "imported_file"}, {"parentItem", paper}, {"title", "PDF"}}), "key");
+    auto note = jstr(a.createNote(la, "<p>Of a note</p><p>more</p>", ""), "key");
+    const auto page = kPagePlacePrefix + pdf, place = kNotePlacePrefix + note;
+    CHECK(readingPlaceOf(page) == pdf);
+    CHECK(readingPlaceOf(place) == note);
+    CHECK(readingPlaceOf("tagColors").empty());
+    run(a, ta, "folder");
+    run(b, tb, "folder");
+    auto lb = b.libraryByUid(a.library(la)->uid)->id;
+    auto at = [](int block) { return Json{{"block", block}, {"words", "w" + std::to_string(block)}, {"letter", 0}}; };
+    a.setSetting(la, page, 1);
+    a.setSetting(la, place, at(1));
+    auto sent = run(a, ta, "folder");
+    REQUIRE(sent.changes.size() == 2);
+    std::set<std::string> titles;
+    for (auto& c : sent.changes)
+        titles.insert(c.title);
+    CHECK(titles == std::set<std::string>{"Of a note", "The paper"});
+    run(b, tb, "folder");
+    CHECK(b.setting(lb, place) == at(1));
+
+    for (bool lastHere : {true, false}) {
+        CAPTURE(lastHere);
+        const int n = lastHere ? 10 : 20;
+        auto read = [&](Library& lib, int64_t id, int k) {
+            lib.setSetting(id, page, k);
+            lib.setSetting(id, place, at(k));
+            std::this_thread::sleep_for(std::chrono::milliseconds(1100));  // (their times are whole seconds)
+        };
+        if (lastHere) {
+            read(b, lb, n + 1);
+            read(a, la, n);
+        } else {
+            read(a, la, n + 1);
+            read(b, lb, n);
+        }
+        CHECK(run(b, tb, "folder").conflicts == 0);
+        CHECK(run(a, ta, "folder").conflicts == 0);
+        run(b, tb, "folder");
+        for (auto* lib : {&a, &b}) {
+            const auto id = lib == &a ? la : lb;
+            CHECK(lib->setting(id, page) == Json(n));
+            CHECK(lib->setting(id, place) == at(n));
+            CHECK(lib->conflicts(id).empty());
+        }
+    }
+    // (another setting is told of as before)
+    a.setSetting(la, "other", 1);
+    b.setSetting(lb, "other", 2);
+    run(b, tb, "folder");
+    CHECK(run(a, ta, "folder").conflicts == 1);
+}
+
 TEST_CASE("e2e: a PDF replaced on one computer is replaced on the others, no conflict")
 {
     TempDir tmp;

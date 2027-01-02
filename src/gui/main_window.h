@@ -1,6 +1,7 @@
 #pragma once
 
 #include <QMainWindow>
+#include <QPointer>
 #include <QRectF>
 #include <QElapsedTimer>
 #include <QTimer>
@@ -98,6 +99,11 @@ private:
     // back to from a tab, selects the item of that.
     void followShownTab();
     void nameArticle();
+    // For the library's Continue Reading: the tab that is left, or closed, if it was in front for
+    // a while (shortestRead_ ms), and where; and the one in front now, from now on
+    void rememberRead();
+    QPointer<QWidget> readTab_;
+    QElapsedTimer readSince_;
     void showLibrary();  // for something to be selected or made there: not the item of the tab left
     void addReferences(int index, QMenu& menu);  // to a tab's menu
     void showPreferences(int page = 0);

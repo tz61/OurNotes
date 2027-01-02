@@ -42,6 +42,14 @@ void FormulaText::setPixelSize(qreal size)
     measure();
 }
 
+void FormulaText::setWeight(int weight)
+{
+    if (weight == weight_)
+        return;
+    weight_ = weight;
+    measure();
+}
+
 void FormulaText::geometryChange(const QRectF& now, const QRectF& before)
 {
     QQuickPaintedItem::geometryChange(now, before);
@@ -60,6 +68,7 @@ qreal FormulaText::draw(QPainter* p) const
 {
     QFont font;
     font.setPixelSize(qRound(pixelSize_));
+    font.setWeight(QFont::Weight(weight_));
     return gui::drawMathText(p, QRectF(0, 0, width(), 100000), text_, font, color_,
                              window() ? window()->effectiveDevicePixelRatio() : 1);
 }

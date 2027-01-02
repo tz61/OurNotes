@@ -8,6 +8,7 @@
 #include <algorithm>
 
 #include "core/library.h"
+#include "core/util.h"
 #include "gui/app_context.h"
 #include "gui/common.h"
 
@@ -54,7 +55,7 @@ QString readingDuration(int64_t seconds)
 ReadingTimer::ReadingTimer(QObject* parent) : QObject(parent)
 {
     clock = [] { return QDateTime::currentMSecsSinceEpoch(); };
-    tick_.setInterval(10000);
+    tick_.setInterval(kCheckEveryMs);
     connect(&tick_, &QTimer::timeout, this, [this] {
         check();
         if (current_)
@@ -73,46 +74,67 @@ bool ReadingTimer::enabled()
     return !ctx || ctx->config().get("/reading/enabled", true).get<bool>();
 }
 
-int ReadingTimer::idleSeconds()
+int ReadingTimer::idleMinutes()
 {
     auto* ctx = AppContext::tryGet();
-    int minutes = ctx ? ctx->config().get("/reading/idleMinutes", 2).get<int>() : 2;
-    return std::clamp(minutes, 1, 60) * 60;
+    if (!ctx)
+        return kIdleMinutes;
+    try {
+        if (auto minutes = readingIdleMinutes(ctx->library()))
+            return *minutes;
+    } catch (const std::exception&) {
+    }
+    // (up to 0.3.11 each computer had its own)
+    return std::clamp(ctx->config().get("/reading/idleMinutes", kIdleMinutes).get<int>(), 1, 30);
+}
+
+void ReadingTimer::setIdleMinutes(int minutes)
+{
+    if (auto* ctx = AppContext::tryGet())
+        setReadingIdleMinutes(ctx->library(), minutes);
 }
 
 void ReadingTimer::activity() { evaluate(clock(), true); }
 
-void ReadingTimer::check() { evaluate(clock(), false); }
+void ReadingTimer::check() { evaluate(clock(), listening && listening()); }
+
+int64_t ReadingTimer::countedTo(int64_t now) const
+{
+    if (now < current_->last)
+        return current_->last;  // (the clock went back)
+    if (now - current_->seen >= kAsleepMs)
+        now = std::max(current_->seen, current_->last);
+    return std::min<int64_t>(now, current_->last + idleSeconds() * 1000LL);
+}
 
 void ReadingTimer::stop()
 {
     if (!current_)
         return;
-    auto now = clock();
-    auto gap = now - current_->last;
-    end(gap < 0 || gap >= idleSeconds() * 1000LL ? current_->last : now);
+    end(countedTo(clock()));
 }
 
 void ReadingTimer::evaluate(int64_t now, bool input)
 {
     if (!enabled()) {
         if (current_)
-            end(current_->last);
+            end(countedTo(now));
         return;
     }
     auto t = target ? target() : std::nullopt;
     if (current_) {
-        auto gap = now - current_->last;
-        if (gap < 0 || gap >= idleSeconds() * 1000LL)
-            end(current_->last);  // no input for a while (or the clock went back): ended at the last
-        else if (!t || !(*t == current_->target))
-            end(now);  // another PDF, the library, another window or program
+        // no input for longer than counts, the clock set back, the computer asleep meanwhile; or
+        // another PDF or note, the library, another window or program
+        if (auto to = countedTo(now); to != now || !t || !(*t == current_->target))
+            end(to);
+        else
+            current_->seen = now;
     }
     if (t && input) {
         if (!current_) {
             Current c;
             c.target = *t;
-            c.last = now;
+            c.last = c.seen = now;
             c.session.start = c.session.end = now / 1000;
             c.session.attachment = ss(t->attachmentKey);
             c.session.item = c.session.attachment;
@@ -122,6 +144,11 @@ void ReadingTimer::evaluate(int64_t now, bool input)
                 if (auto info = lib.library(t->libraryId))
                     c.session.library = info->uid;
                 c.session.item = lib.topLevelKey(t->libraryId, c.session.attachment);
+                if (auto read = lib.item(t->libraryId, c.session.attachment); read && jstr(*read, "itemType") == "note") {
+                    c.session.note = true;
+                    if (c.session.title.empty())
+                        c.session.title = ss(qs(noteTitle(jstr(*read, "note"))).left(200));
+                }
             }
             current_ = std::move(c);
             tick_.start();
@@ -132,9 +159,9 @@ void ReadingTimer::evaluate(int64_t now, bool input)
                 current_->session.title = ss(t->title.left(200));
         }
     }
-    if (current_ && current_->last - std::max(current_->savedAt, current_->session.start * 1000) >= kSaveEveryMs) {
+    if (current_ && now - std::max(current_->savedAt, current_->session.start * 1000) >= kSaveEveryMs) {
         save(*session());  // (lost in a crash otherwise)
-        current_->savedAt = current_->last;
+        current_->savedAt = now;
     }
 }
 
@@ -154,7 +181,7 @@ std::optional<ReadingSession> ReadingTimer::session() const
     if (!current_)
         return std::nullopt;
     auto s = current_->session;
-    s.end = std::max(s.start, current_->last / 1000);
+    s.end = std::max(s.start, countedTo(clock()) / 1000);
     return s;
 }
 

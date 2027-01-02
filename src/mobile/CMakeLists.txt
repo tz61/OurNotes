@@ -7,8 +7,8 @@ include(MicroTeX)
 include(Speaker)
 
 # From the desktop's interface: what draws or syncs without its windows
-set(_shared app_context colors comment_sign fulltext_indexer icons look math_render math_text memory new_items note_html note_text page_colors page_painter read_aloud reading_timer rich_text_images signing_in sound speaker speaker_google voice_trial sync_controller sync_texts theme
-    translation reader/picture_source)
+set(_shared app_context colors comment_sign cover_image even_lines fulltext_indexer glyphs icons look math_colors math_render math_text memory new_items note_html note_layout note_marks note_numbers note_place note_text page_colors page_painter read_aloud reading_day reading_timer recent_reading rich_text_images signing_in sound speaker speaker_google voice_trial sync_controller sync_texts theme
+    translation reader/picture_source reader/ink_shapes)
 list(TRANSFORM _shared PREPEND "${PROJECT_SOURCE_DIR}/src/gui/")
 list(TRANSFORM _shared APPEND ".cpp")
 add_library(ournotes_mobile_shared STATIC ${_shared})
@@ -31,7 +31,6 @@ qt_add_qml_module(ournotes_mobile
         code_scanner.cpp code_scanner.h
         covers.cpp covers.h
         formula_text.cpp formula_text.h
-        glyphs.cpp glyphs.h
         item_fields.cpp
         items_model.cpp items_model.h
         keyboard.cpp keyboard.h
@@ -55,6 +54,7 @@ qt_add_qml_module(ournotes_mobile
         qml/Main.qml
         qml/LanguageSheet.qml
         qml/VoiceSheet.qml
+        qml/Widths.qml
         qml/LibraryPage.qml
         qml/LibraryPanel.qml
         qml/LinkCard.qml
@@ -79,7 +79,7 @@ qt_add_qml_module(ournotes_mobile
         qml/Theme.qml
         qml/AppPage.qml
         qml/AskDialog.qml
-        qml/Brightness.qml qml/Card.qml
+        qml/Brightness.qml qml/Slide.qml qml/Volume.qml qml/Card.qml
         qml/CardRow.qml qml/Chip.qml
         qml/Cover.qml
         qml/Dots.qml
@@ -103,8 +103,8 @@ qt_add_qml_module(ournotes_mobile
         qml/TranslationCard.qml
         qml/TopBar.qml)
 if(IOS)
-    target_sources(ournotes_mobile PRIVATE ios/code_scanner.mm ios/home_line.mm ios/keyboard.mm ios/photo_picker.mm ios/screen_buffers.mm ios/screen_rate.mm ios/share.mm ios/system_translation.mm ios/top_controller.h photo_picker.h)
-    set_source_files_properties(ios/code_scanner.mm ios/home_line.mm ios/keyboard.mm ios/photo_picker.mm ios/screen_buffers.mm ios/screen_rate.mm ios/share.mm ios/system_translation.mm PROPERTIES COMPILE_OPTIONS "-fobjc-arc" SKIP_PRECOMPILE_HEADERS ON)
+    target_sources(ournotes_mobile PRIVATE ios/code_scanner.mm ios/edit_menu.mm ios/home_line.mm ios/keyboard.mm ios/photo_picker.mm ios/screen_buffers.mm ios/screen_rate.mm ios/share.mm ios/system_translation.mm ios/top_controller.h photo_picker.h)
+    set_source_files_properties(ios/code_scanner.mm ios/edit_menu.mm ios/home_line.mm ios/keyboard.mm ios/photo_picker.mm ios/screen_buffers.mm ios/screen_rate.mm ios/share.mm ios/system_translation.mm PROPERTIES COMPILE_OPTIONS "-fobjc-arc" SKIP_PRECOMPILE_HEADERS ON)
     target_link_libraries(ournotes_mobile PUBLIC "-framework AVFoundation" "-framework IOSurface" "-framework PhotosUI" "-framework UniformTypeIdentifiers" "-framework UIKit")
     # The system's translation is for Swift only; a library of its own, that Qt's tools leave alone
     enable_language(Swift)
@@ -123,6 +123,8 @@ find_package(Qt6GuiPrivate ${Qt6_VERSION} EXACT QUIET)
 if(TARGET Qt6::GuiPrivate)
     target_link_libraries(ournotes_mobile PRIVATE Qt6::GuiPrivate)
     set_source_files_properties(setup.cpp PROPERTIES COMPILE_DEFINITIONS OURNOTES_QT_PRIVATE)
+    target_link_libraries(ournotes_mobile_shared PRIVATE Qt6::GuiPrivate)
+    set_source_files_properties("${PROJECT_SOURCE_DIR}/src/gui/note_layout.cpp" PROPERTIES COMPILE_DEFINITIONS OURNOTES_QT_PRIVATE)
 endif()
 
 # Certificate authorities (Mozilla's, as curl publishes them): a phone has none OpenSSL finds

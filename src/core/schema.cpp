@@ -1,6 +1,7 @@
 #include "core/schema.h"
 
 #include <cctype>
+#include <cmath>
 #include <cstdlib>
 #include <algorithm>
 #include <mutex>
@@ -17,6 +18,60 @@ namespace on::schema {
 const std::vector<Color> kAnnotationColors = {
     {"Yellow", "#ffd400"}, {"Red", "#ff6666"},     {"Green", "#5fb236"},  {"Blue", "#2ea8e5"},
     {"Purple", "#a28ae5"}, {"Magenta", "#e56eee"}, {"Orange", "#f19837"}, {"Gray", "#aaaaaa"}};
+
+const std::vector<LineWidth> kLineWidths = {{"Thin", "thin", 1}, {"Medium", "medium", kUsualLineWidth}, {"Thick", "thick", 4}};
+
+bool hasLine(const Json& annotation)
+{
+    auto type = jstr(annotation, "annotationType");
+    return type == "ink" || type == "underline" || (type == "image" && jstr(annotation, "annotationPicture").empty());
+}
+
+namespace {
+
+Json positionOf(const Json& annotation)
+{
+    auto pos = annotation.value("annotationPosition", Json::object());
+    if (pos.is_string())
+        pos = Json::parse(pos.get<std::string>(), nullptr, false);
+    return pos.is_object() ? pos : Json::object();
+}
+
+} // namespace
+
+double lineWidthOf(const Json& annotation)
+{
+    auto pos = positionOf(annotation);
+    auto it = pos.find("width");
+    return it != pos.end() && it->is_number() && it->get<double>() > 0 ? it->get<double>() : kUsualLineWidth;
+}
+
+void setLineWidth(Json* annotation, double width)
+{
+    auto pos = positionOf(*annotation);
+    if (width == kUsualLineWidth && jstr(*annotation, "annotationType") != "ink")
+        pos.erase("width");
+    else if (width == std::floor(width))
+        pos["width"] = (int)width;
+    else
+        pos["width"] = width;
+    (*annotation)["annotationPosition"] = pos;
+}
+
+double lineWidthNamed(const std::string& value)
+{
+    for (auto& w : kLineWidths)
+        if (value == w.value)
+            return w.width;
+    return 0;
+}
+
+const LineWidth& lineWidthNearest(double width)
+{
+    return *std::min_element(kLineWidths.begin(), kLineWidths.end(), [&](auto& a, auto& b) {
+        return std::abs(a.width - width) < std::abs(b.width - width);
+    });
+}
 
 const char* const kLinkModes[] = {"imported_file", "imported_url", "linked_file", "linked_url", "embedded_image"};
 

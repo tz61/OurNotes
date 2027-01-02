@@ -1,10 +1,14 @@
-#include "mobile/glyphs.h"
+#include "gui/glyphs.h"
 
 #include <QHash>
+#include <QGuiApplication>
+#include <QIconEngine>
 #include <QPainter>
+#include <QPalette>
+#include <QPixmap>
 #include <QSvgRenderer>
 
-namespace on::mobile {
+namespace on::gui {
 
 namespace {
 
@@ -98,6 +102,8 @@ const QHash<QString, QString>& glyphs()
         {"highlight", R"(<path d="M9.500 13.500l-2 2.500.5 1.500-2.500 3h4l1.500-1.300 1.500.3 2.500-2M9.500 13.500l5.500 5M9.500 13.500L16.300 4.600a1.800 1.800 0 0 1 2.700-.2l.9.900a1.800 1.800 0 0 1-.1 2.600L15 18.500"/>)"},
         {"underline", R"(<path d="M7 4.500v6.300a5 5 0 0 0 10 0V4.500M5.500 20h13"/>)"},
         {"pen", R"(<path d="M4.500 19.500l1-4.500L16.200 4.300a1.900 1.900 0 0 1 2.700 0l.8.8a1.900 1.900 0 0 1 0 2.700L9 18.500zM14 6.500L17.500 10"/>)"},
+        {"line", R"(<path d="M5 18.500L19 5.500"/>)"},
+        {"arrow", R"(<path d="M5 18.500L17.200 6.300"/><path d="M11.200 6.300H17.700v6.500"/>)"},
         {"eraser", R"(<path d="M9 19.500l-4.400-4.400a2 2 0 0 1 0-2.800l8-8a2 2 0 0 1 2.800 0l4.300 4.300a2 2 0 0 1 0 2.800L12 19.500M9 19.500h11M8.700 8.300l7 7"/>)"},
         {"text", R"(<path d="M5 7.500V5h14v2.500M12 5v14M9 19h6"/>)"},
         {"text-smaller", R"(<path d="M4 18l4.500-11.500L13 18M5.500 14.300h6M15.500 9h5"/>)"},
@@ -114,6 +120,9 @@ const QHash<QString, QString>& glyphs()
         {"numbers", R"(<path d="M10 6h10M10 12h10M10 18h10"/><path d="M4 5l1.500-1v5M3.800 15.300c.2-.8.800-1.200 1.500-1.200.9 0 1.500.5 1.500 1.300 0 1.400-3 2-3 4h3.100" stroke-width="1.500"/>)"},
         {"formula", R"(<path d="M17.500 7.500V5H6.500l6 7-6 7h11v-2.500"/>)"},
         {"table", R"(<rect x="4" y="5" width="16" height="14" rx="2"/><path d="M4 10h16M10.700 10v9"/>)"},
+        {"outline", R"(<path d="M4 5.500h12M8 10h12M8 14.500h8M4 19h10"/>)"},
+        {"minus", R"(<path d="M6 12h12"/>)"},
+        {"colour", R"(<path d="M7 15L12 4l5 11M8.700 11.300h6.600"/><path d="M5.500 20h13" stroke-width="2.600"/>)"},
         {"width-1", R"(<path d="M5 12h14" stroke-width="1.500"/>)"},
         {"width-2", R"(<path d="M5 12h14" stroke-width="3"/>)"},
         {"width-3", R"(<path d="M6 12h12" stroke-width="5.500"/>)"},
@@ -144,4 +153,35 @@ QImage glyph(const QString& name, const QColor& color, QSize size)
 
 QStringList glyphNames() { return glyphs().keys(); }
 
-} // namespace on::mobile
+namespace {
+
+class GlyphEngine : public QIconEngine {
+public:
+    explicit GlyphEngine(QString name) : name_(std::move(name)) {}
+    void paint(QPainter* p, const QRect& rect, QIcon::Mode mode, QIcon::State) override
+    {
+        const qreal dpr = p->device() ? p->device()->devicePixelRatioF() : 1;
+        const int side = std::min(rect.width(), rect.height());
+        const QRectF at(rect.x() + (rect.width() - side) / 2.0, rect.y() + (rect.height() - side) / 2.0, side, side);
+        const auto group = mode == QIcon::Disabled ? QPalette::Disabled : QPalette::Active;
+        p->drawImage(at, glyph(name_, QGuiApplication::palette().color(group, QPalette::ButtonText), (QSizeF(side, side) * dpr).toSize()));
+    }
+    QPixmap pixmap(const QSize& size, QIcon::Mode mode, QIcon::State state) override
+    {
+        QPixmap out(size);
+        out.fill(Qt::transparent);
+        QPainter p(&out);
+        paint(&p, QRect(QPoint(0, 0), size), mode, state);
+        return out;
+    }
+    QIconEngine* clone() const override { return new GlyphEngine(name_); }
+
+private:
+    QString name_;
+};
+
+} // namespace
+
+QIcon glyphIcon(const QString& name) { return QIcon(new GlyphEngine(name)); }
+
+} // namespace on::gui

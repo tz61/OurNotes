@@ -17,6 +17,13 @@ namespace on {
 
 class FulltextIndex;
 
+// Where one is in a PDF, its page, and in a note (gui/note_place.h): a setting of the library for each,
+// this and its key
+inline constexpr const char* kPagePlacePrefix = "lastPageIndex_";
+inline constexpr const char* kNotePlacePrefix = "lastNotePlace_";
+// The key of what a setting is the place in; empty: it is another setting
+std::string readingPlaceOf(const std::string& setting);
+
 struct LibraryInfo {
     int64_t id = 0;
     std::string uid;   // globally unique; identifies the library on sync targets

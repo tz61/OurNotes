@@ -139,9 +139,11 @@ ApplicationWindow {
         }
         if (App.libraryId !== to.library)
             App.libraryId = to.library
-        if (to.kind === "note")
-            openNote(to.key)
-        else if (to.kind === "annotation")
+        if (to.kind === "note") {
+            const front = stack.currentItem
+            if (!front || front.objectName !== "notePage" || !front.follow(url))
+                stack.push("NotePage.qml", { key: to.key, place: url })
+        } else if (to.kind === "annotation")
             openPlace(to.parent, { mark: to.key })
         else if (to.kind === "attachment" && App.pdfOf(to.key) === to.key)
             openPlace(to.key, to.mark !== "" ? { mark: to.mark } : to.page > 0 ? { place: { page: to.page - 1, y: to.y } } : {})
@@ -238,7 +240,7 @@ ApplicationWindow {
             const it = what.key !== undefined ? App.item(what.key) : undefined
             if (it && (it.key === undefined || it.trashed))
                 break  // (gone meanwhile)
-            pages.push(page + ".qml", what)
+            pages.push(page + ".qml", page === "NotePage" ? { key: what.key } : what)  // (0.3.11 kept more of it)
         }
         if (pages.length > 0)
             stack.push(pages, StackView.Immediate)

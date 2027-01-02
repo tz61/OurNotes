@@ -3,15 +3,15 @@
 #include <QColor>
 #include <QObject>
 #include <QSizeF>
+#include <QTextFormat>
 #include <QTextObjectInterface>
 
 #include <functional>
+#include <optional>
 #include <vector>
 
 class QTextBlock;
-class QTextCharFormat;
 class QTextDocument;
-class QTextImageFormat;
 
 namespace on::gui {
 
@@ -45,13 +45,16 @@ qreal maxPictureHeight(QTextDocument* doc, int pos);
 
 // Lays out images in rich text (notes): pictures wider than the text area are
 // scaled down to fit, so there is never horizontal scrolling, and "math:" images
-// are rendered from their LaTeX and sit on the text baseline.
+// are rendered from their LaTeX and sit on the text baseline. A displayed formula with a number
+// (core/formula_tag.h), alone in its paragraph, has the whole line: the number is at its right end,
+// on the formula's own line, or under it where there is no room beside it.
 class FittedImageHandler : public QObject, public QTextObjectInterface {
     Q_OBJECT
     Q_INTERFACES(QTextObjectInterface)
 public:
     // Installs the handler on `doc` (re-install after replacing the document layout).
     static FittedImageHandler* install(QTextDocument* doc, QObject* owner);
+    using QObject::QObject;  // (for a layout of the note's own: note_layout.h)
 
     // Colour for formulas, queried when laying out and painting (follows theme changes).
     void setColorSource(std::function<QColor()> source) { colorSource_ = std::move(source); }
@@ -60,9 +63,36 @@ public:
     // middle of it: Qt Quick draws what is alone on a line at its left, however it is aligned.
     void setQuick(bool quick) { quick_ = quick; }
 
+    // Formulas not drawn yet that need not be now: asked with each one's place, true leaves its room
+    // empty; drawAhead draws it for later. (Qt Quick has all of a note drawn, a long one took long.)
+    void setLater(std::function<bool(int)> later) { later_ = std::move(later); }
+    void drawAhead(QTextDocument* doc, int posInDocument, const QTextFormat& format);
+
     QSizeF intrinsicSize(QTextDocument* doc, int posInDocument, const QTextFormat& format) override;
     void drawObject(QPainter* painter, const QRectF& rect, QTextDocument* doc, int posInDocument,
                     const QTextFormat& format) override;
+
+    // What a formula takes of its line, over and under what the words stand on: as much as a word
+    // does, or as it needs; nothing for a picture. (For the note's layout: note_layout.h.)
+    struct OnLine {
+        qreal width = 0, ascent = 0, descent = 0;
+    };
+    std::optional<OnLine> formulaOnLine(QTextDocument* doc, int pos, const QTextFormat& format);
+
+    // A formula and where it is drawn, in the document's coordinates; `scale`: how much smaller it is
+    // than its image (one wider than the text).
+    struct Formula {
+        QString latex;  // (without its number)
+        bool display = false;
+        qreal pixelSize = 0, scale = 1;
+        QRectF rect;
+        QRectF number;  // where its number is; empty: it has none
+        QTextCharFormat format;
+    };
+    std::optional<Formula> formulaAt(QTextDocument* doc, int pos, qreal dpr);
+    // Told by each formula as it is drawn, to the pixel: its place in the note, and its rectangle on
+    // what is painted on. (formulaAt has it within a pixel or two.) Null: nobody listens.
+    void setDrawn(std::function<void(int, const QRectF&)> drawn) { drawn_ = std::move(drawn); }
 
     // Where the picture at `pos` is drawn, in the document's coordinates (no room around it).
     QRectF pictureRect(QTextDocument* doc, int pos);
@@ -71,13 +101,15 @@ public:
     void setResizing(QTextDocument* doc, int pos, qreal height);
 
 private:
-    using QObject::QObject;
     struct Geometry {
         QSizeF size;     // laid-out size
         qreal top = 0;   // math: offset of the formula inside the box
         qreal scale = 1;
         qreal left = 0;  // math: as top
         qreal gap = 0;  // a picture in a row: room on each side
+        // a formula's number: from the box's left, and how far under the formula's line its own is
+        bool numbered = false;
+        qreal numberLeft = 0, numberUnder = 0;
     };
     Geometry geometry(QTextDocument* doc, int posInDocument, const QTextFormat& format, qreal dpr);
 
@@ -89,7 +121,10 @@ private:
         return colorSource_ ? colorSource_() : QColor(Qt::black);
     }
     std::function<QColor()> colorSource_;
+    std::function<bool(int)> later_;
+    std::function<void(int, const QRectF&)> drawn_;
     bool quick_ = false;
+    qreal dpr_ = 0;  // of what it was drawn on last
     struct {
         int block = -1, pos = -1;
         qreal height = 0;

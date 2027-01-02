@@ -7,6 +7,7 @@
 #include <QAbstractTextDocumentLayout>
 #include <QBuffer>
 #include <QClipboard>
+#include <QElapsedTimer>
 #include <QFile>
 #include <QFileInfo>
 #include <QGuiApplication>
@@ -22,12 +23,18 @@
 #include <QTextList>
 #include <QTextTable>
 
+#include "core/formula_tag.h"
 #include "core/hash.h"
 #include "core/schema.h"
 #include "gui/app_context.h"
 #include "gui/common.h"
+#include "gui/even_lines.h"
 #include "gui/math_render.h"
 #include "gui/note_html.h"
+#include "gui/note_layout.h"
+#include "gui/note_marks.h"
+#include "gui/note_numbers.h"
+#include "gui/note_place.h"
 #include "gui/note_text.h"
 #include "gui/reader/picture_source.h"
 #include "gui/rich_text_images.h"
@@ -50,12 +57,14 @@ constexpr int kTryAgain = 4000;         // ... after one that failed
 constexpr size_t kUndone = 50;
 constexpr int kLargestPicture = 2000;   // pixels: a photo is put in no larger
 constexpr qreal kBelow = 7, kAboveHeading = 16;
+constexpr qreal kColumn = 112;  // the least of a table's column that has as much to say
 constexpr qreal kIndent = 28;  // of a list (Qt's own, 40, is much of a phone's line)
 
 // The room around paragraphs on a phone (not part of the note: it is not saved)
 QString styleSheet()
 {
     return QString("p, ul, ol, li, pre, blockquote { margin-top: 0px; margin-bottom: %1px; }"
+                   "blockquote { margin-left: 24px; margin-right: 0px; }"
                    "h1, h2, h3, h4, h5, h6 { margin-top: %2px; margin-bottom: %1px; }")
         .arg(kBelow).arg(kAboveHeading);
 }
@@ -66,6 +75,15 @@ NoteEditing::NoteEditing(QObject* parent) : QObject(parent)
     saving_.setSingleShot(true);
     saving_.setInterval(kSaveAfter);
     connect(&saving_, &QTimer::timeout, this, &NoteEditing::save);
+    tables_.setSingleShot(true);
+    tables_.setInterval(0);
+    connect(&tables_, &QTimer::timeout, this, &NoteEditing::lookAtTables);
+    // Qt draws a table's words twice while some are selected, and once in a hundred thousand changes
+    // leaves what was there under what is: all drawn anew once one stops
+    redraw_.setSingleShot(true);
+    connect(&redraw_, &QTimer::timeout, this, &NoteEditing::drawAll);
+    drawing_.setSingleShot(true);
+    connect(&drawing_, &QTimer::timeout, this, &NoteEditing::drawWaiting);
     if (auto* ctx = AppContext::tryGet())
         connect(ctx, &AppContext::changed, this, [this](qint64, const QString& type) {
             if (type == "item" || type == "*")
@@ -92,17 +110,37 @@ void NoteEditing::setTarget(QQuickItem* item)
     if (target_ == item)
         return;
     target_ = item;
-    if (auto* doc = document()) {
+    if (document()) {
+        item->setProperty("font", gui::evenLines(item->property("font").value<QFont>()));
+        // a document of its own, whose lines with formulas are as high as the others
+        auto* own = new QTextDocument(this);
+        auto* images = new gui::FittedImageHandler(own);
+        images->setQuick(true);
+        images->setColorSource([this] { return gui::formulaColor(ink_); });
+        images->setLater([this](int position) { return drawnLater(position); });
+        images_ = images;
+        gui::useNoteLayout(own, images);
+        own->setDocumentMargin(document()->documentMargin());
+        own->setDefaultFont(document()->defaultFont());
+        own->setDefaultTextOption(document()->defaultTextOption());
+        own->setUndoRedoEnabled(document()->isUndoRedoEnabled());
+        item->property("textDocument").value<QQuickTextDocument*>()->setTextDocument(own);
+        // (TextEdit does so with a document of its own only)
+        connect(own->documentLayout(), SIGNAL(updateBlock(QTextBlock)), item, SLOT(invalidateBlock(QTextBlock)));
+        auto* doc = document();
         item->installEventFilter(this);
         connect(doc, &QTextDocument::contentsChange, this, &NoteEditing::changed);
+        connect(doc, &QTextDocument::contentsChanged, this, [this] {
+            if (active_)
+                redraw_.start(redrawAfter());
+        });
         connect(doc, &QTextDocument::undoCommandAdded, this, &NoteEditing::stepAdded);
         connect(doc, &QTextDocument::undoAvailable, this, &NoteEditing::undoable);
         connect(doc, &QTextDocument::redoAvailable, this, &NoteEditing::undoable);
         connect(item, SIGNAL(cursorPositionChanged()), this, SLOT(cursorMoved()));
         connect(item, SIGNAL(selectedTextChanged()), this, SLOT(cursorMoved()));
-        auto* images = gui::FittedImageHandler::install(doc, doc);
-        images->setQuick(true);
-        images->setColorSource([this] { return gui::formulaColor(ink_); });
+        connect(item, &QQuickItem::widthChanged, &tables_, qOverload<>(&QTimer::start));
+        connect(doc->documentLayout(), &QAbstractTextDocumentLayout::documentSizeChanged, &tables_, qOverload<>(&QTimer::start));
         load(true);
     }
     emit targetChanged();
@@ -165,6 +203,7 @@ void NoteEditing::setActive(bool active)
     if (!active) {  // (what is still written is written as the rest is)
         QGuiApplication::inputMethod()->commit();
         settle();
+        finishLine(true);
     }
     active_ = active;
     if (!active) {
@@ -218,6 +257,7 @@ void NoteEditing::edit(const std::function<void(QTextCursor&)>& change, bool joi
     ++busy_;
     join ? c.joinPreviousEditBlock() : c.beginEditBlock();
     change(c);
+    gui::countFormulas(document(), [&] { return c; });
     c.endEditBlock();
     --busy_;
     count();
@@ -284,11 +324,19 @@ void NoteEditing::load(bool force)
     if (!force && saving_.isActive() && doc->isModified())
         return;  // (being written here: that is saved over it, as on the desktop)
     behind_ = false;
+    written_ = {};
+    waiting_.clear();
+    drawn_.clear();
     ++busy_;
     int at = target_->property("cursorPosition").toInt();
     const QString before = doc->toRawText();
     doc->setDefaultStyleSheet(styleSheet());
     doc->setIndentWidth(kIndent);
+    doc->setProperty(gui::kTableLineProperty, line_);  // (its tables dressed by prepareNote, laid out once for all it does)
+    // (the TextEdit is told of it once: it has the whole note laid out each time it hears of a change)
+    const int length = doc->characterCount();
+    doc->blockSignals(true);
+    gui::setNoteLink(doc, library_, key_);
     doc->setHtml(gui::noteHtmlForEditor(html, library_, doc));
     // (pictures not here: Qt Quick would go to fetch them, and show the sign of a missing file)
     static const QRegularExpression picture("data-attachment-key=\"([A-Za-z0-9]+)\"");
@@ -299,9 +347,14 @@ void NoteEditing::load(bool force)
     gui::prepareNote(doc);
     dressTables();
     gui::adaptNoteColors(doc, ground_, link_);
+    doc->blockSignals(false);
+    emit doc->contentsChange(0, length, doc->characterCount());
+    emit doc->contentsChanged();
     doc->clearUndoRedoStacks();
     doc->setModified(false);
     --busy_;
+    fittedTo_ = 0;
+    tables_.start();
     held_.reset();
     inner_.clear();
     undone_.clear();
@@ -322,6 +375,92 @@ void NoteEditing::load(bool force)
     }
     target_->setProperty("cursorPosition", std::min(at, doc->characterCount() - 1));
     emit moved();
+}
+
+// Once the text is laid out: which tables are wider than its lines. Their columns are fitted to
+// the width first, while nothing has been written that could be undone.
+void NoteEditing::lookAtTables()
+{
+    auto* doc = document();
+    if (!doc || target_->width() <= 0)
+        return;
+    QVariantList wide;
+    qreal widest = 0;
+    const qreal width = target_->width();
+    const auto frames = doc->rootFrame()->childFrames();
+    if (!frames.isEmpty()) {
+        if (fittedTo_ != width && !active_ && !doc->isUndoAvailable() && !doc->isRedoAvailable()) {
+            ++busy_;
+            const bool modified = doc->isModified();
+            if (gui::fitNoteTables(doc, width, kColumn)) {
+                doc->clearUndoRedoStacks();
+                QMetaObject::invokeMethod(target_, "updateSize");  // (it hears of changed text alone)
+            }
+            doc->setModified(modified);
+            --busy_;
+            fittedTo_ = width;
+        }
+        for (auto* frame : frames) {
+            auto* table = qobject_cast<QTextTable*>(frame);
+            if (!table)
+                continue;
+            // (where Qt has it is where its first cell's words begin; its size has the room around it)
+            const auto f = table->format();
+            const auto first = doc->documentLayout()->blockBoundingRect(table->cellAt(0, 0).firstCursorPosition().block());
+            const auto size = doc->documentLayout()->frameBoundingRect(table).size();
+            const qreal in = f.cellPadding() + f.border() + 0.5;
+            const QRectF r(first.left() - in, first.top() - in, size.width(), size.height() - f.topMargin() - f.bottomMargin());
+            if (r.right() <= width + 1)
+                continue;
+            qreal header = 0;
+            if (f.headerRowCount() > 0 && table->rows() > 1)
+                header = doc->documentLayout()->blockBoundingRect(table->cellAt(1, 0).firstCursorPosition().block()).top() - in - r.top();
+            wide << QVariantMap{{"y", r.top()}, {"height", r.height()}, {"left", r.left()}, {"right", r.right()}, {"code", false}, {"header", header}};
+            widest = std::max(widest, r.right());
+        }
+    }
+    QVariantList marks, headings;
+    for (auto& m : gui::noteMarks(doc)) {
+        marks << QVariantMap{{"kind", int(m.kind)}, {"x", m.rect.x()}, {"y", m.rect.y()}, {"width", m.rect.width()}, {"height", m.rect.height()}};
+        if (m.kind != gui::NoteMark::Code)
+            continue;
+        qreal right = 0;  // its longest line
+        for (auto b = doc->begin(); b.isValid(); b = b.next()) {
+            const auto r = doc->documentLayout()->blockBoundingRect(b);
+            if (!b.blockFormat().nonBreakableLines() || r.top() < m.rect.top() || r.bottom() > m.rect.bottom())
+                continue;
+            for (int i = 0; i < b.layout()->lineCount(); ++i)
+                right = std::max(right, r.left() + b.layout()->lineAt(i).x() + b.layout()->lineAt(i).naturalTextWidth());
+        }
+        if (right <= width + 1)
+            continue;
+        wide << QVariantMap{{"y", m.rect.top()}, {"height", m.rect.height()}, {"left", 0}, {"right", right}, {"code", true}, {"header", 0}};
+        widest = std::max(widest, right);
+    }
+    for (auto& h : gui::noteHeadings(doc))
+        headings << QVariantMap{{"level", h.level}, {"text", h.text}, {"drawn", h.drawn}, {"at", h.position}, {"y", h.y}};
+    if (wide == wideTables_ && marks == marks_ && headings == headings_)
+        return;
+    marks_ = marks;
+    headings_ = headings;
+    wideTables_ = wide;
+    widest_ = widest;
+    emit tablesChanged();
+}
+
+QVariantList NoteEditing::find(const QString& words) const
+{
+    QVariantList out;
+    auto* doc = document();
+    if (!doc || words.isEmpty())
+        return out;
+    for (auto c = doc->find(words, 0); !c.isNull(); c = doc->find(words, c)) {
+        const auto block = doc->findBlock(c.selectionStart());
+        const auto line = block.layout()->lineForTextPosition(c.selectionStart() - block.position());
+        out << QVariantMap{{"from", c.selectionStart()}, {"to", c.selectionEnd()},
+                           {"y", doc->documentLayout()->blockBoundingRect(block).top() + (line.isValid() ? line.y() : 0)}};
+    }
+    return out;
 }
 
 void NoteEditing::dressTables()
@@ -360,6 +499,7 @@ void NoteEditing::create()
         note["collections"] = Json::array({ss(collection_)});
     item_ = AppContext::get().library().createItem(library_, note);
     key_ = jqs(item_, "key");
+    gui::setNoteLink(document(), library_, key_);
     emit keyChanged();
 }
 
@@ -428,8 +568,14 @@ void NoteEditing::changed()
 
 void NoteEditing::cursorMoved()
 {
+    const bool selected = target_->property("selectionStart") != target_->property("selectionEnd");
+    if ((selected || selected_) && document() && !document()->rootFrame()->childFrames().isEmpty())
+        redraw_.start(redrawAfter());
+    selected_ = selected;
     if (busy_)
         return;
+    if (!written_.isNull() && !settling_ && cursor().block() != written_.block())
+        QMetaObject::invokeMethod(this, [this] { finishLine(); }, Qt::QueuedConnection);
     if (typing_ && !settling_ && cursor().position() != typingAt_)
         typing_.reset();  // (chosen for another place)
     emit moved();
@@ -453,6 +599,7 @@ void NoteEditing::settle()
         return;
     }
     dressTyped(length);
+    countAgain();
     auto c = cursor();
     if (length > 0 && !c.hasSelection()) {
         if (line && c.atBlockStart())
@@ -460,7 +607,44 @@ void NoteEditing::settle()
         else
             typedMarker(c) || typedFormula(c);
     }
+    finishLine();
     emit moved();
+}
+
+// (as on the desktop: a step of its own, as the line is left)
+void NoteEditing::finishLine(bool leaving)
+{
+    auto* doc = document();
+    if (written_.isNull() || !doc || busy_ || held_ || (!leaving && cursor().block() == written_.block()))
+        return;
+    const auto block = std::exchange(written_, QTextCursor()).block();
+    if (doc->isRedoAvailable() || !gui::isAloneInline(block))
+        return;
+    edit([&](QTextCursor& c) {
+        QTextCursor step(c);
+        gui::displayIfAlone(step, block);
+    });
+}
+
+// One taken out with the keyboard: those after it have another number, in the same step
+void NoteEditing::countAgain()
+{
+    auto* doc = document();
+    if (held_ || doc->isRedoAvailable())
+        return;
+    const bool on = doc->availableUndoSteps() == typedSteps_;
+    QTextCursor step;
+    ++busy_;
+    if (gui::countFormulas(doc, [&] {
+            step = QTextCursor(doc);
+            step.joinPreviousEditBlock();
+            return step;
+        })) {
+        step.endEditBlock();
+        if (on)
+            typedSteps_ = doc->availableUndoSteps();
+    }
+    --busy_;
 }
 
 // The last letters typed: bold or the like as chosen with nothing selected; and after a link no
@@ -621,7 +805,11 @@ bool NoteEditing::typedFormula(QTextCursor c)
     edit([&](QTextCursor& c) {
         c.setPosition(c.block().position() + int(m.capturedStart(1)));
         c.setPosition(c.block().position() + int(m.capturedEnd(1)), QTextCursor::KeepAnchor);
-        insertFormula(c, m.captured(2).trimmed(), big);
+        insertFormula(c, gui::asNewFormula(m.captured(2).trimmed(), big), big);
+        if (!big) {
+            written_ = c;
+            written_.setPosition(c.position() - 1);
+        }
     });
     return true;
 }
@@ -647,6 +835,24 @@ void NoteEditing::insertFormula(QTextCursor& c, const QString& latex, bool displ
     }
 }
 
+bool NoteEditing::deletedAtTable(const QKeyEvent* key)
+{
+    auto c = cursor();
+    ++busy_;
+    const bool done = gui::deleteAtTable(c, key) || gui::deleteFormula(c, key);
+    --busy_;
+    if (!done)
+        return false;
+    countAgain();
+    count();
+    setCursor(c);
+    if (document()->isModified())
+        saving_.start();
+    emit moved();
+    emit undoable();
+    return true;
+}
+
 bool NoteEditing::eventFilter(QObject* o, QEvent* e)
 {
     if (e->type() == QEvent::KeyPress && active_ && static_cast<QKeyEvent*>(e)->matches(QKeySequence::Paste)) {
@@ -660,6 +866,19 @@ bool NoteEditing::eventFilter(QObject* o, QEvent* e)
     if (e->type() == QEvent::KeyPress && active_ && static_cast<QKeyEvent*>(e)->matches(QKeySequence::Redo)) {
         redo();
         return true;
+    }
+    if (e->type() == QEvent::KeyPress && active_ && document() && deletedAtTable(static_cast<QKeyEvent*>(e)))
+        return true;
+    if (e->type() == QEvent::InputMethod && active_ && !sending_ && document()) {
+        // (some keyboards take the letter before the cursor away themselves, also out of the cell before)
+        auto* im = static_cast<QInputMethodEvent*>(e);
+        const int at = cursor().position(), from = at + im->replacementStart();
+        if (im->replacementLength() > 0 && im->commitString().isEmpty() && im->preeditString().isEmpty() && from >= 0 && from < at &&
+            !gui::sameCell(document(), from, at)) {
+            QKeyEvent back(QEvent::KeyPress, Qt::Key_Backspace, Qt::NoModifier);
+            deletedAtTable(&back);
+            return true;
+        }
     }
     if (e->type() == QEvent::InputMethod && (active_ || held_) && !sending_ && document()) {
         input(static_cast<QInputMethodEvent*>(e));
@@ -831,6 +1050,79 @@ bool NoteEditing::canUndo() const
              target_->property("preeditText").toString() == held_->text);
 }
 
+// (Qt can tell of less than an undo changed, see NoteLayout, and the TextEdit draws only that anew)
+void NoteEditing::drawAll()
+{
+    QMetaObject::invokeMethod(target_, "updateWholeDocument");
+}
+
+// (a long note takes 0.1 s on an older phone: not while one writes)
+int NoteEditing::redrawAfter() const { return document()->characterCount() < 3000 ? 120 : 800; }
+
+// How far a place of the text is from what is seen of it
+qreal NoteEditing::away(qreal y) const { return std::max({0.0, y - (seenFrom_ + seenHeight_), seenFrom_ - y}); }
+
+// A formula is to be drawn (by the thread that draws, this one waiting for it): not now if it is
+// more than a screen away. drawWaiting() draws it.
+bool NoteEditing::drawnLater(int position)
+{
+    if (seenHeight_ <= 0)
+        return false;
+    const qreal y = document()->documentLayout()->blockBoundingRect(document()->findBlock(position)).center().y();
+    if (away(y) < seenHeight_)
+        return false;
+    QTextCursor at(document());
+    at.setPosition(position);
+    waiting_.push_back({at, y});
+    if (waiting_.size() == 1)
+        QMetaObject::invokeMethod(&drawing_, [this] { drawing_.start(400); }, Qt::QueuedConnection);  // (the page is there first)
+    return true;
+}
+
+void NoteEditing::setSeenFrom(qreal y)
+{
+    seenFrom_ = y;
+    moved_.start();
+    if ((!waiting_.empty() || !drawn_.empty()) && (!drawing_.isActive() || drawing_.remainingTime() > 8))
+        drawing_.start(0);
+}
+
+// The nearest first, a few at a time, so that a finger on the page is not kept waiting. They are
+// shown together: each time one is, the whole page is put together anew (0.1 s on an older phone).
+void NoteEditing::drawWaiting()
+{
+    auto* doc = document();
+    if (!doc) {
+        waiting_.clear();
+        drawn_.clear();
+        return;
+    }
+    auto nearest = [this](const std::vector<Waiting>& from) {
+        return std::min_element(from.begin(), from.end(), [this](auto& a, auto& b) { return away(a.y) < away(b.y); });
+    };
+    QElapsedTimer spent;
+    spent.start();
+    const int most = moved_.isValid() && moved_.elapsed() < 200 ? 5 : 12;  // (ms; the page moves, or not)
+    while (!waiting_.empty() && spent.elapsed() < most) {
+        const auto next = nearest(waiting_);
+        QTextCursor c(next->at);
+        if (c.movePosition(QTextCursor::NextCharacter); c.charFormat().isImageFormat())
+            images_->drawAhead(doc, c.position() - 1, c.charFormat());
+        drawn_.push_back(*next);
+        waiting_.erase(next);
+    }
+    const bool more = !waiting_.empty() && away(nearest(waiting_)->y) < seenHeight_;  // (of what is seen, or soon)
+    if (!drawn_.empty() && !more && (waiting_.empty() || away(nearest(drawn_)->y) < seenHeight_)) {
+        int last = -1;
+        for (auto& one : drawn_)
+            if (const auto block = one.at.block(); block.blockNumber() != std::exchange(last, block.blockNumber()))
+                emit doc->documentLayout()->updateBlock(block);
+        drawn_.clear();
+    }
+    if (!waiting_.empty())
+        drawing_.start(4);
+}
+
 void NoteEditing::undo()
 {
     auto* doc = document();
@@ -846,6 +1138,7 @@ void NoteEditing::undo()
     do
         QMetaObject::invokeMethod(target_, "undo");
     while (doc->isUndoAvailable() && inner_.count(doc->availableUndoSteps()));
+    drawAll();
     undoneTo_ = doc->availableUndoSteps();
     typedSteps_ = -1;
     emit undoable();
@@ -868,6 +1161,7 @@ void NoteEditing::redo()
         do
             QMetaObject::invokeMethod(target_, "redo");
         while (doc->isRedoAvailable() && inner_.count(doc->availableUndoSteps()));
+        drawAll();
         // after what came back (Qt: at the top, if its looks were set as well)
         if (const QString now = doc->toRawText(); now != before) {
             const auto least = std::min(before.size(), now.size());
@@ -921,11 +1215,12 @@ void NoteEditing::paste()
         text.setDefaultStyleSheet(gui::noteStyleSheet());
         text.setHtml(gui::tableHeadersForEditor(gui::mathMarkupToImages(mime->html())));
     } else {
-        text.setPlainText(mime->text());
+        gui::readText(mime->text(), gui::looksLikeMarkdown(mime->text()), &text);
     }
     if (text.isEmpty())
         return;
-    gui::formulasFromText(&text);
+    if (mime->hasHtml())
+        gui::formulasFromText(&text);
     gui::asNote(&text, true, ground_, link_);
     edit([&](QTextCursor& c) {
         bool emptyLine = c.block().length() <= 1;
@@ -1039,7 +1334,7 @@ void NoteEditing::toggleQuote()
         for (auto b = doc->findBlock(c.selectionStart()); b.isValid() && b.blockNumber() <= last; b = b.next()) {
             auto bf = b.blockFormat();
             bf.setLeftMargin(on ? 24 : 0);
-            bf.setRightMargin(on ? 12 : 0);
+            bf.setRightMargin(0);
             QTextCursor(b).setBlockFormat(bf);
         }
     });
@@ -1085,6 +1380,104 @@ void NoteEditing::putFormula(const QString& latex, bool display, int at)
         else
             insertFormula(c, text, display);
     });
+}
+
+void NoteEditing::putFormulaAs(const QString& latex, bool display, bool numbered, int at)
+{
+    auto tag = readFormulaTag(ss(latex.trimmed()));
+    if (!display || !numbered)
+        tag = {tag.body};
+    else if (!tag.tagged && !tag.body.empty())
+        tag.tagged = tag.counted = true;
+    putFormula(qs(withFormulaTag(tag)), display, at);
+}
+
+QVariantMap NoteEditing::formulaNumbers() const
+{
+    if (!document())
+        return {};
+    const auto numbers = gui::formulaNumbers(document());
+    return {{"without", numbers.without}, {"counted", numbers.counted}, {"written", numbers.written}};
+}
+
+void NoteEditing::numberFormulas(bool on)
+{
+    auto* doc = document();
+    if (!doc || !editable())
+        return;
+    if (active_) {
+        QGuiApplication::inputMethod()->commit();
+        settle();
+    }
+    ++busy_;
+    QTextCursor c(doc);
+    c.beginEditBlock();
+    gui::setFormulasNumbered(c, on);
+    gui::countFormulas(doc, [&] { return c; });
+    c.endEditBlock();
+    --busy_;
+    count();
+    drawAll();
+    save();
+    emit moved();
+}
+
+QVariantList NoteEditing::formulas() const
+{
+    QVariantList out;
+    if (auto* doc = document())
+        for (auto& f : gui::formulasOf(doc))
+            out << QVariantMap{{"at", f.at}, {"latex", f.latex}, {"number", f.number}};
+    return out;
+}
+
+static void insertPlaceLink(QTextCursor& c, const QString& words, const QString& url, const QColor& colour)
+{
+    const auto plain = gui::withoutLink(gui::textFormatOf(c.charFormat()));
+    auto f = plain;
+    f.setAnchor(true);
+    f.setAnchorHref(url);
+    f.setFontUnderline(true);
+    f.setForeground(colour);
+    c.insertText(words, f);
+    c.setCharFormat(plain);
+}
+
+void NoteEditing::referToFormula(int at)
+{
+    if (document() && document()->property(gui::kNoteLinkProperty).toString().isEmpty() && key_.isEmpty()) {
+        create();  // (a new note: it has a link once it is one)
+        gui::setNoteLink(document(), library_, key_);
+    }
+    edit([&](QTextCursor& c) {
+        if (const auto url = gui::linkToFormula(c, at); !url.isEmpty())
+            insertPlaceLink(c, gui::wordsOfPlace(document(), url), url, link_);
+    });
+}
+
+void NoteEditing::referToHeading(const QString& words)
+{
+    edit([&](QTextCursor& c) {
+        if (const auto url = gui::linkToHeading(document(), words); !url.isEmpty())
+            insertPlaceLink(c, words, url, link_);
+    });
+}
+
+qreal NoteEditing::placeOf(const QString& url) const
+{
+    auto* doc = document();
+    if (!doc || !gui::isPlaceHere(doc, url))
+        return -2;
+    const int at = gui::placeOfLink(doc, url);
+    return at < 0 ? -1 : doc->documentLayout()->blockBoundingRect(doc->findBlock(at)).top();
+}
+
+int NoteEditing::lastPlace() const { return library_ ? gui::keptNotePlace(library_, key_, document()) : 0; }
+
+void NoteEditing::keepPlace(int position)
+{
+    if (library_)
+        gui::keepNotePlace(library_, key_, document(), position);
 }
 
 QString NoteEditing::link() const

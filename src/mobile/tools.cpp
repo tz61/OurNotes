@@ -16,6 +16,7 @@
 #include "core/sync/protocol.h"
 #include "gui/app_context.h"
 #include "gui/common.h"
+#include "gui/reading_day.h"
 #include "gui/sync_texts.h"
 #include "mobile/app.h"
 #include "mobile/translator.h"
@@ -79,35 +80,6 @@ QString about(const Json& library)
 }
 
 int64_t startOf(QDate day) { return day.startOfDay().toSecsSinceEpoch(); }
-
-QString clock(int64_t seconds)
-{
-    return QLocale().toString(QDateTime::fromSecsSinceEpoch(seconds).time(), QLocale::ShortFormat);
-}
-
-// As it is called in the library now, or as it was called when it was read
-QString paperTitle(const ReadingSession& s)
-{
-    auto& lib = AppContext::get().library();
-    if (auto info = lib.libraryByUid(s.library))
-        if (auto pdf = lib.item(info->id, s.attachment)) {
-            auto parent = lib.item(info->id, jstr(*pdf, "parentItem"));
-            auto title = parent ? jqs(*parent, "title") : QString();
-            if (title.isEmpty())
-                title = jqs(*pdf, "title");
-            if (!title.isEmpty())
-                return title;
-        }
-    return s.title.empty() ? Tools::tr("(unknown)") : qs(s.title);
-}
-
-// The library an entry of the reading log is of, where its PDF still is; 0: gone
-qint64 libraryOf(const ReadingSession& s)
-{
-    auto& lib = AppContext::get().library();
-    auto info = lib.libraryByUid(s.library);
-    return info && lib.item(info->id, s.attachment) ? (qint64)info->id : 0;
-}
 
 // One side of a conflict to read: a note's words; else its fields, those the other side has
 // otherwise
@@ -197,8 +169,8 @@ QVariantList Tools::changes(int run) const
         auto kind = jstr(c, "kind");
         auto title = gui::syncChangeTitle(c);
         auto action = jstr(c, "action");
-        out << QVariantMap{{"title", title.isEmpty() ? gui::syncKindText(kind) : title},
-                           {"about", (title.isEmpty() ? QString() : gui::syncKindText(kind) + " · ") + gui::syncActionText(action) +
+        out << QVariantMap{{"title", title.isEmpty() ? gui::syncChangeKind(c) : title},
+                           {"about", (title.isEmpty() ? QString() : gui::syncChangeKind(c) + " · ") + gui::syncActionText(action) +
                                          (jqs(c, "by").isEmpty() ? QString() : " · " + jqs(c, "by"))},
                            {"kind", qs(kind)},
                            {"incoming", c.value("incoming", false)},
@@ -345,35 +317,83 @@ QVariantMap Tools::reading() const
                             {"text", gui::readingDuration(seconds)}, {"today", i == 0},
                             {"name", QLocale().toString(day, QLocale::LongFormat)}};
     }
-    for (auto& p : papersRead(sessions, startOf(today.addDays(1 - kPaperDays)), end))
-        papers << QVariantMap{{"title", paperTitle(p.latest)},
+    for (auto& p : papersRead(sessions, startOf(today.addDays(1 - kPaperDays)), end)) {
+        auto whole = p.latest;  // (its paper's title, also where a note of it was read last)
+        whole.note = p.latest.note && p.latest.item == p.latest.attachment;
+        auto [library, key] = gui::readWhere(p.latest);
+        papers << QVariantMap{{"title", gui::readTitle(whole)},
                               {"text", gui::readingDuration(p.seconds)},
                               {"about", (p.sessions == 1 ? tr("once") : tr("%1 times").arg(p.sessions)) + " · " +
                                             tr("last on %1").arg(QLocale().toString(QDateTime::fromSecsSinceEpoch(p.last).date(),
                                                                                     QLocale::ShortFormat))},
-                              {"library", libraryOf(p.latest)},
-                              {"key", qs(p.latest.attachment)}};
+                              {"library", library},
+                              {"key", key},
+                              {"note", p.latest.note}};
+    }
     return {{"today", since(1)}, {"week", since(7)}, {"month", since(kPaperDays)}, {"days", days},
             {"most", (qint64)((most + 3599) / 3600 * 3600)}, {"papers", papers}};
 }
 
+// Of a day: what its time went to, by paper and note, in which hours, and when exactly
 QVariantMap Tools::readingOn(const QString& iso) const
 {
-    auto day = QDate::fromString(iso, Qt::ISODate);
-    if (!day.isValid())
+    auto date = QDate::fromString(iso, Qt::ISODate);
+    if (!date.isValid())
         return {};
+    const auto day = gui::readOn(date, app_->reading().sessions(date, date), colours_);
     auto now = app_->reading().session();
-    int64_t from = startOf(day), to = startOf(day.addDays(1));
-    QVariantList list;
-    for (auto& s : app_->reading().sessions(day.addDays(-1), day))  // (one begun before midnight is of the day before)
-        if (s.end > from && s.start < to)
-            list << QVariantMap{{"span", clock(s.start) + " – " + (now && now->continues(s) ? tr("now") : clock(s.end))},
-                                {"text", gui::readingDuration(s.seconds())},
-                                {"title", paperTitle(s)},
-                                {"device", qs(s.device)},
-                                {"library", libraryOf(s)},
-                                {"key", qs(s.attachment)}};
-    return {{"title", QLocale().toString(day, QLocale::LongFormat)}, {"sessions", list}};
+    QVariantList items, hours, spans, list;
+    for (auto& i : day.items) {
+        items << QVariantMap{{"title", i.title},
+                             {"text", gui::readingDuration(i.seconds)},
+                             {"share", gui::sharePart(i, day)},
+                             {"notes", gui::notesPart(i)},  // (how much of it was in its notes, if some was)
+                             {"part", double(i.seconds) / double(day.items[0].seconds)},
+                             {"colour", i.colour},
+                             {"library", i.libraryId},
+                             {"key", i.key},
+                             {"note", i.note},
+                             {"noteLast", i.latest.note}};
+    }
+    // (each hour's parts, the most first, of an hour, or of the fullest where two devices made it longer)
+    const double full = double(std::max<int64_t>(3600, day.fullest));
+    for (int h = 0; h < 24; ++h) {
+        QVariantList parts;
+        double from = 0;
+        for (auto& i : day.items)
+            if (i.hours[h]) {
+                parts << QVariantMap{{"colour", i.colour}, {"from", from}, {"part", i.hours[h] / full}};
+                from += i.hours[h] / full;
+            }
+        hours << QVariant(parts);
+    }
+    const double length = double(day.to - day.from);
+    for (size_t i = 0; i < day.sessions.size(); ++i)
+        if (day.itemOf[i] >= 0) {
+            auto& s = day.sessions[i];
+            const double from = (std::max(s.start, day.from) - day.from) / length;
+            spans << QVariantMap{{"from", from}, {"part", (std::min(s.end, day.to) - day.from) / length - from}, {"colour", day.items[day.itemOf[i]].colour}};
+        }
+    for (auto& s : readingStretches(day.sessions, gui::kSameStretch)) {
+        auto [library, key] = gui::readWhere(s.session);
+        list << QVariantMap{{"span", gui::readingSpan(s.session.start, s.session.end, now && now->attachment == s.session.attachment && now->end == s.session.end)},
+                            {"text", gui::readingDuration(s.seconds)},
+                            {"title", gui::readTitle(s.session)},
+                            {"device", qs(s.session.device)},
+                            {"library", library},
+                            {"key", key},
+                            {"note", s.session.note}};
+    }
+    return {{"title", QLocale().toString(date, QLocale::LongFormat)}, {"text", gui::readingDuration(day.seconds)},
+            {"items", items}, {"hours", hours}, {"hour", 3600 / full}, {"spans", spans}, {"sessions", list}};
+}
+
+QVariantList Tools::readingColours(int theme) const
+{
+    QVariantList out;
+    for (auto& c : gui::readingColors(gui::Theme(std::clamp(theme, 0, 2))))
+        out << c;
+    return out;
 }
 
 // --- there twice -------------------------------------------------------------------------------------------

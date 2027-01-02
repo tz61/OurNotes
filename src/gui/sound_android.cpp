@@ -1,5 +1,6 @@
 #include "gui/sound.h"
 
+#include <QCoreApplication>
 #include <QDir>
 #include <QFile>
 #include <QJniEnvironment>
@@ -8,16 +9,20 @@
 
 #include <algorithm>
 
-// Android: a MediaPlayer, which plays MP3 from a file. One for each sentence, as its states go
+// Android: a MediaPlayer, which plays MP3 from a file. One for each sentence, as its states go; all in one
+// audio session, which can make them louder (org.ournotes.Loudness)
 namespace on::gui {
 
 namespace {
 
 class AndroidSound : public Sound {
 public:
+    AndroidSound() : loudness_("org/ournotes/Loudness", "(Landroid/content/Context;)V", QNativeInterface::QAndroidApplication::context().object()) {}
     ~AndroidSound() override
     {
         release();
+        if (loudness_.isValid())
+            loudness_.callMethod<void>("release");
         if (!file_.isEmpty())
             QFile::remove(file_);
     }
@@ -37,6 +42,8 @@ public:
         player_ = QJniObject("android/media/MediaPlayer");
         if (!player_.isValid())
             return false;
+        if (loudness_.isValid())
+            player_.callMethod<void>("setAudioSessionId", "(I)V", loudness_.callMethod<jint>("session"));
         player_.callMethod<void>("setDataSource", "(Ljava/lang/String;)V", QJniObject::fromString(file_).object<jstring>());
         bool ok = !env.checkAndClearExceptions();
         if (ok) {
@@ -47,13 +54,20 @@ public:
             release();
             return false;
         }
-        if (isQuiet())
-            player_.callMethod<void>("setVolume", "(FF)V", 0.0f, 0.0f);
+        turn();
         player_.callMethod<void>("start");
         state_ = env.checkAndClearExceptions() ? Broken : Playing;
         return true;
     }
     void stop() override { release(); }
+    void setVolume(double volume) override
+    {
+        if (volume == volume_)
+            return;
+        volume_ = volume;
+        if (player_.isValid())
+            turn();
+    }
     void pause() override
     {
         if (state_ != Playing)
@@ -97,6 +111,15 @@ public:
     }
 
 private:
+    void turn()
+    {
+        QJniEnvironment env;
+        const auto own = jfloat(isQuiet() ? 0 : std::min(volume_, 1.0));
+        player_.callMethod<void>("setVolume", "(FF)V", own, own);
+        if (loudness_.isValid())
+            loudness_.callMethod<void>("set", "(F)V", jfloat(volume_));
+        env.checkAndClearExceptions();
+    }
     void release()
     {
         if (player_.isValid()) {
@@ -110,7 +133,8 @@ private:
         state_ = Over;
     }
 
-    QJniObject player_;
+    QJniObject player_, loudness_;
+    double volume_ = 1;
     QString file_;
     bool paused_ = false;
     double at_ = 0;

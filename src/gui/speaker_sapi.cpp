@@ -50,6 +50,7 @@ struct Job {
     int id = 0;
     std::wstring text, language;
     long rate = 0;
+    USHORT volume = 100;
 };
 
 // -10 … 10: a third as fast, three times as fast
@@ -66,7 +67,7 @@ public:
     }
     void say(int id, const QString& text, const QString& language, double rate) override
     {
-        push({Job::Say, id, text.toStdWString(), language.toStdWString(), sapiRate(rate)});
+        push({Job::Say, id, text.toStdWString(), language.toStdWString(), sapiRate(rate), USHORT(isQuiet() ? 0 : std::lround(100 * std::min(volume(), 1.0)))});
     }
     void stop() override { push({Job::Stop, 0, {}, {}, 0}, true); }
     bool pause() override
@@ -133,8 +134,6 @@ private:
                 voice->SetInterest(events, events);
                 voice->SetNotifyWin32Event();
                 told = voice->GetNotifyEventHandle();
-                if (isQuiet())
-                    voice->SetVolume(0);
                 return true;
             };
             for (bool on = true; on;) {
@@ -158,6 +157,7 @@ private:
                             voice->SetVoice(token.get());  // (null: the one of the settings)
                         }
                         voice->SetRate(job.rate);
+                        voice->SetVolume(job.volume);
                         ULONG stream = 0;
                         if (SUCCEEDED(voice->Speak(job.text.c_str(), SPF_ASYNC | SPF_IS_NOT_XML, &stream)))
                             ids[stream] = job.id;

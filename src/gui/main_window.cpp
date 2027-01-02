@@ -42,10 +42,12 @@
 #include "core/links.h"
 #include "core/schema.h"
 #include "core/zotero_importer.h"
+#include "formats/common.h"
 #include "ournotes/version.h"
 #include "gui/app_context.h"
 #include "gui/collection_tree.h"
 #include "gui/common.h"
+#include "gui/continue_reading.h"
 #include "gui/connector_server.h"
 #include "gui/update_check.h"
 #include "gui/formats_actions.h"
@@ -54,9 +56,11 @@
 #include "gui/library_view.h"
 #include "gui/mac_fullscreen.h"
 #include "gui/memory.h"
+#include "gui/note_editor.h"
 #include "gui/note_tab.h"
 #include "gui/preferences.h"
 #include "gui/reader/reader_tab.h"
+#include "gui/read_aloud.h"
 #include "gui/reading_timer.h"
 #include "gui/reading_window.h"
 #include "gui/theme.h"
@@ -70,8 +74,8 @@
 
 namespace on::gui {
 
-// At the left of the status bar, the article in front: its first author, its year and its address on
-// the web, which a click opens. Short of room, the address is shortened; the window can be as narrow.
+// At the left of the status bar, the article in front: its first author, its date (as much of it as is
+// known: 2024-10-31, 2024-10 or 2024) and its address on the web, which a click opens. Short of room, the address is shortened; the window can be as narrow.
 class ArticleLabel : public QLabel {
 public:
     explicit ArticleLabel(QWidget* parent) : QLabel(parent)
@@ -96,7 +100,9 @@ public:
             auto name = jqs(*first, "name");
             words << (name.isEmpty() ? jqs(*first, "firstName") + " " + jqs(*first, "lastName") : name).simplified();
         }
-        words << qs(yearOf(jstr(item, "date")));
+        const auto date = jstr(item, "date");
+        const auto whole = formats::isoDate(formats::parseDate(date));
+        words << qs(whole.empty() ? yearOf(date) : whole);
         words.removeAll(QString());
         words_ = words.join(kBetween);
         address_ = jqs(item, "url").trimmed();
@@ -207,16 +213,27 @@ MainWindow::MainWindow()
     article_ = new ArticleLabel(this);
     statusBar()->addWidget(article_);
     statusBar()->addWidget(status_, 1);
-    // reading time: while a PDF is shown with the window in front, and input comes
+    // reading time: while a PDF or a note is shown with the window in front, and input comes
     reading_ = new ReadingTimer(this);
     reading_->target = [this]() -> std::optional<ReadingTimer::Target> {
         if (QGuiApplication::applicationState() != Qt::ApplicationActive || QApplication::activeWindow() != this ||
             isMinimized())
             return std::nullopt;
+        auto* shown = tabs_->currentWidget();
+        if (auto* r = qobject_cast<ReaderTab*>(shown))
+            return ReadingTimer::Target{r->libraryId(), r->attachmentKey(), r->title()};
+        if (auto* n = qobject_cast<NoteTab*>(shown))
+            return ReadingTimer::Target{n->libraryId(), n->noteKey(), tabs_->tabToolTip(tabs_->currentIndex())};
+        // a note beside the library's list: while the text cursor is in it (one only passed by in the list is not read)
+        for (auto* w = QApplication::focusWidget(); w; w = w->parentWidget())
+            if (auto* e = qobject_cast<NoteEditor*>(w); e && !e->key().isEmpty())
+                return ReadingTimer::Target{e->libraryId(), e->key(), {}};
+        return std::nullopt;
+    };
+    reading_->listening = [this] {
         auto* r = qobject_cast<ReaderTab*>(tabs_->currentWidget());
-        if (!r)
-            return std::nullopt;
-        return ReadingTimer::Target{r->libraryId(), r->attachmentKey(), r->title()};
+        auto* aloud = r ? r->view()->readAloud() : nullptr;
+        return aloud && aloud->state() == ReadAloud::Reading && !aloud->isGettingReady();
     };
     connect(qApp, &QGuiApplication::applicationStateChanged, reading_, &ReadingTimer::activity);
     connect(qApp, &QGuiApplication::focusWindowChanged, reading_, &ReadingTimer::activity);
@@ -259,6 +276,7 @@ MainWindow::MainWindow()
         followShownTab();
         updateTabActions();
         reading_->activity();
+        rememberRead();
     });
     connect(tabs_, &QTabWidget::currentChanged, this, [this](int i) {
         if (passingTabs_) {
@@ -269,6 +287,7 @@ MainWindow::MainWindow()
         }
         updateTabActions();
         reading_->activity();  // another PDF, or none
+        rememberRead();
     });
     tabTitlesTimer_.setSingleShot(true);
     tabTitlesTimer_.setInterval(50);
@@ -279,6 +298,8 @@ MainWindow::MainWindow()
                     tabTitlesTimer_.start();
             });
     connect(library_, &LibraryView::openAttachmentRequested, this,
+            [this](qint64 lib, const QString& key) { openAttachment(lib, key); });
+    connect(library_, &LibraryView::continueRequested, this,
             [this](qint64 lib, const QString& key) { openAttachment(lib, key); });
     connect(library_, &LibraryView::exportRequested, this, &MainWindow::exportItems);
     connect(library_, &LibraryView::bibliographyRequested, this, &MainWindow::createBibliography);
@@ -613,6 +634,20 @@ void MainWindow::followShownTab()
     nameArticle();
 }
 
+void MainWindow::rememberRead()
+{
+    const auto shortest = property("shortestRead");  // (a test's)
+    if (auto* left = readTab_.data(); left && readSince_.elapsed() >= (shortest.isValid() ? shortest.toInt() : 1000 * ReadingTimer::kShortestSeconds)) {
+        if (auto* r = qobject_cast<ReaderTab*>(left); r && r->view()->pageCount() > 0)
+            rememberPdf(ContinueReading::kList, r->libraryId(), ss(r->attachmentKey()), r->view()->currentPage(), r->view()->pageCount());
+        else if (auto* n = qobject_cast<NoteTab*>(left))
+            rememberNote(ContinueReading::kList, n->libraryId(), ss(n->noteKey()));
+        library_->continueReading()->refresh();
+    }
+    readTab_ = tabs_->currentWidget();
+    readSince_.start();
+}
+
 void MainWindow::showLibrary()
 {
     shownItem_.reset();
@@ -890,6 +925,8 @@ void MainWindow::openLink(const QUrl& url)
     auto type = jstr(item, "itemType");
     if (type == "note") {
         openNote(libraryId, key);
+        if (auto* n = qobject_cast<NoteTab*>(tabs_->currentWidget()))
+            n->editor()->follow(url.toString(QUrl::FullyEncoded));  // (to its formula or heading, if the link has one)
     } else if (type == "annotation") {
         openAttachment(libraryId, jqs(item, "parentItem"), -1, key);
     } else if (type == "attachment") {
@@ -1343,6 +1380,8 @@ void MainWindow::shutDown()
     if (shutDown_)
         return;
     shutDown_ = true;
+    rememberRead();  // (the tab in front)
+    readTab_.clear();
     reading_->stop();  // (the session going on written)
     reading_->target = {};  // (nor one begun as the tabs close)
     auto& cfg = AppContext::get().config();

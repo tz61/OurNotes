@@ -65,11 +65,17 @@ class App : public QObject {
     Q_PROPERTY(int darkBrightness READ darkBrightness WRITE setDarkBrightness NOTIFY brightnessChanged)
     Q_PROPERTY(qreal readAloudSpeed READ readAloudSpeed WRITE setReadAloudSpeed NOTIFY readAloudSpeedChanged)  // of every PDF
     Q_PROPERTY(QVariantList readAloudSpeeds READ readAloudSpeeds CONSTANT)  // to choose from
+    // How loud, on this device: 1 as the voice is by itself; as far as the one that is chosen gets
+    Q_PROPERTY(qreal readAloudVolume READ readAloudVolume WRITE setReadAloudVolume NOTIFY readAloudVolumeChanged)
+    Q_PROPERTY(qreal readAloudLoudest READ readAloudLoudest NOTIFY readAloudVolumeChanged)
     Q_PROPERTY(bool penOnly READ penOnly WRITE setPenOnly NOTIFY settingsChanged)
+    Q_PROPERTY(bool numbersFormulas READ numbersFormulas WRITE setNumbersFormulas NOTIFY settingsChanged)  // new ones in notes
     Q_PROPERTY(int appearance READ appearance WRITE setAppearance NOTIFY settingsChanged)  // 0 the system's, 1 light, 2 dark, 3 HUD
-    Q_PROPERTY(QVariantList recent READ recent NOTIFY recentChanged)  // the PDFs read last
+    Q_PROPERTY(QVariantList recent READ recent NOTIFY recentChanged)  // what was read last
     Q_PROPERTY(QString readToday READ readToday NOTIFY readingChanged)  // "23 min", on every device; empty: nothing yet
     Q_PROPERTY(bool countsReading READ countsReading WRITE setCountsReading NOTIFY settingsChanged)
+    Q_PROPERTY(int readingIdleMinutes READ readingIdleMinutes WRITE setReadingIdleMinutes NOTIFY settingsChanged)  // without a touch, that count: on every device
+    Q_PROPERTY(bool listening MEMBER listening_ NOTIFY listeningChanged)  // the PDF in front is read aloud
     Q_PROPERTY(QString version READ version CONSTANT)
     Q_PROPERTY(QString built READ built CONSTANT)  // when, in local time; empty: not known
 
@@ -110,14 +116,18 @@ public:
     Q_INVOKABLE QVariantMap whereTo(const QString& link) const;
     Q_INVOKABLE QString linkThatCame();  // from another app (LinkInbox), once; empty: none
     Q_INVOKABLE QString cover(const QString& pdf) const;  // its first page, small; empty: not here
-    // A PDF is read: at `page` of `pages`. {key, title, subtitle, cover, progress} of each in `recent`.
+    // A PDF is read: at `page` of `pages`. {key, title, subtitle, note, words, at, cover, progress}
+    // of each in `recent` (gui/recent_reading.h).
     Q_INVOKABLE void reading(const QString& pdf, int page, int pages);
+    Q_INVOKABLE void readingNote(const QString& note);  // one under no item
     QVariantList recent() const;
     // The PDF in front now, for the time it is read; empty: none.
-    Q_INVOKABLE void readNow(const QString& pdf, const QString& title);
+    Q_INVOKABLE void readNow(const QString& key, const QString& title);
     QString readToday() const;
     bool countsReading() const { return gui::ReadingTimer::enabled(); }
     void setCountsReading(bool on);
+    int readingIdleMinutes() const { return gui::ReadingTimer::idleMinutes(); }
+    void setReadingIdleMinutes(int minutes);
     gui::ReadingTimer& reading() { return reading_; }
     // The item as a reference (in the style of the computer's Copy Bibliography), to the clipboard
     Q_INVOKABLE bool copyReference(const QString& key);
@@ -146,6 +156,8 @@ public:
     Q_INVOKABLE QString newCollection(const QString& name);  // its key; empty: not made
     Q_INVOKABLE void fetchFile(const QString& key);  // then fileReady or fileFailed
     Q_INVOKABLE QString noteTitle(const QString& key) const;
+    // A formula's next line, aligned at its =: {mark, text} (see gui::alignedLine)
+    Q_INVOKABLE QVariantMap alignedLine(const QString& latex, int at) const;
     Q_INVOKABLE QString pdfTitle(const QString& key) const;  // of what it is a file of
 
     bool signedIn() const { return sync_.hasTarget(); }
@@ -200,7 +212,14 @@ public:
     qreal readAloudSpeed() const;
     void setReadAloudSpeed(qreal speed);
     QVariantList readAloudSpeeds() const;
-    Q_INVOKABLE void stillReading() { reading_.activity(); }  // without a touch: it is read aloud
+    qreal readAloudVolume() const;
+    void setReadAloudVolume(qreal volume);
+    qreal readAloudLoudest() const;
+    Q_INVOKABLE void keepReadAloudVolume();  // in the settings: once it is let go
+    bool numbersFormulas() const;
+    void setNumbersFormulas(bool on);
+    // A formula's number in its LaTeX: {body: without it, tagged, counted}
+    Q_INVOKABLE QVariantMap formulaNumber(const QString& latex) const;
     bool penOnly() const;  // a finger scrolls, only a pen draws
     void setPenOnly(bool on);
     QString version() const;
@@ -220,6 +239,7 @@ signals:
     void openCollectionsChanged();
     void brightnessChanged();
     void readAloudSpeedChanged();
+    void readAloudVolumeChanged();
     void libraryChanged();
     void scopeChanged();
     void revisionChanged();
@@ -230,6 +250,7 @@ signals:
     void settingsChanged();
     void recentChanged();
     void readingChanged();
+    void listeningChanged();
     void fileReady(const QString& key);
     void fileFailed(const QString& key, const QString& message);
 
@@ -246,6 +267,7 @@ private:
     gui::SyncController sync_;
     gui::ReadingTimer reading_;
     gui::ReadingTimer::Target readNow_;
+    bool listening_ = false;
     ItemsModel items_;
     QTimer refreshTimer_, searchTimer_;
     qint64 libraryId_ = 0;

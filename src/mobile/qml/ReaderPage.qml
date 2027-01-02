@@ -279,13 +279,9 @@ AppPage {
                 stop()
         }
     }
-    Timer {  // listened to with the page in front, it is being read
-        interval: 20000
-        running: view.inFront && pdf.voice === Reader.Speaking
-        repeat: true
-        triggeredOnStart: true
-        onTriggered: App.stillReading()
-    }
+    // Listened to with the page in front, it is being read
+    readonly property bool listenedTo: inFront && pdf.voice === Reader.Speaking
+    onListenedToChanged: App.listening = listenedTo
 
     // --- the bars ----------------------------------------------------------------------------
     // Away while one reads: a scroll, up or down, takes them away and never brings them back. A
@@ -493,7 +489,7 @@ AppPage {
     }
     // where it is read, for the library's "Continue Reading"
     function remember() { if (pdf.ready) App.reading(key, page, pdf.pageCount) }
-    Component.onDestruction: { remember(); if (inFront) App.readNow("", "") }
+    Component.onDestruction: { remember(); if (listenedTo) App.listening = false; if (inFront) App.readNow("", "") }
     // and the time of it
     readonly property bool inFront: pdf.ready && T.StackView.status === T.StackView.Active
     onInFrontChanged: {
@@ -650,8 +646,8 @@ AppPage {
                 toggles = false
                 if (away && pdf.linkAt(view.docX(x), view.docY(y), 10 / view.zoom).box === undefined)
                     return
-                if (inkwell.shown || paceBox.shown) {
-                    inkwell.shown = paceBox.shown = false
+                if (inkwell.shown || paceBox.shown || volumeBox.shown) {
+                    inkwell.shown = paceBox.shown = volumeBox.shown = false
                     return
                 }
                 // read aloud: on from the word that is touched, be it marked or a link
@@ -1153,7 +1149,7 @@ AppPage {
             Tool { objectName: "tool-select"; kind: Reader.Select; colored: false; name: "hand"; label: qsTr("Read and Select") }
             Tool { objectName: "tool-highlight"; kind: Reader.Highlight; name: "highlight"; label: qsTr("Highlight") }
             Tool { objectName: "tool-underline"; kind: Reader.Underline; name: "underline"; label: qsTr("Underline") }
-            Tool { objectName: "tool-ink"; kind: Reader.Ink; name: "pen"; label: qsTr("Draw") }
+            Tool { objectName: "tool-ink"; kind: Reader.Ink; name: pdf.inkMode === "line" ? "line" : pdf.inkMode === "arrow" ? "arrow" : "pen"; label: qsTr("Draw") }
             Tool { objectName: "tool-eraser"; kind: Reader.Eraser; colored: false; name: "eraser"; label: qsTr("Erase") }
             Tool { objectName: "tool-text"; kind: Reader.Text; name: "text"; label: qsTr("Text") }
             Tool { objectName: "tool-note"; kind: Reader.Note; name: "note"; label: qsTr("Note") }
@@ -1175,7 +1171,7 @@ AppPage {
             id: readRow
             x: 8
             anchors.verticalCenter: parent.verticalCenter
-            readonly property real each: Math.min(56, (view.width - 36) / 5)
+            readonly property real each: Math.min(54, (view.width - 36) / 6)
             component Act: IconButton { implicitWidth: readRow.each; focusPolicy: Qt.NoFocus }
             Act { objectName: "readAloudBack"; name: "sentence-back"; label: qsTr("This Sentence Again, or the One Before"); onClicked: { view.followVoice(); pdf.stepReading(-1) } }
             Act {
@@ -1201,7 +1197,7 @@ AppPage {
                 implicitHeight: 44
                 focusPolicy: Qt.NoFocus
                 Accessible.name: qsTr("Speed: %1").arg(paces.name(pdf.speed))
-                onClicked: paceBox.shown = !paceBox.shown
+                onClicked: { volumeBox.shown = false; paceBox.shown = !paceBox.shown }
                 contentItem: Text {
                     horizontalAlignment: Text.AlignHCenter
                     verticalAlignment: Text.AlignVCenter
@@ -1213,15 +1209,21 @@ AppPage {
                     font.weight: Font.DemiBold
                 }
             }
+            Act {
+                objectName: "readAloudVolume"
+                name: "read-aloud"
+                label: qsTr("Volume: %1%").arg(Math.round(App.readAloudVolume * 100))
+                color: volumeBox.shown ? Theme.accent : Theme.ink
+                onClicked: { paceBox.shown = false; volumeBox.shown = !volumeBox.shown }
+            }
             Act { objectName: "readAloudEnd"; name: "close"; label: qsTr("Stop Reading Aloud"); iconSize: 21; onClicked: pdf.endReading() }
         }
     }
-    Item {  // how fast
-        id: paceBox
-        objectName: "paceBox"
+    component Above: Item {  // over the bar of what is read aloud, asked for by one of its buttons
+        id: above
         property bool shown: false
         readonly property bool there: shown && reading.shown
-        Connections { target: reading; function onShownChanged() { if (!reading.shown) paceBox.shown = false } }
+        Connections { target: reading; function onShownChanged() { if (!reading.shown) above.shown = false } }
         visible: opacity > 0
         enabled: there
         opacity: there ? 1 : 0
@@ -1231,9 +1233,19 @@ AppPage {
         Behavior on scale { NumberAnimation { duration: 180; easing.type: Easing.OutCubic } }
         anchors.horizontalCenter: parent.horizontalCenter
         width: Math.min(view.width - 20, 360)
-        height: paceColumn.height + 24
         y: reading.y - height - 10
         Float { anchors.fill: parent; radius: 24 }
+    }
+    Above {  // how loud: every PDF
+        id: volumeBox
+        objectName: "volumeBox"
+        height: 56
+        Volume { objectName: "volume"; width: parent.width; anchors.verticalCenter: parent.verticalCenter }
+    }
+    Above {  // how fast
+        id: paceBox
+        objectName: "paceBox"
+        height: paceColumn.height + 24
         Column {
             id: paceColumn
             x: 14
@@ -1316,10 +1328,12 @@ AppPage {
             Way { objectName: "wayForward"; back: false; to: view.ahead[view.ahead.length - 1] }
         }
     }
-    Item {  // the tool's colours, and how thick the pen is
+    Item {  // the tool's colours, and how thick its lines are
         id: inkwell
         objectName: "colors"
         property bool shown: false
+        readonly property bool lines: pdf.tool === Reader.Ink || pdf.tool === Reader.Underline
+        readonly property bool drawing: pdf.tool === Reader.Ink
         visible: opacity > 0
         opacity: shown && tools.shown ? 1 : 0
         scale: shown ? 1 : 0.94
@@ -1335,41 +1349,40 @@ AppPage {
             id: inks
             x: 12
             y: 6
+            Row {
+                visible: inkwell.drawing
+                anchors.horizontalCenter: parent.horizontalCenter
+                spacing: 4
+                Repeater {
+                    model: [
+                        { mode: "freehand", glyph: "pen", label: qsTr("Freehand") },
+                        { mode: "line", glyph: "line", label: qsTr("Line") },
+                        { mode: "arrow", glyph: "arrow", label: qsTr("Arrow") }
+                    ]
+                    IconButton {
+                        required property var modelData
+                        objectName: "ink-" + modelData.mode
+                        implicitWidth: 48
+                        implicitHeight: 40
+                        on: pdf.inkMode === modelData.mode
+                        name: modelData.glyph
+                        label: modelData.label
+                        onClicked: pdf.inkMode = modelData.mode
+                    }
+                }
+            }
             Dots {
                 colors: pdf.colors
                 current: pdf.color
-                onChosen: color => { pdf.color = color; inkwell.shown = pdf.tool === Reader.Ink }
+                onChosen: color => { pdf.color = color; inkwell.shown = inkwell.lines }
             }
-            Row {
-                visible: pdf.tool === Reader.Ink
+            Widths {
+                objectName: "strokeWidths"
+                visible: inkwell.lines
                 anchors.horizontalCenter: parent.horizontalCenter
-                spacing: 6
-                Repeater {
-                    model: [1, 2, 4, 8]
-                    T.AbstractButton {
-                        id: thick
-                        required property int modelData
-                        implicitWidth: 62
-                        implicitHeight: 44
-                        Accessible.name: qsTr("%1 points thick").arg(modelData)
-                        onClicked: { pdf.strokeWidth = modelData; inkwell.shown = false }
-                        background: Rectangle {
-                            anchors.fill: parent
-                            anchors.margins: 4
-                            radius: 12
-                            color: pdf.strokeWidth === thick.modelData ? Theme.tint : "transparent"
-                        }
-                        contentItem: Item {
-                            Rectangle {
-                                anchors.centerIn: parent
-                                width: 32
-                                height: 1.5 + thick.modelData
-                                radius: height / 2
-                                color: pdf.color
-                            }
-                        }
-                    }
-                }
+                current: pdf.strokeWidth
+                ink: pdf.color
+                onChosen: width => { pdf.strokeWidth = width; inkwell.shown = false }
             }
         }
     }
@@ -1438,6 +1451,14 @@ AppPage {
                 colors: pdf.colors
                 current: chosen.it.color ?? ""
                 onChosen: color => pdf.setSelectedColor(color)
+            }
+            Widths {
+                objectName: "chosenWidths"
+                anchors.horizontalCenter: parent.horizontalCenter
+                visible: chosen.it.editable === true && (chosen.it.lineWidth ?? 0) > 0
+                current: chosen.it.lineWidth ?? 0
+                ink: chosen.it.color ?? Theme.ink
+                onChosen: width => pdf.setSelectedLineWidth(width)
             }
             Row {
                 anchors.horizontalCenter: parent.horizontalCenter

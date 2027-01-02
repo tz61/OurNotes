@@ -21,14 +21,23 @@ T.Popup {
         if (answered)
             return
         answered = true
+        Qt.inputMethod.commit()  // (a word the keyboard still holds)
         accepted()
-        close()
+        leave()
     }
     function reject() {
         if (answered)
             return
         answered = true
         rejected()
+        leave()
+    }
+    // What is written in again after it. It has the focus before the dialog fades out: with
+    // nothing to write in meanwhile, a phone's keyboard went down and came up again.
+    property Item after: null
+    function leave() {
+        if (after)
+            after.forceActiveFocus()
         close()
     }
 
@@ -125,13 +134,14 @@ T.Popup {
                 }
             }
         }
-        Row {
+        Row {  // (touched, they leave the focus where one writes: else the keyboard went down with it)
             id: answers
             width: parent.width
             anchors.bottom: parent.bottom
             spacing: 10
             PillButton {
                 objectName: "no"
+                focusPolicy: Qt.TabFocus
                 width: dialog.only ? parent.width : (parent.width - 10) / 2
                 kind: "quiet"
                 text: dialog.no
@@ -139,6 +149,7 @@ T.Popup {
             }
             PillButton {
                 objectName: "yes"
+                focusPolicy: Qt.TabFocus
                 visible: !dialog.only
                 width: (parent.width - 10) / 2
                 kind: dialog.danger ? "danger" : "main"

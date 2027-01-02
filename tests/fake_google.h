@@ -43,8 +43,9 @@ public:
     void resume() override { paused = false; }
     double position() override { return at; }
     State state() override { return now; }
+    void setVolume(double to) override { volume = to; }
     std::vector<std::string> played;
-    double at = 0;
+    double at = 0, volume = 1;
     bool paused = false;
     State now = Over;
 };

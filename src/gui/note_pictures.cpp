@@ -17,6 +17,8 @@
 #include <QInputMethodEvent>
 #include <QMimeData>
 #include <QPainter>
+#include <QFontMetrics>
+#include <QFontInfo>
 #include <QScrollBar>
 #include <QStyle>
 #include <QStyleOption>
@@ -33,6 +35,8 @@
 #include "gui/icons.h"
 #include "gui/note_editor.h"
 #include "gui/note_html.h"
+#include "gui/note_marks.h"
+#include "gui/theme.h"
 #include "gui/rich_text_images.h"
 
 namespace on::gui {
@@ -330,6 +334,14 @@ void NoteTextEdit::pickPicture(int pos)
         unpickPicture();
         return;
     }
+    if (!committing_ && !mathRuns().empty()) {  // (a formula being typed beside it is done first)
+        QTextCursor here(document());
+        here.setPosition(pos);
+        here.setPosition(pos + 1, QTextCursor::KeepAnchor);
+        pos = committed(here).selectionStart();
+        if (!isPictureAt(document(), pos))
+            return;
+    }
     picked_ = QTextCursor(document());
     picked_.setPosition(pos);
     picked_.setPosition(pos + 1, QTextCursor::KeepAnchor);
@@ -505,10 +517,123 @@ void NoteTextEdit::placePictureBar()
     pictureBar_->raise();
 }
 
+// A list's bullets beside the middle of the small letters. Qt has them at half the line's height,
+// and as large as a third of it: above the words, where a line is as high as Chinese needs it.
+// (In a table, whose cells may be coloured, they stay as they are.)
+void NoteTextEdit::drawBullets(QPainter& p, const QRect& area) const
+{
+    for (auto block = cursorForPosition(area.topLeft()).block(); block.isValid(); block = block.next()) {
+        QTextCursor c(block);
+        const QRectF line = cursorRect(c);
+        if (line.top() > area.bottom())
+            break;
+        auto* list = block.textList();
+        if (!list || !block.layout()->lineCount() || block.textDirection() == Qt::RightToLeft || c.currentTable() ||
+            block.blockFormat().hasProperty(QTextFormat::BackgroundBrush))
+            continue;
+        const auto style = list->format().style();
+        if (style != QTextListFormat::ListDisc && style != QTextListFormat::ListCircle && style != QTextListFormat::ListSquare)
+            continue;
+        const auto format = block.charFormat();
+        const QFontMetrics m(format.font());
+        const double third = m.lineSpacing() / 3, middle = line.left() - m.horizontalAdvance(' ') - third / 2;
+        p.fillRect(QRectF(middle - third / 2 - 2, line.top(), third + 4, line.height()).toAlignedRect(), palette().brush(QPalette::Base));
+        const double size = std::max(4.0, QFontInfo(format.font()).pixelSize() * 0.36);
+        const QRectF bullet(middle - size / 2, line.top() + block.layout()->lineAt(0).ascent() - m.xHeight() / 2.0 - size / 2, size, size);
+        const auto ink = format.foreground().style() == Qt::NoBrush ? palette().brush(QPalette::Text) : format.foreground();
+        p.save();
+        p.setRenderHint(QPainter::Antialiasing);
+        p.setPen(style == QTextListFormat::ListCircle ? QPen(ink, 1) : QPen(Qt::NoPen));
+        p.setBrush(style == QTextListFormat::ListCircle ? QBrush(Qt::NoBrush) : ink);
+        if (style == QTextListFormat::ListSquare)
+            p.drawRect(bullet);
+        else
+            p.drawEllipse(bullet);
+        p.restore();
+    }
+}
+
+void NoteTextEdit::drawMarks(QPainter& p, const QRect& area) const
+{
+    const QPointF offset(horizontalScrollBar()->value(), verticalScrollBar()->value());
+    auto& c = colors();
+    p.setRenderHint(QPainter::Antialiasing);
+    p.setPen(Qt::NoPen);
+    for (auto& mark : noteMarks(document(), area.top() + offset.y() - 4, area.bottom() + offset.y() + 4)) {
+        const auto r = mark.rect.translated(-offset);
+        switch (mark.kind) {
+        case NoteMark::Quote:
+            p.setBrush(QColor(c.accent.red(), c.accent.green(), c.accent.blue(), 150));
+            p.drawRoundedRect(r, 1.5, 1.5);
+            break;
+        case NoteMark::Code:
+            p.setBrush(c.fill);
+            p.drawRoundedRect(r, 7, 7);
+            break;
+        case NoteMark::InlineCode:
+            p.setBrush(c.fill);
+            p.drawRoundedRect(r, 4, 4);
+            break;
+        case NoteMark::FormulaSource: {
+            auto tint = palette().color(QPalette::Highlight);
+            tint.setAlphaF(0.25f);
+            p.setBrush(tint);
+            p.drawRoundedRect(r, 4, 4);
+            break;
+        }
+        case NoteMark::HeaderRow:
+            p.setBrush(QColor(c.fill.red(), c.fill.green(), c.fill.blue(), 150));
+            p.drawRect(r);
+            break;
+        }
+    }
+}
+
+void NoteTextEdit::centre()
+{
+    const int column = kColumn * QFontInfo(font()).pixelSize() + 2 * int(document()->documentMargin());
+    const int side = std::max(0, (width() - verticalScrollBar()->sizeHint().width() - column) / 2);
+    if (viewportMargins().left() != side)
+        setViewportMargins(side, 0, side, 0);
+    // (made narrower before it is shown, Qt lays the text out as wide as it was)
+    if (lineWrapMode() == WidgetWidth && document()->textWidth() != viewport()->width())
+        document()->setTextWidth(viewport()->width());
+    fitTables();
+}
+
+void NoteTextEdit::fitTables()
+{
+    if (lineWrapMode() == WidgetWidth)
+        fitTableColumns(document(), document()->textWidth() - 2 * document()->documentMargin());
+}
+
 void NoteTextEdit::paintEvent(QPaintEvent* e)
 {
-    if (!caretHidden_) {
-        QTextEdit::paintEvent(e);
+    {
+        QPainter under(viewport());
+        if (marked_ >= 0) {  // (where a link has led)
+            const auto r = document()->documentLayout()->blockBoundingRect(document()->findBlock(marked_)).translated(-horizontalScrollBar()->value(), -verticalScrollBar()->value());
+            under.setRenderHint(QPainter::Antialiasing);
+            under.setPen(Qt::NoPen);
+            under.setBrush(colors().tint);
+            under.drawRoundedRect(r.adjusted(0, -2, 0, 2), 8, 8);
+        }
+        drawMarks(under, e->rect());
+    }
+    // Qt leaves out what is selected as it draws the other words, by a path that ends where the
+    // part to paint does. At 125 or 150 % that is within a pixel, and one column of white letters
+    // came over the selected ones, at each blink of the cursor. So the text is drawn as for a
+    // little more; the painter keeps to the part.
+    const QRect more = e->rect().adjusted(-4, -4, 4, 4);
+    const auto parts = formulaParts();
+    QHash<int, QRectF> formulas;  // (those drawn: where)
+    images_->setDrawn([&](int at, const QRectF& place) {
+        formulas.insert(at, place);
+        drawnAt_.insert(at, place.translated(horizontalScrollBar()->value(), verticalScrollBar()->value()));
+    });
+    if (!caretHidden_ && parts.empty()) {
+        QPaintEvent wider(more);
+        QTextEdit::paintEvent(&wider);
     } else {
         // as QTextEdit draws the note, but with no text cursor: one 0 wide is still drawn a
         // pixel wide at 150%, say
@@ -516,14 +641,20 @@ void NoteTextEdit::paintEvent(QPaintEvent* e)
         auto* bar = horizontalScrollBar();
         QPoint offset(isRightToLeft() ? bar->maximum() - bar->value() : bar->value(), verticalScrollBar()->value());
         p.translate(-offset);
-        QRect area = e->rect().translated(offset);
+        QRect area = more.translated(offset);
         p.setClipRect(area);
         QAbstractTextDocumentLayout::PaintContext context;
         context.palette = palette();
         context.clip = area;
         for (auto& s : extraSelections())
             context.selections.append({s.cursor, s.format});
-        if (auto c = textCursor(); c.hasSelection()) {
+        auto c = textCursor();
+        if (!parts.empty()) {  // (those formulas by themselves: drawFormulaParts)
+            const int from = c.selectionStart(), to = c.selectionEnd();
+            c.setPosition(from + (parts.front().at == from ? 1 : 0));
+            c.setPosition(std::max(c.position(), to - (parts.back().at == to - 1 ? 1 : 0)), QTextCursor::KeepAnchor);
+        }
+        if (c.hasSelection()) {
             QAbstractTextDocumentLayout::Selection s{c, {}};
             auto group = hasFocus() ? QPalette::Active : QPalette::Inactive;
             s.format.setBackground(palette().brush(group, QPalette::Highlight));
@@ -537,6 +668,9 @@ void NoteTextEdit::paintEvent(QPaintEvent* e)
         document()->documentLayout()->draw(&p, context);
     }
     QPainter p(viewport());
+    images_->setDrawn(nullptr);
+    drawSelectedFormulas(p, formulas);
+    drawBullets(p, e->rect());
     // where something dragged would go
     if (dropAt_ >= 0 && dropLine_ != 0) {  // on a line of its own: a bar across, under or above
         auto block = document()->findBlock(dropBlock_);
@@ -583,7 +717,11 @@ void NoteTextEdit::paintEvent(QPaintEvent* e)
 
 void NoteTextEdit::resizeEvent(QResizeEvent* e)
 {
+    std::optional<Staying> stays;
+    if (e->size().width() != e->oldSize().width())
+        stays.emplace(this, e->oldSize().height());
     QTextEdit::resizeEvent(e);
+    centre();
     pictureBarTimer_.start();
 }
 
@@ -701,6 +839,7 @@ bool NoteTextEdit::pictureMouseRelease(QMouseEvent*)
 
 void NoteTextEdit::mouseDoubleClickEvent(QMouseEvent* e)
 {
+    selecting_ = false;  // (what is selected now is by words)
     int edge = 0;
     int p = pictureAt(e->position().toPoint(), &edge);
     if (p >= 0 && (edge == 0 || isReadOnly())) {
@@ -721,7 +860,8 @@ void NoteTextEdit::mouseDoubleClickEvent(QMouseEvent* e)
     // beside pictures, in their line: the cursor stays there (a picture is no word to select)
     if (!pictureRow(cursorForPosition(e->position().toPoint()).block()).empty())
         return;
-    QTextEdit::mouseDoubleClickEvent(e);
+    pressPos_ = QPoint(-1000, -1000);  // (its first click has opened a formula or closed one: this one does not)
+    pressAtMath(e, [&] { QTextEdit::mouseDoubleClickEvent(e); });
 }
 
 // Dragged within the note: moved there (beside another picture, it joins its row);
@@ -762,6 +902,7 @@ void NoteTextEdit::startPictureDrag()
 
 void NoteTextEdit::dragEnterEvent(QDragEnterEvent* e)
 {
+    releaseAtMath();  // (what was selected in a formula's source is dragged: it is not let go here)
     dropPictures_ = picturesOnly(e->mimeData());  // (once: a note's copy is read to know)
     QTextEdit::dragEnterEvent(e);
 }
@@ -1054,6 +1195,12 @@ void NoteTextEdit::inputMethodEvent(QInputMethodEvent* e)
     if (resizing_.corner >= 0)
         return;  // (held while a corner is dragged, as keys are: resizeKey)
     bool composing = !e->preeditString().isEmpty(), writing = !e->commitString().isEmpty();
+    if (!isReadOnly() && (composing || writing) && !formulaParts().empty()) {  // (as typed: partsKey)
+        if (insideFormula())
+            openFormulaPart();
+        else
+            removeFormulaParts();
+    }
     // what is composed no longer shown where it was moved to (the note opened again, an undo):
     // that composition over
     if (!composeTo_.isNull() && (textCursor().block() != composeTo_.block() || !textCursor().block().layout() ||
@@ -1072,6 +1219,7 @@ void NoteTextEdit::inputMethodEvent(QInputMethodEvent* e)
             }
         }
     }
+    composingMath_ = runAtCursor().has_value();
     // the line made for it, the last step still: what is written joins that step
     bool ours = !composeLine_.isNull() && document()->availableUndoSteps() == composeSteps_;
     QTextCursor step;
@@ -1095,6 +1243,7 @@ void NoteTextEdit::inputMethodEvent(QInputMethodEvent* e)
     } else {
         QTextEdit::inputMethodEvent(e);
     }
+    composingMath_ = false;
     if (!step.isNull()) {
         step.endEditBlock();
         ensureCursorVisible();  // (laid out only now: its line as high as what was written)

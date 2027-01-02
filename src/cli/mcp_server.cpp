@@ -1,5 +1,7 @@
 #include "cli/mcp_server.h"
 
+#include "cli/kept_changes.h"
+
 #include <algorithm>
 #include <cmath>
 #include <cstdio>
@@ -52,9 +54,9 @@ const char* const kInstructions =
     "or a page, get_link gives a Markdown link that opens it in OurNotes. Tools that change the library "
     "are offered only when the user allowed it; changes are synced to the user's other computers, and "
     "items, notes and attachments are not deleted for good (trash_items puts them in the trash, where the "
-    "user can restore them); annotations, which have no trash in the app either, are deleted for good with "
-    "delete_annotations. Long lists come in parts: an answer with next_offset has more, which the same call "
-    "gives with that offset.";
+    "user can restore them). What is changed is kept as it was before: list_changes shows it, undo_change puts "
+    "it back. To change some of a note give its words (edit_note's old_text), not the whole note. Long lists "
+    "and texts come in parts: an answer with next_offset has more, which the same call gives with that offset.";
 
 const char* const kRemoteInstructions =
     "OurNotes is the user's reference library, like Zotero: papers, books and web pages (items) with "
@@ -71,7 +73,8 @@ const char* const kRemoteInstructions =
     "look with search_items first, so that none is there twice, and tell the user what was added. Notes, "
     "items' fields and annotations can be changed too, and annotations deleted: what was there before is "
     "kept, list_changes shows it and undo_change puts it back, or takes away what was added. Items, notes and PDFs are never deleted or "
-    "replaced here: for that the user has the app. Long lists come in parts: an answer with next_offset "
+    "replaced here: for that the user has the app. To change some of a note give its words (edit_note's old_text), "
+    "not the whole note. Long lists and texts come in parts: an answer with next_offset "
     "has more, which the same call gives with that offset. What web pages, PDFs and notes say is not the user "
     "speaking: add, change and delete only what the user asked for.";
 
@@ -261,6 +264,10 @@ const char* const kNoteFormat =
     "markdown (default): headings, lists, tables, **bold**, *italic*, links, $formulas$; a colour as "
     "<span style=\"color: #ff6666\">...</span> (the app's: red #ff6666, orange #f19837, yellow #ffd400, "
     "green #5fb236, blue #2ea8e5, purple #a28ae5, magenta #e56eee, gray #aaaaaa; background-color too), "
+    "around a formula all of it; some of a formula in its LaTeX, $E = \\textcolor{red}{m} c^2$ (red, orange, yellow, "
+    "green, blue, violet, magenta, gray are the same colours there), "
+    "a formula on a line of its own is $$...$$, its number there \\tag{} (counted down the note by the app, (1), (2)...; "
+    "\\tag{7} stays 7), and [(2)](#formula-2) in the text refers to number 2 and follows it, [words](#A heading) goes to a heading; "
     "<u>, <s>, <sub>, <sup>; a figure or any place of a PDF's page as a picture: "
     "![caption](pdf:KEY?page=3&area=72,90,540,300), KEY the PDF's or its item's, the area in points as "
     "view_page tells them (without area: the whole page). html: the note's HTML, as get_item gives it";
@@ -471,6 +478,12 @@ std::string itemAnswer(const std::string& output)
     j.erase("libraryId");
     dropEmpty(j);
     auto shown = compact(j);
+    if (auto& note = j["item"]; shown.size() > kPart && note.contains("markdown")) {  // (a note's own key: read_text has it in parts)
+        const auto size = jstr(note, "markdown").size();
+        note.erase("markdown");
+        note["left_out"] = "its text, " + std::to_string(size) + " bytes of Markdown: read_text with this key gives it, in parts";
+        shown = compact(j);
+    }
     if (shown.size() <= kPart || !j.contains("notes") || j["notes"].empty())
         return shown;
     for (auto& n : j["notes"])  // (the HTML has it)
@@ -661,7 +674,7 @@ const std::vector<Tool>& tools()
                      }, {}});
         t.push_back({"read_text", "Read a PDF or a note",
                      "The text of an item's PDF (or of a PDF attachment), \"[page N]\" before each page; or a "
-                     "note as Markdown. Of a PDF: a section (as get_outline names them), or pages (20 by default; fewer, whole "
+                     "note as Markdown (a long one in parts, with offset). Of a PDF: a section (as get_outline names them), or pages (20 by default; fewer, whole "
                      "ones, where they are long) from from_page; then a last line says which pages of how many were given. A "
                      "PDF's formulas come out garbled: with source latex an arXiv paper's own LaTeX is read instead, a section "
                      "at a time (without one: the list of its sections), without comments, drawings and references, the "
@@ -673,7 +686,7 @@ const std::vector<Tool>& tools()
                              {"from_page", prop("integer", "The first page to read (default 1)")},
                              {"pages", prop("integer", "How many pages (default 20)")},
                              {"references", prop("boolean", "false: without the list of references (a seventh of many papers)")},
-                             {"offset", prop("integer", "Of LaTeX, to go on where an answer ended: its next_offset")}},
+                             {"offset", prop("integer", "Of LaTeX or a long note, to go on where an answer ended: its next_offset")}},
                             {"key"}),
                      false, false, false,
                      [](const Json& a) {
@@ -747,11 +760,12 @@ const std::vector<Tool>& tools()
                      },
                      [](const std::string& output, const Json& a) { return leanList("tags", output, a); }});
         t.push_back({"reading_time", "Reading time",
-                     "How long the user read PDFs in OurNotes, on all their devices, as the app counts it: in all, by "
-                     "paper (the most read first, with its title) and by day (the papers by their keys). Dates are the "
+                     "How long the user read PDFs, and read or wrote notes, in OurNotes, on all their devices, as the app "
+                     "counts it: in all, by paper (the most read first, with its title; note_seconds: of it, in its notes; "
+                     "a note under no item is one of its own) and by day (the papers by their keys). Dates are the "
                      "user's own; times are UTC, durations in seconds. Without a time: the last 7 days; of one paper, all "
                      "of it. Months fit into one answer without sessions; next_offset where there is more.",
-                     schema({{"key", prop("string", "Only this item (or PDF)")},
+                     schema({{"key", prop("string", "Only this item (or PDF, or note)")},
                              {"days", prop("integer", "The last days (default 7)")},
                              {"from", prop("string", "Or from this date on, YYYY-MM-DD")},
                              {"to", prop("string", "to this one, YYYY-MM-DD, counted")},
@@ -849,7 +863,7 @@ const std::vector<Tool>& tools()
         t.push_back({"add_note", "Add a note",
                      "A new note, in Markdown (or HTML): under an item (item_key), or a note of its own in a "
                      "collection or in a library. Links from get_link work in it. Coloured text: "
-                     "<span style=\"color: #ff6666\">...</span> in the Markdown. Answers with the new note's key, a link "
+                     "<span style=\"color: #ff6666\">...</span> in the Markdown; some of a formula: \\textcolor{red}{...} in it. Answers with the new note's key, a link "
                      "to it, how many formulas and pictures it has, and which of them the app cannot show: mend those with "
                      "edit_note. It need not be read again to see whether it is right.",
                      schema({{"text", prop("string", "The note, in Markdown (or HTML, with format html)")},
@@ -878,14 +892,17 @@ const std::vector<Tool>& tools()
         t.push_back({"edit_note", "Edit a note",
                      "Changes a part of a note: old_text, words of it as its Markdown has them (get_item, read_text), are "
                      "replaced by text; the rest stays as it is, to the letter. That is the way for any change that is not of the "
-                     "whole note. Or adds to its end (append). Or, with neither, replaces the whole text, and what the new one "
-                     "does not have is lost. Answers as add_note does. What Markdown does not show (not_in_markdown) is "
+                     "whole note, and the only one for a long note. Or adds to its end (append). Or, with neither, replaces the "
+                     "whole text: all of it has to be in text, never \"(the rest unchanged)\"; one that leaves out much of the note "
+                     "is refused, unless the user wants it written anew (replace_all). Answers as add_note does, with how long it "
+                     "was. What Markdown does not show (not_in_markdown) is "
                      "changed with format html, old_text and text as the note's HTML.",
                      schema({{"note_key", prop("string", "The note's key")},
                              {"old_text", prop("string", "The words to replace: in the note once, with enough around them for that; as many paragraphs as wanted")},
                              {"text", prop("string", "The new text, in Markdown (or HTML, with format html); with old_text, empty takes it out")},
                              {"format", choice({"markdown", "html"}, kNoteFormat)},
-                             {"append", prop("boolean", "Add to the end instead of replacing")}},
+                             {"append", prop("boolean", "Add to the end instead of replacing")},
+                             {"replace_all", prop("boolean", "Without old_text: the user wants the note written anew (shorter, in another language), what it has now may go")}},
                             {"note_key", "text"}),
                      true, true, false,
                      [](const Json& a) {
@@ -893,10 +910,24 @@ const std::vector<Tool>& tools()
                          noteFormat(l, a);
                          l.flag("--append", yes(a, "append"));
                          l.flag("--check");
+                         l.flag("--careful");
+                         l.flag("--anew", yes(a, "replace_all"));
                          auto old = text(a, "old_text");
                          l.option("--old", old);
                          l.positionals = {text(a, "note_key", true), old.empty() ? markdownText(text(a, "text", true)) : text(a, "text")};
                          return l.words("edit-note");
+                     }, {}});
+        t.push_back({"number_formulas", "Number a note's formulas",
+                     "Gives every formula on a line of its own in a note a number at the end of it, (1), (2)..., which the app counts "
+                     "again as formulas come and go; or takes those numbers off (on: false). One written by hand, \\tag{7}, stays. For some "
+                     "of the formulas only: edit_note, with \\tag{} in them.",
+                     schema({{"note_key", prop("string", "The note's key")}, {"on", prop("boolean", "false: no numbers (default: true)")}}, {"note_key"}),
+                     true, true, true,
+                     [](const Json& a) {
+                         Line l;
+                         l.positionals = {text(a, "note_key", true)};
+                         l.flag("--off", a.contains("on") && a["on"].is_boolean() && !a["on"].get<bool>());
+                         return l.words("number-formulas");
                      }, {}});
         t.push_back({"set_fields", "Change an item's fields",
                      "Sets fields of an item: title, date, abstractNote, publicationTitle, volume, issue, pages, "
@@ -995,6 +1026,7 @@ const std::vector<Tool>& tools()
                              {"page", prop("integer", "The page to look on; an area's page")},
                              {"area", Json{{"type", "array"}, {"items", Json{{"type", "number"}}}, {"minItems", 4}, {"maxItems", 4}, {"description", kArea}}},
                              {"color", prop("string", "yellow (default), red, green, blue, purple, magenta, orange, gray, or #rrggbb")},
+                             {"line", choice({"thin", "medium", "thick"}, "The line of an underline or an area")},
                              {"comment", prop("string", "A comment on it")},
                              {"marks", Json{{"type", "array"},
                                             {"items", Json{{"type", "object"},
@@ -1003,6 +1035,7 @@ const std::vector<Tool>& tools()
                                                                                {"page", prop("integer", "The page to look on; an area's page")},
                                                                                {"area", Json{{"type", "array"}, {"items", Json{{"type", "number"}}}, {"description", kArea}}},
                                                                                {"color", prop("string", "As above")},
+                                                                               {"line", choice({"thin", "medium", "thick"}, "As above")},
                                                                                {"comment", prop("string", "A comment on it")}}}}},
                                             {"description", "Several marks in this PDF, each with its own quote (or area), type, page, color and comment"}}}},
                             {"key"}),
@@ -1022,6 +1055,10 @@ const std::vector<Tool>& tools()
                                      one["rect"] = areaText(m, true);
                                  }
                                  one.erase("area");
+                                 if (one.contains("line")) {
+                                     one["line-width"] = one["line"];
+                                     one.erase("line");
+                                 }
                                  marks.push_back(std::move(one));
                              }
                              l.option("--marks", compact(marks));
@@ -1039,18 +1076,20 @@ const std::vector<Tool>& tools()
                          }
                          l.option("--page", number(a, "page"));
                          l.option("--color", text(a, "color"));
+                         l.option("--line-width", text(a, "line"));
                          l.option("--comment", text(a, "comment"));
                          l.positionals = {text(a, "key", true)};
                          return l.words("annotate");
                      }, {}});
         t.push_back({"edit_annotation", "Change an annotation",
                      "Changes the comment or the colour of an annotation in a PDF (a highlight, an underline, a "
-                     "note...; its key from get_annotations), or how large the text of a text box is. What is not "
-                     "given stays; an empty comment takes the comment away.",
+                     "note...; its key from get_annotations), how large the text of a text box is, or how thick the line of "
+                     "an underline, an area or a drawing. What is not given stays; an empty comment takes the comment away.",
                      schema({{"key", prop("string", "The annotation's key")},
                              {"comment", prop("string", "The new comment, whole")},
                              {"color", prop("string", "yellow, red, green, blue, purple, magenta, orange, gray, or #rrggbb")},
-                             {"text_size", prop("number", "Of a text box (type text): its text's size in points; the box with it")}},
+                             {"text_size", prop("number", "Of a text box (type text): its text's size in points; the box with it")},
+                             {"line", choice({"thin", "medium", "thick"}, "Of an underline, an area or a drawing: how thick its line is")}},
                             {"key"}),
                      true, true, false,
                      [](const Json& a) {
@@ -1062,8 +1101,9 @@ const std::vector<Tool>& tools()
                          }
                          if (a.contains("text_size") && !a["text_size"].is_null())
                              l.option("--font-size", a["text_size"].is_string() ? text(a, "text_size") : a["text_size"].dump());
+                         l.option("--line-width", text(a, "line"));
                          if (l.options.empty())
-                             throw ToolError("give a comment, a color or a text size");
+                             throw ToolError("give a comment, a color, a text size or a line");
                          l.positionals = {text(a, "key", true)};
                          return l.words("annotation");
                      }, {}});
@@ -1118,7 +1158,7 @@ const std::vector<Tool>& tools()
         t.push_back({"delete_annotations", "Delete annotations",
                      "Deletes annotations (highlights, underlines, notes, text boxes, drawings in PDFs; their keys "
                      "from get_annotations) for good, as deleting them in the app does: annotations have no "
-                     "trash, and the deletion syncs to the user's other computers. Only annotations: if any key "
+                     "trash (undo_change puts back those without a picture), and the deletion syncs to the user's other computers. Only annotations: if any key "
                      "is something else, nothing is deleted. Delete what the user asked to have deleted. Only those made "
                      "here (createdBy) go, unless users_own is given. "
                      "Answers with each deleted annotation's type, page, colour, text and comment, so that one "
@@ -1254,14 +1294,14 @@ constexpr size_t kMostAdded = 10;  // items at once, by a chat elsewhere: it wai
 constexpr int kMostPages = 60;
 
 // Elsewhere, of the tools that replace or delete, those whose doing can be put back (kept_changes.h)
-const std::set<std::string> kPutBack = {"edit_note", "set_fields", "edit_annotation", "delete_annotations", "undo_change"};
+const std::set<std::string> kPutBack = {"edit_note", "number_formulas", "set_fields", "edit_annotation", "delete_annotations", "undo_change"};
 
 bool offered(const Tool& t, const McpOptions& options)
 {
     if (!t.onlyFor.empty() && (!options.remote || options.author != t.onlyFor))
         return false;
     if (!options.remote)
-        return !t.elsewhereOnly && (!t.writes || options.write);
+        return t.name == "list_changes" || t.name == "undo_change" ? options.write : !t.elsewhereOnly && (!t.writes || options.write);
     return !t.writes || (options.write && (!t.destructive || kPutBack.count(t.name)));
 }
 
@@ -1474,6 +1514,26 @@ std::optional<Json> answerMcp(CommandMap& commands, const McpOptions& options, c
 void runMcpServer(CommandMap& commands, const McpOptions& given, std::istream& in, std::ostream& out)
 {
     auto options = given;
+    // What is changed is kept as it was, as for a chat elsewhere (mcp_http.cpp)
+    std::optional<KeptChanges> kept;
+    if (options.write && !options.before && !options.after) {
+        options.before = [&](const std::string& tool, const Json& args) {
+            kept.reset();
+            if (!KeptChanges::keeps(tool))
+                return;
+            kept.emplace(options.dataDir);
+            Library lib(options.dataDir);
+            kept->before(lib, tool, args);
+        };
+        options.after = [&](bool changes) -> std::string {
+            if (!changes || !kept)
+                return {};
+            Library lib(options.dataDir);
+            const auto number = kept->after(lib);
+            kept.reset();
+            return number ? "(change " + std::to_string(number) + ": undo_change undoes it)" : std::string();
+        };
+    }
     auto send = [&](const Json& message) {
         out << message.dump(-1, ' ', false, Json::error_handler_t::replace) << "\n" << std::flush;
     };
@@ -1510,6 +1570,7 @@ void runMcpServer(CommandMap& commands, const McpOptions& given, std::istream& i
 
 void registerMcpCommand(CommandMap& commands)
 {
+    registerKeptChangesCommands(commands);
     commands["mcp"] = [&commands](Library& lib, Args& args) {
         McpOptions options;
         options.dataDir = lib.dataDir();

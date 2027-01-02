@@ -247,7 +247,7 @@ Reading (always offered):
 | `read_text` | a PDF's text by section or pages, without the references if wanted; an arXiv paper's LaTeX by section; a note |
 | `view_page` | a PDF's page, or a part of it, as a picture with its annotations: figures, tables, scanned pages |
 | `get_annotations` | your highlights, underlines, notes and drawings in an item's PDFs |
-| `reading_time` | how long you read PDFs on your devices, by day and by paper; with `sessions`, when and on which |
+| `reading_time` | how long you read PDFs and notes on your devices, by day and by paper; with `sessions`, when and on which |
 | `list_tags`, `get_related` | tags; the items marked as related |
 | `format_citations` | a bibliography or in-text citations in a style (APA, IEEE, ...) |
 | `export_items` | BibTeX, RIS or CSL JSON |
@@ -273,26 +273,35 @@ Changing (with `--write`):
 | Tool | What it does |
 |------|--------------|
 | `add_note`, `edit_note` | a note (in Markdown) under an item or of its own; words of it replaced, all of it, or something added. The answer says how many formulas and pictures it has, and which the app cannot show |
+| `number_formulas` | a number, (1), (2)…, for every formula of a note that has a line of its own; or none |
 | `set_fields` | an item's title, date, abstract, DOI and other fields |
 | `tag_items`, `file_items` | tags added and removed; items put into a collection |
 | `add_related` | items marked as related to each other |
 | `create_collection` | a new collection |
 | `annotate_pdf` | a highlight, underline or note on a passage of a PDF, found by its words; or an area of a page marked; several at once with `marks` |
-| `edit_annotation` | an annotation's comment or colour, or the size of a text box's text |
+| `edit_annotation` | an annotation's comment or colour, how thick its line is, or the size of a text box's text |
 | `replace_file` | a PDF's file replaced by a new version (a path on your computer), its annotations, links and page kept; or the previous file put back |
 | `add_items` | items by DOI, arXiv ID, ISBN or PMID (looked up online) |
 | `trash_items` | items, notes or attachments moved to the trash |
+| `list_changes`, `undo_change` | what the tools changed, deleted or added, and one such change undone |
 | `delete_annotations` | highlights, notes and drawings in PDFs deleted (annotations only; the chat's own, unless you asked for yours to go) |
 
-On the web, `list_changes` shows what the tools changed, deleted or added, and `undo_change` undoes it: what
-was changed or deleted is put back, what was added goes to the trash.
+`undo_change` puts back what was changed or deleted, and moves what was added to the trash. What there was
+before is kept in `changes.json` beside the library: the last 200 changes, some megabytes at most.
 
 Notes are written in Markdown; coloured text is `<span style="color: #ff6666">...</span>`
-in it (the app's colours: red `#ff6666`, blue `#2ea8e5`, green `#5fb236`, ...), and
-`<u>`, `<s>`, `<sub>`, `<sup>` work too. A figure or any place of a PDF's page is put in as a picture
+in it (the app's colours: red `#ff6666`, blue `#2ea8e5`, green `#5fb236`, ...), around a formula too; some
+of a formula is coloured in its LaTeX, `$E = \textcolor{red}{m} c^2$` (`red`, `orange`, `yellow`, `green`,
+`blue`, `violet`, `magenta` and `gray` are the app's colours there). `<u>`, `<s>`, `<sub>`, `<sup>` work too. A formula with `\tag{}`
+in it, `$$E = mc^2 \tag{}$$`, has a number at the end of its line, counted down the note and again as formulas
+come and go (`\tag{7}` stays 7); `[(2)](#formula-2)` in the text refers to number 2 and follows it as its number
+changes, `[there](#Words of a heading)` goes to a heading. A figure or any place of a PDF's page is put in as a picture
 with `![caption](pdf:KEY?page=3&area=72,90,540,300)` (points from the page's top left; without
 `area`, the whole page). A part of a note is changed by its words (`old_text`): only the paragraphs
-they are in are written anew, and the rest of the note stays to the letter, your colours too. What
+they are in are written anew, and the rest of the note stays to the letter, your colours too. A long note
+is read in parts of some 60 KB, and none is cut short unsaid. A whole note given anew that leaves out much of
+the one there is refused, with what is missing, unless the chat says that you want it so (`replace_all`);
+one with "(the rest unchanged)" in place of text always is. What
 Markdown does not have (a centred paragraph, say) is named, and changed as HTML with `format: html`. If the note is open in OurNotes when Claude changes it, Ctrl+Z in
 the note takes the change back (and Ctrl+Shift+Z brings it again), while it stays open.
 

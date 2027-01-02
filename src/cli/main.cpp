@@ -98,11 +98,14 @@ Notes and attachments:
   add-note KEY [TEXT|-]             a note under an item (TEXT, or standard input)
   add-note --collection C | --standalone [TEXT|-]
                                     a note of its own (Markdown, or --html, --text)
-  edit-note NOTE [TEXT|-] [--append]
-                                    replace (or add to) a note's text; ![what](picture.png)
+  edit-note NOTE [TEXT|-] [--append] [--careful [--anew]]
+                                    replace (or add to) a note's text (--careful: not by one
+                                    that leaves out much of it, unless --anew); ![what](picture.png)
                                     in Markdown puts a picture in (a file, web address, data:)
   edit-note NOTE --old TEXT [NEW|-] these words of its Markdown (once in it) by others; the rest
                                     of the note stays as it is
+  number-formulas NOTE [--off]      a number, (1), (2)..., for each formula on a line of its own
+                                    (--off: none for those that are counted)
   add-image NOTE PICTURE... [--row] [--caption TEXT] [--width PX | --height PX]
                                     pictures at the end of a note, each on a line of its
                                     own or side by side (--row), a caption under them
@@ -124,12 +127,13 @@ Annotations (KEY: a PDF, or the item it is under; X,Y: points from the page's to
   annotate KEY --type note|text [--at X,Y | --quote TEXT] [--comment TEXT] [--page N]
   annotate KEY --type image --rect X0,Y0,X1,Y1 [--page N]
   annotate KEY --type ink --ink "X,Y X,Y ...[;X,Y X,Y ...]" [--page N]
-       ... [--color C] [--comment TEXT] [--tags T,T]
+       ... [--color C] [--comment TEXT] [--tags T,T] [--line-width thin|medium|thick]
   annotate KEY --marks JSON|-       several: [{"quote": "...", "page": 3, "comment": "..."}, ...]
   annotation KEY [--comment T] [--color C] [--quote T] [--tags T,T]
-                 [--rect X0,Y0,X1,Y1 | --at X,Y] [--font-size N]
+                 [--rect X0,Y0,X1,Y1 | --at X,Y] [--font-size N] [--line-width W]
                                     show, change, move or resize one (delete: delete KEY --yes);
-                                    --font-size: of a text box, the box with it
+                                    --font-size: of a text box, the box with it;
+                                    --line-width: of an underline, an area or a drawing
   note-from-annotations KEY [--to NOTE]
                                     a note quoting an item's, a PDF's, or one annotation
   export-pdf KEY [-o FILE]          a copy of the PDF with its annotations in it

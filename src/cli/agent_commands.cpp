@@ -6,11 +6,15 @@
 #include <cmath>
 #include <cstdio>
 #include <ctime>
+#include <functional>
 #include <iostream>
 #include <iterator>
 #include <limits>
 #include <optional>
+#include <regex>
 #include <set>
+#include <string_view>
+#include <unordered_set>
 
 #if defined(_WIN32)
 #ifndef NOMINMAX
@@ -25,6 +29,7 @@
 #include "cli/commands.h"
 #include "cli/mcp_server.h"
 #include "cli/paper.h"
+#include "core/formula_tag.h"
 #include "core/hash.h"
 #include "core/ascii.h"
 #include "core/links.h"
@@ -467,7 +472,12 @@ int cmdText(Library& lib, Args& args)
 {
     auto [id, item] = findItem(lib, args.positional(0), libraryOption(lib, args));
     if (jstr(item, "itemType") == "note" && args.flag("--markdown")) {
-        std::cout << noteToMarkdown(jstr(item, "note")).text << "\n";
+        const auto text = noteToMarkdown(jstr(item, "note")).text;
+        const auto [from, to] = partOfText(text, args);
+        std::cout << text.substr(from, to - from) << "\n";
+        if (from > 0 || to < text.size())
+            std::cout << "\n(characters " << from << "-" << to << " of the note's " << text.size()
+                      << (to < text.size() ? ": it goes on; next_offset: " + std::to_string(to) : ": its end") << ")\n";
         return 0;
     }
     if (jstr(item, "itemType") == "note") {
@@ -528,6 +538,8 @@ int cmdAnnotations(Library& lib, Args& args)
                     out.back()["createdBy"] = jstr(a, "createdBy");
                 if (auto pos = a.value("annotationPosition", Json::object()); jstr(a, "annotationType") == "text" && pos.is_object() && pos.contains("fontSize"))
                     out.back()["textSize"] = pos["fontSize"];
+                if (double width = schema::lineWidthOf(a); schema::hasLine(a) && width != schema::kUsualLineWidth)
+                    out.back()["line"] = schema::lineWidthNearest(width).value;
                 continue;
             }
             std::cout << "p." << jstr(a, "annotationPageLabel", "?") << "  " << jstr(a, "annotationType") << "  "
@@ -773,7 +785,8 @@ std::string noteBody(std::string h)
 
 // What became of a note's text, for one who cannot look at it: how many formulas and pictures it has,
 // and what the app will not show as it was meant.
-void checkNote(Library& lib, int64_t id, const std::string& key, const std::string& html)
+// was: how long its text was before (0: it is new)
+void checkNote(Library& lib, int64_t id, const std::string& key, const std::string& html, size_t was = 0)
 {
     std::cout << referenceMarkdown(referenceTo(lib, id, key)) << "\n";
     int formulas = 0;
@@ -809,10 +822,20 @@ void checkNote(Library& lib, int64_t id, const std::string& key, const std::stri
         problems.push_back("$ signs that are text, not formulas (a formula's $ has no blank inside it: $x$, not $ x $)");
     if (outside.find("\\(") != std::string::npos || outside.find("\\[") != std::string::npos || outside.find("\\begin{") != std::string::npos)
         problems.push_back("LaTeX that is text, not a formula: formulas are written $...$ or $$...$$");
-    std::cout << text.size() << " bytes of text, " << formulas << (formulas == 1 ? " formula, " : " formulas, ") << pictures
+    std::cout << text.size() << " bytes of text" << (was ? " (it had " + std::to_string(was) + ")" : std::string()) << ", " << formulas << (formulas == 1 ? " formula, " : " formulas, ") << pictures
               << (pictures == 1 ? " picture" : " pictures") << (problems.empty() ? "; nothing wrong was found" : "; to be mended:") << "\n";
     for (auto& p : problems)
         std::cout << "- " << p << "\n";
+}
+
+// Its formulas counted, and what refers to them set right
+std::string settled(Library& lib, int64_t id, const std::string& key, const std::string& html)
+{
+    auto info = lib.library(id);
+    ItemLink self;
+    self.library = info ? info->uid : std::string();
+    self.key = key;
+    return settleNoteFormulas(html, itemLinkUrl(self));
 }
 
 int cmdAddNote(Library& lib, Args& args)
@@ -851,10 +874,12 @@ int cmdAddNote(Library& lib, Args& args)
     if (into)
         data["collections"] = Json::array({into->key});
     auto key = jstr(lib.createItem(id, data), "key");
-    if (!pictures.empty()) {
+    const auto given = html;
+    if (!pictures.empty())
         html = storeNotePictures(lib, id, key, html, pictures);
+    html = settled(lib, id, key, html);
+    if (html != given)
         lib.updateItem(id, key, [&](Json& d) { d["note"] = html; });
-    }
     std::cout << key << "\n";
     if (args.flag("--check"))
         checkNote(lib, id, key, html);
@@ -923,9 +948,15 @@ int cmdReading(Library& lib, Args& args)
     auto paper = [&](const PaperRead& p) {
         auto title = p.latest.title;
         if (auto l = lib.libraryByUid(p.latest.library))
-            if (auto item = lib.item(l->id, p.latest.item); item && !jstr(*item, "title").empty())
-                title = jstr(*item, "title");  // (as it is called now)
-        return Json{{"key", p.latest.item}, {"title", title}, {"seconds", p.seconds}, {"sessions", p.sessions}, {"last", epochToIso(p.last)}};
+            if (auto item = lib.item(l->id, p.latest.item)) {  // (as it is called now)
+                auto now = jstr(*item, "itemType") == "note" ? noteTitle(jstr(*item, "note")) : jstr(*item, "title");
+                if (!now.empty())
+                    title = now;
+            }
+        Json j{{"key", p.latest.item}, {"title", title}, {"seconds", p.seconds}, {"sessions", p.sessions}, {"last", epochToIso(p.last)}};
+        if (p.notes)  // of these, in its notes; all, where it is a note itself
+            j["note_seconds"] = p.notes;
+        return j;
     };
     std::vector<ReadingSession> all;
     Json days = Json::array();
@@ -966,7 +997,114 @@ int cmdReading(Library& lib, Args& args)
     return 0;
 }
 
-constexpr size_t kReadWhole = 120000;  // (a chat elsewhere gets 140000 characters of an answer)
+// --- a note written anew that is not all there: a chat that saw some of it, or wrote "(the rest unchanged)"
+
+constexpr const char* kPartly = "To change some of it give those words as old_text, and what they become as text: all else stays as it is.";
+
+struct LeftOut {
+    size_t paragraphs = 0, of = 0;
+    double share = 0;         // of the text
+    std::string first;        // the first one that is not there
+    std::string placeholder;  // what stands in place of text
+};
+
+// Only letters and digits, small: a paragraph in bold, or as a heading, is the same one
+std::string lettersOf(const std::string& s)
+{
+    std::string out;
+    for (unsigned char c : s)
+        if (c >= 0x80 || ascii::isalnum(c))
+            out += (char)ascii::tolower(c);
+    return out;
+}
+
+LeftOut leftOut(const std::string& was, const std::string& now)
+{
+    constexpr size_t k = 12;  // (bytes: four Chinese characters)
+    const auto all = lettersOf(now);
+    std::unordered_set<size_t> pieces;
+    const std::string_view view(all);
+    for (size_t i = 0; i + k <= view.size(); ++i)
+        pieces.insert(std::hash<std::string_view>{}(view.substr(i, k)));
+    LeftOut out;
+    size_t bytes = 0;
+    double lost = 0;
+    // (much alike in it, as a table's rows: then by the lines themselves, and how much shorter it is)
+    std::unordered_set<std::string> lines;
+    for (auto& line : split(now, '\n'))
+        lines.insert(lettersOf(line));
+    size_t gone = 0, goneBytes = 0;
+    std::string firstGone;
+    for (auto& line : split(was, '\n')) {
+        const auto letters = lettersOf(line);
+        if (letters.empty())
+            continue;
+        ++out.of;
+        bytes += letters.size();
+        if (!lines.count(letters)) {
+            ++gone;
+            goneBytes += letters.size();
+            if (firstGone.empty())
+                firstGone = trim(line);
+        }
+        double there = 0;
+        if (letters.size() < k) {
+            there = all.find(letters) != std::string::npos;
+        } else {
+            const std::string_view l(letters);
+            size_t found = 0;
+            for (size_t i = 0; i + k <= l.size(); ++i)
+                found += pieces.count(std::hash<std::string_view>{}(l.substr(i, k)));
+            there = double(found) / double(l.size() - k + 1);
+        }
+        if (there >= 0.4)  // (a word of it changed: it is there)
+            continue;
+        ++out.paragraphs;
+        lost += double(letters.size());
+        if (out.first.empty())
+            out.first = trim(line);
+    }
+    out.share = bytes ? lost / double(bytes) : 0;
+    if (const double shorter = bytes ? std::min(1 - double(all.size()) / double(bytes), double(goneBytes) / double(bytes)) : 0; shorter > out.share) {
+        out.share = shorter;
+        out.paragraphs = gone;
+        out.first = firstGone;
+    }
+    static const std::regex instead(
+        R"((^|[^a-z])(rest|remaining|remainder|other (parts|sections|paragraphs)|everything else|previous content|existing content).{0,40}(unchanged|the same|as (it )?(was|is|before)|as-is|omitted|stays?|remains?|kept|here|goes here)|\[cut here|)"
+        R"((其余|剩下|其他|后面|以下|此处|中间|原文).{0,24}(不变|省略|保持|同上|略|照旧|未改))",
+        std::regex::icase);
+    for (auto& line : split(now, '\n'))
+        if (line.size() <= 200 && std::regex_search(line, instead) && was.find(trim(line)) == std::string::npos) {
+            out.placeholder = trim(line);
+            break;
+        }
+    return out;
+}
+
+std::string startOf(const std::string& s, size_t most)
+{
+    if (s.size() <= most)
+        return s;
+    while (most > 0 && ((unsigned char)s[most] & 0xC0) == 0x80)
+        --most;
+    return s.substr(0, most) + "...";
+}
+
+// Throws where the new text of a note is not to be taken for all of it (anew: what is left out is meant)
+void requireWhole(const std::string& was, const std::string& now, bool anew)
+{
+    const auto before = noteToMarkdown(was).text;
+    const auto left = leftOut(before, noteToMarkdown(now).text);
+    if (!left.placeholder.empty() && left.share >= 0.01)
+        throw Error("nothing was changed: \"" + startOf(left.placeholder, 120) + "\" would stand in the note in place of its text. " + kPartly);
+    if (anew || before.size() < 1000 || left.share < 0.25)
+        return;
+    throw Error("nothing was changed: the new text leaves out " + std::to_string(left.paragraphs) + " of the note's " + std::to_string(left.of) +
+                " paragraphs (" + std::to_string((int)std::lround(left.share * 100)) + "% of its " + std::to_string(before.size()) +
+                " bytes), the first of them \"" + startOf(left.first, 100) + "\". " + kPartly +
+                " Only when the user wants the note written anew, without what it has now: the same with replace_all true.");
+}
 
 int cmdEditNote(Library& lib, Args& args)
 {
@@ -977,9 +1115,7 @@ int cmdEditNote(Library& lib, Args& args)
     const auto old = args.option("--old");
     if (args.flag("--old") && args.flag("--append"))
         throw Error("words to replace, or a text to append: not both");
-    if (confined() && !args.flag("--append") && !args.flag("--old") && jstr(note, "note").size() > kReadWhole)
-        throw Error("the note is too long to have been read whole here, and what was not read would be lost: add to its end "
-                    "(append), or the user changes it in the app");
+    const auto had = jstr(note, "note");
     std::string html;
     if (args.flag("--old")) {  // words of it by others (or by none)
         const auto was = jstr(note, "note");
@@ -1000,15 +1136,34 @@ int cmdEditNote(Library& lib, Args& args)
     if (trim(htmlToText(html)).empty() && html.find("<img") == std::string::npos)
         throw Error("the text is empty: the note is left as it was (to delete it: delete " + jstr(note, "key") +
                     " --yes)");
+    if (args.flag("--careful") && !args.flag("--append"))
+        requireWhole(had, html, args.flag("--old") || args.flag("--anew"));
     ScratchFolder scratch;
     auto pictures = notePictures(lib, html, scratch.path, ownPictures(lib, id, jstr(note, "key")));
     html = storeNotePictures(lib, id, jstr(note, "key"), html, pictures);
     if (args.flag("--append"))
         html = "<div data-schema-version=\"9\">" + noteBody(jstr(note, "note")) + noteBody(html) + "</div>";
+    html = settled(lib, id, jstr(note, "key"), html);
     lib.updateItem(id, jstr(note, "key"), [&](Json& d) { d["note"] = html; });
     std::cout << jstr(note, "key") << "\n";
     if (args.flag("--check"))
-        checkNote(lib, id, jstr(note, "key"), html);
+        checkNote(lib, id, jstr(note, "key"), html, had.empty() ? 0 : htmlToText(had).size());
+    return 0;
+}
+
+int cmdNumberFormulas(Library& lib, Args& args)
+{
+    auto [id, note] = findItem(lib, args.positional(0), libraryOption(lib, args));
+    const auto key = jstr(note, "key");
+    if (jstr(note, "itemType") != "note")
+        throw Error(key + " is not a note");
+    requireEditable(lib, id);
+    const bool on = !args.flag("--off");
+    int changed = 0;
+    const auto html = settled(lib, id, key, numberNoteFormulas(jstr(note, "note"), on, &changed));
+    if (html != jstr(note, "note"))
+        lib.updateItem(id, key, [&](Json& d) { d["note"] = html; });
+    std::cout << key << "\n" << changed << (changed == 1 ? " formula" : " formulas") << (on ? " got a number" : " lost the number") << "\n";
     return 0;
 }
 
@@ -1385,6 +1540,7 @@ void registerAgentCommands(CommandMap& commands, Config& config)
     commands["tag"] = cmdTag;
     commands["add-note"] = cmdAddNote;
     commands["edit-note"] = cmdEditNote;
+    commands["number-formulas"] = cmdNumberFormulas;
     commands["add-image"] = cmdAddImage;
     commands["new-collection"] = cmdNewCollection;
     commands["file"] = [](Library& lib, Args& args) { return fileOrUnfile(lib, args, true); };

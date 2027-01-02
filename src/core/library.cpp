@@ -1937,6 +1937,14 @@ void Library::setTagColor(int64_t lib, const std::string& tag, const std::string
 
 // --- settings ---------------------------------------------------------------------------------
 
+std::string readingPlaceOf(const std::string& setting)
+{
+    for (std::string prefix : {kPagePlacePrefix, kNotePlacePrefix})
+        if (startsWith(setting, prefix))
+            return setting.substr(prefix.size());
+    return {};
+}
+
 Json Library::setting(int64_t lib, const std::string& name, const Json& def)
 {
     if (auto s = db_.scalarStr("SELECT data FROM settings WHERE library_id=? AND key=?", lib, name)) {

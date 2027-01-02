@@ -19,6 +19,7 @@
 #include "core/config.h"
 #include "core/fulltext.h"
 #include "core/library.h"
+#include "core/note_markdown.h"
 #include "core/sync/history.h"
 #include "pdf/document.h"
 
@@ -663,6 +664,23 @@ TEST_CASE("cli: annotations made on a PDF and changed; a note of them; the PDF w
     CHECK(cli.run({"annotation", note, "--at", "30,30"}).first == 0);
     CHECK(cli.run({"annotation", hlKey, "--rect", "1,1,50,50"}).first == 1);  // a highlight stays on its words
     CHECK(cli.run({"annotation", area, "--font-size", "12"}).first == 1);
+    // how thick a line is: as said, or as the setting has it
+    CHECK(cli.run({"annotation", area, "--line-width", "thick"}).first == 0);
+    CHECK((*lib.item(mine, area))["annotationPosition"]["width"] == 4);
+    CHECK((*lib.item(mine, area))["annotationPosition"]["rects"][0][0] == 100.0);
+    CHECK(cli.run({"annotation", area, "--line-width", "medium"}).first == 0);
+    CHECK_FALSE((*lib.item(mine, area))["annotationPosition"].contains("width"));
+    CHECK(cli.run({"annotation", area, "--line-width", "3"}).first == 1);
+    CHECK(cli.run({"annotation", hlKey, "--line-width", "thin"}).first == 1);  // a highlight has none
+    CHECK(cli.run({"annotate", paper, "--quote", "second line", "--line-width", "thin"}).first == 1);
+    CHECK(cli.run({"config", "line-width", "thin"}).first == 0);
+    auto line = trim(cli.run({"annotate", paper, "--quote", "second line", "--type", "underline"}).second);
+    CHECK((*lib.item(mine, line))["annotationPosition"]["width"] == 1);
+    auto thick = trim(cli.run({"annotate", paper, "--type", "ink", "--ink", "100,400 150,420", "--line-width", "thick"}).second);
+    CHECK((*lib.item(mine, thick))["annotationPosition"]["width"] == 4);
+    CHECK(cli.run({"config", "line-width", "medium"}).first == 0);
+    CHECK(cli.run({"delete", line, "--yes"}).first == 0);
+    CHECK(cli.run({"delete", thick, "--yes"}).first == 0);
 
     // a note quoting them, under the paper; and the same added to a note
     auto noteKey = trim(cli.run({"note-from-annotations", paper}).second);
@@ -1960,6 +1978,18 @@ TEST_CASE("cli: mcp: a part of a note changed, several marks at once, and whose 
         CHECK(jstr(a, "createdBy") == "Claude");
         CHECK(marks.find(jstr(a, "key")) != std::string::npos);
     }
+    auto framed = [&] {
+        for (auto& a : lib.annotations(mine, pdf))
+            if (jstr(a, "annotationType") == "image")
+                return a;
+        return Json();
+    };
+    one("edit_annotation", Json{{"key", jstr(framed(), "key")}, {"line", "thick"}});
+    CHECK(framed()["annotationPosition"]["width"] == 4);
+    CHECK(one("get_annotations", Json{{"key", paper}}).find("\"line\":\"thick\"") != std::string::npos);
+    auto lined = one("annotate_pdf", Json{{"key", paper}, {"marks", Json::array({Json{{"quote", "Hello"}, {"type", "underline"}, {"line", "thin"}}})}});
+    CHECK((*lib.item(mine, trim(lined).substr(0, 8)))["annotationPosition"]["width"] == 1);
+    lib.eraseItems(mine, {trim(lined).substr(0, 8)});
     one("annotate_pdf", Json{{"key", paper}, {"marks", Json::array({Json{{"quote", "nowhere"}}})}}, true);
     one("annotate_pdf", Json{{"key", paper}, {"marks", Json::array({"x"})}}, true);
     // the user's own is not deleted with them, unless that is said
@@ -2010,4 +2040,114 @@ TEST_CASE("cli: items by when they were added, changed or appeared")
     auto first = Json::parse(answer(mcp(cli, {call(1, "search_items", Json{{"sort", "added"}, {"limit", 1}})})[0]).first);
     CHECK(first["items"][0]["key"] == a);
     CHECK(first["total"] == 3);
+}
+
+TEST_CASE("cli: mcp: a long note is read to its end, changed in part, not replaced by some of it, and put back")
+{
+    Cli cli;
+    auto& lib = cli.lib;
+    auto has = [](const std::string& s, const std::string& part) { return s.find(part) != std::string::npos; };
+    std::string text = "# Diffusion";
+    for (int i = 1; text.size() < 150000; ++i)
+        text += "\n\nStep " + std::to_string(i * 7919) + " of the proof: $a_{" + std::to_string(i) + "}$ \xe5\xaf\xb9\xe4\xba\x8e\xe6\x89\x80\xe6\x9c\x89 " + std::to_string(i * i) + ", and what follows from it.";
+    const auto made = answer(mcp(cli, {call(1, "add_note", {{"text", text}})}, true)[0]).first;
+    const auto key = made.substr(0, 8);
+    auto one = [&](const std::string& tool, const Json& args) { return answer(mcp(cli, {call(1, tool, args)}, true)[0]); };
+    auto now = [&] { return trim(noteToMarkdown(jstr(*lib.item(lib.defaultLibrary(), key), "note")).text); };
+    REQUIRE(now() == text);
+    // read: in whole paragraphs, one part after another, all of it
+    std::string got;
+    int parts = 0;
+    for (std::string offset = "0"; !offset.empty() && parts < 10; ++parts) {
+        auto part = one("read_text", {{"key", key}, {"offset", std::stoi(offset)}}).first;
+        CHECK(part.size() < 61000);
+        const auto at = part.rfind("\n\n(characters ");
+        REQUIRE(at != std::string::npos);
+        const auto next = part.find("next_offset: ", at);
+        offset = next == std::string::npos ? "" : part.substr(next + 13, part.find(')', next) - next - 13);
+        got += part.substr(0, at);
+    }
+    CHECK(parts == 3);
+    CHECK(got == text);
+    auto item = Json::parse(one("get_item", {{"key", key}}).first)["item"];
+    CHECK_FALSE(item.contains("markdown"));
+    CHECK(has(jstr(item, "left_out"), "read_text"));
+    // some of it, at its end
+    auto [said, wrong] = one("edit_note", {{"note_key", key}, {"old_text", text.substr(text.size() - 60)}, {"text", "$\\textcolor{red}{x} + y$"}});
+    CHECK_FALSE(wrong);
+    CHECK(has(said, "(change "));
+    CHECK(now() == text.substr(0, text.size() - 60) + "$\\textcolor{red}{x} + y$");
+    const auto kept = now();
+    // some of it as all of it
+    auto refused = [&](const std::string& with, const char* why, bool anew = false) {
+        auto [what, error] = one("edit_note", {{"note_key", key}, {"text", with}, {"replace_all", anew}});
+        CHECK(error);
+        CHECK(has(what, why));
+        CHECK(now() == kept);
+    };
+    refused(text.substr(0, text.find("\n\n", 70000)), "leaves out");
+    refused("# Diffusion\n\nAll in short.", "replace_all true");
+    for (auto rest : {"(rest unchanged)", "... the rest of the note stays the same ...", "[cut here: 9999 more characters]", "\xef\xbc\x88\xe5\x85\xb6\xe4\xbd\x99\xe5\x86\x85\xe5\xae\xb9\xe4\xb8\x8d\xe5\x8f\x98\xef\xbc\x89"}) {
+        refused(text.substr(0, text.find("\n\n", 140000)) + "\n\n" + rest, "in place of its text");
+        refused(text.substr(0, text.find("\n\n", 70000)) + "\n\n" + rest, "in place of its text", true);
+    }
+    // all of it with words changed; anew, as asked; both undone
+    auto undone = [&](const std::string& answered) {
+        const auto at = answered.find("(change ");
+        REQUIRE(at != std::string::npos);
+        CHECK_FALSE(one("undo_change", {{"change", std::stoi(answered.substr(at + 8))}}).second);
+        CHECK(now() == kept);
+    };
+    auto other = one("edit_note", {{"note_key", key}, {"text", replaceAll(text, "what follows", "all that follows")}});
+    CHECK_FALSE(other.second);
+    CHECK(has(now(), "all that follows"));
+    undone(other.first);
+    auto anew = one("edit_note", {{"note_key", key}, {"text", "All in short."}, {"replace_all", true}});
+    CHECK_FALSE(anew.second);
+    CHECK(has(anew.first, "13 bytes of text (it had "));
+    CHECK(now() == "All in short.");
+    undone(anew.first);
+    CHECK(Json::parse(one("list_changes", Json::object()).first).size() >= 5);
+    // a short one is written anew as before
+    auto small = answer(mcp(cli, {call(1, "add_note", {{"text", "one"}})}, true)[0]).first.substr(0, 8);
+    CHECK_FALSE(one("edit_note", {{"note_key", small}, {"text", "two"}}).second);
+}
+
+TEST_CASE("cli: mcp: a note's formulas numbered and referred to, by the tools and by ournotes-cli")
+{
+    Cli cli;
+    auto& lib = cli.lib;
+    auto mine = lib.defaultLibrary();
+    auto r = mcp(cli, {call(1, "add_note", Json{{"text", "# Diffusion\n\n$$x = 1 \\tag{}$$\n\n$y = 2$\n\nBy [(1)](#formula-1) and [its start](#diffusion), $k$.\n\n$$z \\tag{7}$$"}})}, true);
+    auto [text, failed] = answer(r[0]);
+    CHECK_FALSE(failed);
+    CHECK(text.find("nothing wrong was found") != std::string::npos);
+    std::string key;
+    for (auto& row : lib.itemRows(mine))
+        key = row.key;
+    auto html = [&] { return jstr(*lib.item(mine, key), "note"); };
+    const auto self = "ournotes://item/" + lib.library(mine)->uid + "/" + key;
+    CHECK(html().find("$$x = 1 \\tag{1{}\\vphantom{") != std::string::npos);
+    CHECK(html().find("<pre class=\"math\">$$y = 2$$</pre>") != std::string::npos);  // (all of its paragraph)
+    CHECK(html().find("By <a href=\"" + self + "?formula=") != std::string::npos);
+    CHECK(html().find("<a href=\"" + self + "?heading=Diffusion\">its start</a>") != std::string::npos);
+    // one before it: the number and what refers to it go along, whatever part was changed
+    r = mcp(cli, {call(1, "edit_note", Json{{"note_key", key}, {"old_text", "# Diffusion"}, {"text", "# Diffusion\n\n$$w \\tag{}$$"}})}, true);
+    CHECK_FALSE(answer(r[0]).second);
+    CHECK(html().find("$$w \\tag{1{}}$$") != std::string::npos);
+    CHECK(html().find("$$x = 1 \\tag{2{}\\vphantom{") != std::string::npos);
+    CHECK(html().find("\">(2)</a> and") != std::string::npos);
+    // all of them, and none
+    const auto some = html();
+    r = mcp(cli, {call(1, "number_formulas", Json{{"note_key", key}})}, true);
+    CHECK(answer(r[0]).first.find("1 formula got a number") != std::string::npos);
+    CHECK(html().find("$$y = 2 \\tag{3{}}$$") != std::string::npos);
+    CHECK(html().find("$$z \\tag{7}$$") != std::string::npos);
+    auto [code, out] = cli.run({"number-formulas", key, "--off"});
+    CHECK(code == 0);
+    CHECK(out.find("3 formulas lost the number") != std::string::npos);
+    CHECK(html().find("{}") == std::string::npos);
+    CHECK(html().find("$$z \\tag{7}$$") != std::string::npos);
+    CHECK(html().find("\">(?)</a> and") != std::string::npos);
+    CHECK(cli.run({"number-formulas", "NOTHERE2"}).first == 1);
 }

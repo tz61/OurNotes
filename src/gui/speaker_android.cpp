@@ -101,8 +101,8 @@ public:
             QMetaObject::invokeMethod(this, [this] { emit failed(tr("The voice of this device could not read this.")); }, Qt::QueuedConnection);
             return;
         }
-        voice_.callMethod<void>("say", "(ILjava/lang/String;Ljava/lang/String;F)V", jint(id), QJniObject::fromString(text).object<jstring>(),
-                                QJniObject::fromString(language).object<jstring>(), jfloat(rate));
+        voice_.callMethod<void>("say", "(ILjava/lang/String;Ljava/lang/String;FF)V", jint(id), QJniObject::fromString(text).object<jstring>(),
+                                QJniObject::fromString(language).object<jstring>(), jfloat(rate), jfloat(volume()));
     }
     void stop() override
     {

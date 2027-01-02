@@ -245,6 +245,21 @@ Json tagList(const std::string& spec)
     return tags;
 }
 
+// Its line as --line-width says; not given, as it is (a new one's: `otherwise`).
+void giveLineWidth(Json* annotation, const Args& args, double otherwise = 0)
+{
+    auto it = args.options.find("--line-width");
+    double width = otherwise;
+    if (it != args.options.end()) {
+        if (!schema::hasLine(*annotation))
+            throw Error("a " + jstr(*annotation, "annotationType") + " has no line: an underline, an area (image) and a drawing (ink) have");
+        if (width = schema::lineWidthNamed(it->second); !width)
+            throw Error("--line-width is thin, medium or thick");
+    }
+    if (width && schema::hasLine(*annotation))
+        schema::setLineWidth(annotation, width);
+}
+
 // One mark in a PDF, as the options say; its key
 std::string annotate(Library& lib, int64_t id, const Json& att, pdf::Document& pdf, const Args& args, Config& config)
 {
@@ -362,8 +377,12 @@ std::string annotate(Library& lib, int64_t id, const Json& att, pdf::Document& p
         }
         if (paths.empty())
             throw Error("give the strokes: --ink \"X,Y X,Y ...;X,Y ...\" (points from the page's top left)");
-        data["annotationPosition"] = Json{{"pageIndex", p}, {"width", 2}, {"paths", paths}};
+        data["annotationPosition"] = Json{{"pageIndex", p}, {"paths", paths}};
     }
+    auto usual = config.get("/reader/lineWidth", "medium");
+    giveLineWidth(&data, args, usual.is_string() ? schema::lineWidthNamed(usual.get<std::string>()) : 0);
+    if (type == "ink" && !data["annotationPosition"].contains("width"))
+        schema::setLineWidth(&data, schema::kUsualLineWidth);
     data["annotationPageLabel"] = doc->pageLabel(p);
     data["annotationSortIndex"] = pdf::sortIndex(p, offset, (float)top);
     if (!author().empty())
@@ -396,7 +415,7 @@ int cmdAnnotate(Library& lib, Args& args, Config& config)
             Args one = args;
             one.options.clear();
             for (auto& [name, value] : m.items()) {
-                static const std::set<std::string> known = {"quote", "page", "type", "color", "comment", "rect", "at", "tags", "font-size"};
+                static const std::set<std::string> known = {"quote", "page", "type", "color", "comment", "rect", "at", "tags", "font-size", "line-width"};
                 if (!known.count(name))
                     throw Error("a mark has no \"" + name + "\"");
                 if (value.is_string() ? !value.get<std::string>().empty() : value.is_number())
@@ -440,7 +459,7 @@ int cmdAnnotation(Library& lib, Args& args)
         throw Error(jstr(a, "key") + " is no annotation (see: ournotes-cli annotations ITEM)");
     auto given = [&](const char* name) { return args.options.count(name) > 0; };
     bool moved = given("--rect") || given("--at") || given("--font-size");
-    if (!given("--comment") && !given("--color") && !given("--quote") && !given("--tags") && !moved) {
+    if (!given("--comment") && !given("--color") && !given("--quote") && !given("--tags") && !given("--line-width") && !moved) {
         std::cout << annotationJson(a).dump(2) << "\n";
         return 0;
     }
@@ -460,6 +479,7 @@ int cmdAnnotation(Library& lib, Args& args)
     }
     if (given("--tags"))
         data["tags"] = tagList(args.option("--tags"));
+    giveLineWidth(&data, args);
     if (moved) {  // as dragged or resized in the app, on its page
         auto type = jstr(a, "annotationType");
         auto& pos = data["annotationPosition"];
@@ -910,7 +930,7 @@ int cmdViewState(Library& lib, Args& args)
     auto [id, att] = pdfAttachment(lib, args);
     auto key = jstr(att, "key");
     auto state = lib.readerState(key);
-    auto lastPage = lib.setting(id, "lastPageIndex_" + key);
+    auto lastPage = lib.setting(id, kPagePlacePrefix + key);
     auto pageSpec = args.option("--page"), zoom = args.option("--zoom");
     if (pageSpec.empty() && zoom.empty()) {
         // as the reader opens it: the page read last on any computer wins
@@ -951,7 +971,7 @@ int cmdViewState(Library& lib, Args& args)
         next["pageIndex"] = page;
         next.erase("top");  // the page from its top
         next.erase("left");
-        lib.setSetting(id, "lastPageIndex_" + key, page);  // synced, as the reader keeps it
+        lib.setSetting(id, kPagePlacePrefix + key, page);  // synced, as the reader keeps it
     }
     lib.setReaderState(key, next);
     std::cout << key << "\n";

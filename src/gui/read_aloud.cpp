@@ -76,6 +76,15 @@ ReadAloud::ReadAloud(QObject* parent) : QObject(parent)
                 hush();
             emit speedChanged();
         });
+    if (auto* ctx = AppContext::tryGet())
+        connect(ctx, &AppContext::readAloudVolumeChanged, this, [this] {
+            if (state_ == Off || speaker_->followsVolume())
+                return;
+            if (state_ == Reading)
+                respeak_.start();
+            else if (held_)
+                hush();
+        });
 }
 
 ReadAloud::~ReadAloud()

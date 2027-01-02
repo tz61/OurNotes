@@ -11,6 +11,8 @@
 #include <QLabel>
 #include <QFontInfo>
 #include <QFontDatabase>
+#include <QWidgetAction>
+#include <QFileDialog>
 #include <QDesktopServices>
 #include <QFileInfo>
 #include <QImage>
@@ -18,6 +20,7 @@
 #include <QInputDialog>
 #include <QKeyEvent>
 #include <QMenu>
+#include <QPainter>
 #include <QPushButton>
 #include <QMessageBox>
 #include <QListWidget>
@@ -41,15 +44,23 @@
 #include <optional>
 #include <utility>
 
+#include "core/formula_tag.h"
 #include "core/hash.h"
 #include "core/links.h"
 #include "core/schema.h"
 #include "gui/app_context.h"
 #include "gui/common.h"
+#include "gui/even_lines.h"
 #include "gui/icons.h"
+#include "gui/math_colors.h"
 #include "gui/math_dialog.h"
 #include "gui/math_render.h"
 #include "gui/note_html.h"
+#include "gui/note_layout.h"
+#include "gui/note_numbers.h"
+#include "gui/note_outline.h"
+#include "gui/note_place.h"
+#include "gui/glyphs.h"
 #include "gui/note_text.h"
 #include "gui/search_field.h"
 #include "gui/rich_text_images.h"
@@ -64,27 +75,25 @@ NoteTextEdit::NoteTextEdit(QWidget* parent) : QTextEdit(parent)
 {
     setHorizontalScrollBarPolicy(Qt::ScrollBarAlwaysOff);
     setLineWrapMode(QTextEdit::WidgetWidth);
-    document()->setIndentWidth(noteListIndent(font()));
-    images_ = FittedImageHandler::install(document(), this);
+    setFrameShape(QFrame::NoFrame);
+    setBackgroundRole(QPalette::Base);  // (beside the lines, too)
+    setAutoFillBackground(true);
+    auto* doc = new QTextDocument(this);
+    images_ = FittedImageHandler::install(doc, this);
+    useNoteLayout(doc, images_);
+    setDocument(doc);
+    doc->setIndentWidth(noteListIndent(font()));
     images_->setColorSource([this] { return formulaColor(palette().color(QPalette::Text)); });
     preview_ = new QLabel(viewport());
     preview_->setStyleSheet("QLabel { background: palette(base); border: 1px solid palette(mid); "
                             "border-radius: 4px; padding: 6px; }");
     preview_->setAttribute(Qt::WA_TransparentForMouseEvents);
     preview_->hide();
-    connect(this, &QTextEdit::cursorPositionChanged, this, [this] {
-        if (committing_)
-            return;
-        if (textCursor().block().blockFormat().hasProperty(kHeadingMarkersProperty))
-            revealed_ = QTextCursor(textCursor().block());  // (back in it after an undo, say)
-        else if (!revealed_.isNull())
-            finishHeading();
-        // only leaving a formula renders it, so undo can bring back the source text
-        if (editingMath_)
-            commitMathEdits(false);
-        editingMath_ = runAtCursor().has_value();
-        updateMathPreview();
+    connect(verticalScrollBar(), &QScrollBar::valueChanged, this, [this] {
+        if (editingMath_ && !committing_ && !placingPreview_)
+            updateMathPreview(false);
     });
+    connect(this, &QTextEdit::cursorPositionChanged, this, &NoteTextEdit::cursorMoved);
     // at the end of a link (a reference pasted, say), what is typed is not more of it
     connect(this, &QTextEdit::cursorPositionChanged, this, [this] {
         auto c = textCursor();
@@ -98,17 +107,124 @@ NoteTextEdit::NoteTextEdit(QWidget* parent) : QTextEdit(parent)
         }
         setCurrentCharFormat(withoutLink(c.charFormat()));
     });
-    connect(verticalScrollBar(), &QScrollBar::valueChanged, this, &NoteTextEdit::updateMathPreview);
+    // the paragraph of a formula being typed made a list's, a table put after it: a formula done is
+    // then not the note as it was and the formula (finishMathSession), or that would be gone
+    connect(doc, &QTextDocument::contentsChange, this, [this](int from, int, int added) {
+        const int steps = document()->availableUndoSteps();
+        undoing_ = steps < std::exchange(steps_, steps) && !committing_;
+        if (committing_ || session_.undoSteps < 0 || composingMath_)
+            return;
+        const auto runs = mathRuns();
+        if (runs.size() == 1 && (from < runs.front().start || from + added > runs.front().end))
+            session_.undoSteps = -1;
+    });
+    tablesTimer_.setSingleShot(true);
+    connect(&tablesTimer_, &QTimer::timeout, this, &NoteTextEdit::fitTables);
+    connect(doc, &QTextDocument::contentsChanged, &tablesTimer_, qOverload<>(&QTimer::start));
+    connect(doc, &QTextDocument::contentsChanged, this, &NoteTextEdit::countAgain);
+    markedTimer_.setSingleShot(true);
+    connect(&markedTimer_, &QTimer::timeout, this, [this] {
+        marked_ = -1;
+        viewport()->update();
+    });
     setUpPictures();
     if (auto* ctx = AppContext::tryGet())
         connect(ctx, &AppContext::appearanceChanged, this, [this] { viewport()->update(); });
 }
 
+// With the step before, so that one undo takes back both. (An undone note is as it was, its numbers
+// too; a step here would forget what can be redone.)
+void NoteTextEdit::countAgain()
+{
+    if (counting_ || internal_ || committing_ || isReadOnly() || document()->isRedoAvailable())
+        return;
+    counting_ = true;
+    QTextCursor step;
+    if (countFormulas(document(), [&] {
+            step = QTextCursor(document());
+            step.joinPreviousEditBlock();
+            return step;
+        }))
+        step.endEditBlock();
+    counting_ = false;
+}
+
+void NoteTextEdit::finishLine(bool leaving)
+{
+    if (written_.isNull() || counting_ || (!leaving && textCursor().block() == written_.block()))
+        return;
+    const auto block = std::exchange(written_, QTextCursor()).block();
+    if (isReadOnly() || undoing_ || document()->isRedoAvailable() || !isAloneInline(block))
+        return;
+    counting_ = true;
+    QTextCursor step(block);
+    step.beginEditBlock();
+    displayIfAlone(step, block);
+    countFormulas(document(), [&] { return step; });
+    step.endEditBlock();
+    counting_ = false;
+}
+
+void NoteTextEdit::numberFormula(int at, bool on)
+{
+    if (isReadOnly())
+        return;
+    QTextCursor formula(document());
+    formula.setPosition(at);
+    at = committed(formula).position();
+    QTextCursor step(document());  // (undone, one is at it: not where the text cursor was left)
+    step.setPosition(at);
+    step.beginEditBlock();
+    setFormulaNumbered(step, at, on);
+    step.endEditBlock();
+}
+
+void NoteTextEdit::numberFormulas(bool on)
+{
+    if (isReadOnly())
+        return;
+    commitMathEdits(true);
+    auto step = seenCursor();
+    step.beginEditBlock();
+    setFormulasNumbered(step, on);
+    step.endEditBlock();
+}
+
+void NoteTextEdit::cursorMoved()
+{
+    if (committing_)
+        return;
+    if (mathPress_ == MathPress::Source)
+        keepInSource();
+    if (mathPress_ != MathPress::None)
+        return;  // (when the button is let go: releaseAtMath)
+    if (textCursor().block().blockFormat().hasProperty(kHeadingMarkersProperty))
+        revealed_ = QTextCursor(textCursor().block());  // (back in it after an undo, say)
+    else if (!revealed_.isNull())
+        finishHeading();
+    // An undo that put the cursor outside the source it brought back: not rendered, which was
+    // a step more to undo each time, and no going back past it.
+    if (std::exchange(undoing_, false)) {
+        editingMath_ = runAtCursor().has_value();
+        updateMathPreview();
+        return;
+    }
+    // only leaving a formula renders it, so undo can bring back the source text
+    if (editingMath_)
+        commitMathEdits(false);
+    editingMath_ = runAtCursor().has_value();
+    updateMathPreview();
+    if (!QGuiApplication::mouseButtons())  // (nothing moves under one that is down: mouseReleaseEvent)
+        finishLine();
+}
+
 void NoteTextEdit::changeEvent(QEvent* e)
 {
     QTextEdit::changeEvent(e);
-    if (e->type() == QEvent::FontChange)
-        document()->setIndentWidth(noteListIndent(font()));  // (with the text's size)
+    if (e->type() == QEvent::FontChange) {  // (with the text's size)
+        document()->setIndentWidth(noteListIndent(font()));
+        centre();
+    }
     if (e->type() == QEvent::PaletteChange) {
         adaptColors();
         viewport()->update();
@@ -124,7 +240,7 @@ static const QString kNoteFragmentMime = "application/x-ournotes-note-fragment";
 namespace {
 // What is done while it lives: one step to undo (back to where the cursor was), or part of
 // the one before (join: a line just made for it).
-struct UndoStep {
+struct UndoStep {  // (undone, the cursor is where it was at its start: not at the note's)
     explicit UndoStep(QTextEdit* edit, bool join = false) : edit(edit), cursor(edit->textCursor())
     {
         join ? cursor.joinPreviousEditBlock() : cursor.beginEditBlock();
@@ -204,10 +320,8 @@ QTextCharFormat NoteTextEdit::sourceFormat(bool display, QTextCharFormat base) c
         copyTextColor(base, plain);
         base = plain;
     }
-    base.setFontFamilies(QStringList{QFontDatabase::systemFont(QFontDatabase::FixedFont).family()});
-    QColor tint = palette().color(QPalette::Highlight);
-    tint.setAlphaF(0.2);
-    base.setBackground(tint);
+    base.setFontFamilies(codeFamilies());
+    base.clearBackground();  // (its ground is painted: NoteMark::FormulaSource)
     base.setProperty(kMathSourceProperty, display ? 2 : 1);
     return base;
 }
@@ -254,7 +368,7 @@ void NoteTextEdit::startMathEdit(QTextCursor cursor, const QString& latex, bool 
 {
     if (isReadOnly())
         return;
-    commitMathEdits(true);  // one formula at a time
+    cursor = committed(cursor);  // one formula at a time
     pairTyped_ = false;
     if (document()->isUndoRedoEnabled())
         session_ = {document()->availableUndoSteps(), cursor.selectionStart(),
@@ -277,7 +391,12 @@ void NoteTextEdit::startMathEdit(QTextCursor cursor, const QString& latex, bool 
     // edited is within one); written back as \n (plainLineBreaks)
     QString shown = QString(latex).replace(QChar('\n'), QChar(QChar::LineSeparator));
     cursor.insertText(delim + shown + delim, format);
-    cursor.setPosition(start + delim.size() + shown.size());
+    // at its end, before its number
+    int end = int(shown.size());
+    if (const int tag = display && readFormulaTag(ss(latex)).tagged ? int(shown.lastIndexOf("\\tag")) : -1; tag >= 0)
+        for (end = tag; end > 0 && shown[end - 1].isSpace();)
+            --end;
+    cursor.setPosition(start + delim.size() + end);
     cursor.endEditBlock();
     setTextCursor(cursor);
     committing_ = false;
@@ -313,7 +432,7 @@ bool NoteTextEdit::reopenEmptyMath()
             return false;
     }
     bool display = left == 2;
-    commitMathEdits(true);
+    signs = committed(signs);
     pairTyped_ = false;
     if (document()->isUndoRedoEnabled())
         session_ = {document()->availableUndoSteps(), signs.selectionStart(), 2 * left, display, QString()};
@@ -341,6 +460,32 @@ void NoteTextEdit::insertMath(bool display)
         session_.joinLine = made;  // (the line and the formula: one step to undo)
 }
 
+bool NoteTextEdit::nextAlignedLine()
+{
+    const auto run = isReadOnly() ? std::nullopt : runAtCursor();
+    if (!run)
+        return false;
+    const int signs = run->display ? 2 : 1, from = run->start + signs, to = run->end - signs;
+    QTextCursor source(document());
+    source.setPosition(from);
+    source.setPosition(std::max(from, to), QTextCursor::KeepAnchor);
+    auto cursor = textCursor();
+    cursor.setPosition(std::clamp(cursor.position(), from, std::max(from, to)));
+    const auto line = alignedLine(source.selectedText(), cursor.position() - from);
+    cursor.beginEditBlock();
+    const auto format = sourceFormat(run->display, cursor.charFormat());
+    cursor.insertText(line.text, format);
+    if (line.mark >= 0) {
+        QTextCursor mark(document());
+        mark.setPosition(from + line.mark);
+        mark.insertText("&", format);
+    }
+    cursor.endEditBlock();
+    setTextCursor(cursor);
+    updateMathPreview();
+    return true;
+}
+
 void NoteTextEdit::editMathInPlace(QTextCursor selection)
 {
     QString latex;
@@ -349,6 +494,20 @@ void NoteTextEdit::editMathInPlace(QTextCursor selection)
         !parseMathResourceName(selection.charFormat().toImageFormat().name(), &latex, &display))
         return;
     startMathEdit(selection, latex, display, latex);
+}
+
+QTextCursor NoteTextEdit::committed(QTextCursor c)
+{
+    const auto runs = mathRuns();
+    const int anchor = c.anchor(), at = c.position(), length = document()->characterCount();
+    commitMathEdits(true);
+    if (runs.size() == 1) {
+        const int now = document()->characterCount();
+        auto moved = [&](int p) { return std::clamp(p <= runs.front().start ? p : p + now - length, 0, now - 1); };
+        c.setPosition(moved(anchor));
+        c.setPosition(moved(at), QTextCursor::KeepAnchor);
+    }
+    return c;
 }
 
 void NoteTextEdit::commitMathEdits(bool all)
@@ -383,6 +542,7 @@ void NoteTextEdit::commitMathEdits(bool all)
                 committing_ = false;
                 if (all)
                     editingMath_ = false;
+                countAgain();
                 updateMathPreview();
                 return;
             }
@@ -418,6 +578,7 @@ void NoteTextEdit::commitMathEdits(bool all)
     committing_ = false;
     if (all)
         editingMath_ = false;
+    countAgain();
     updateMathPreview();
 }
 
@@ -479,7 +640,11 @@ bool NoteTextEdit::finishMathSession(const QString& latex, QTextCursor* after)
             centred.setAlignment(Qt::AlignHCenter);
             c.setBlockFormat(centred);
         }
-        c.insertImage(mathFormat(latex, session.display, colour));
+        c.insertImage(mathFormat(session.original.isEmpty() ? asNewFormula(latex, session.display) : latex, session.display, colour));
+        if (session.original.isEmpty() && !session.display) {
+            written_ = c;
+            written_.setPosition(c.position() - 1);
+        }
         c.setCharFormat(outerFormat(c.block(), c.positionInBlock() - 1));
     }
     c.endEditBlock();
@@ -487,16 +652,45 @@ bool NoteTextEdit::finishMathSession(const QString& latex, QTextCursor* after)
     return true;
 }
 
-void NoteTextEdit::updateMathPreview()
+// A line that is a displayed formula, drawn
+static bool isDisplayFormula(const QTextBlock& block)
+{
+    if (!block.isValid() || block.length() != 2)
+        return false;
+    const auto f = block.begin().fragment().charFormat();
+    bool display = false;
+    return f.isImageFormat() && parseMathResourceName(f.toImageFormat().name(), nullptr, &display) && display;
+}
+
+// Beside its source, under it or over it, never on it. Where it fits neither way, it is as large
+// as the larger of the two lets it be; and where it could not be read then, the note is scrolled
+// to make room (not as the user scrolls it).
+void NoteTextEdit::updateMathPreview(bool mayScroll)
 {
     auto run = runAtCursor();
     if (!run) {
         preview_->hide();
         return;
     }
-    QTextCursor c(document());
+    QTextCursor from(document()), c(document());
+    from.setPosition(run->start);
     c.setPosition(run->start);
     c.setPosition(run->end, QTextCursor::KeepAnchor);
+    constexpr int kGap = 6, kEdge = 4, kFrame = 2 * (1 + 6);  // (kFrame: the preview's border and room, see its style)
+    const int height = viewport()->height(), text = QFontInfo(font()).pixelSize();
+    QRect first, last;
+    int under = 0, over = 0;
+    auto look = [&] {
+        first = cursorRect(from);
+        last = cursorRect(c);
+        under = height - last.bottom() - kGap - kEdge;
+        over = first.top() - kGap - kEdge;
+    };
+    look();
+    if (last.bottom() < 0 || first.top() > height) {  // (scrolled away)
+        preview_->hide();
+        return;
+    }
     QString latex = stripDelimiters(c.selectedText(), run->display);
     if (latex.isEmpty()) {
         preview_->setText(tr("Type LaTeX, e.g. \\frac{a}{b}"));
@@ -504,21 +698,51 @@ void NoteTextEdit::updateMathPreview()
         auto source = c.charFormat();
         QColor colour = source.hasProperty(QTextFormat::ForegroundBrush) ? source.foreground().color()
                                                                          : formulaColor(palette().color(QPalette::Text));
-        auto m = renderMath(latex, run->display, QFontInfo(font()).pixelSize() * 1.25, colour, devicePixelRatioF());
+        const qreal dpr = devicePixelRatioF(), readable = std::max(8.0, text * 0.5);
+        const qreal wide = viewport()->width() - 2 * kEdge - kFrame;
+        qreal size = text * 1.25;
+        int needs = 0;
+        auto fit = [&](qreal least) {
+            size = text * 1.25;
+            for (int i = 0; i < 5; ++i) {  // (its size is not quite in proportion)
+                const auto m = measureMath(latex, run->display, size, dpr);
+                needs = int(std::ceil(m.ascent + m.descent)) + kFrame;
+                const qreal fits = std::min(wide / m.width, (std::max(under, over) - kFrame) / (m.ascent + m.descent));
+                if (fits >= 1 || size <= least)
+                    break;
+                size = std::max(least, std::floor(size * fits * 4) / 4);
+            }
+        };
+        fit(readable);
+        if (auto* bar = verticalScrollBar(); mayScroll && needs > std::max(under, over)) {
+            const int up = std::min(first.top() - kEdge, bar->maximum() - bar->value());   // the source at the top,
+            const int down = std::min(height - last.bottom() - kEdge, bar->value());       // or at the bottom
+            const int by = under + up >= over + down ? up : -down;
+            if (std::max(under + up, over + down) > std::max(under, over)) {
+                placingPreview_ = true;
+                bar->setValue(bar->value() + by);
+                placingPreview_ = false;
+                look();
+                fit(readable);
+            }
+        }
+        if (needs > std::max(under, over))
+            fit(6);  // (small, and not cut off)
+        auto m = renderMath(latex, run->display, size, colour, dpr);
         preview_->setPixmap(QPixmap::fromImage(m.image));
         preview_->setToolTip(m.ok ? QString() : m.error);
     }
     preview_->adjustSize();
-    QTextCursor endC(document());
-    endC.setPosition(run->end);
-    QRect r = cursorRect(endC);
-    int x = std::clamp(r.left() - preview_->width() / 2, 4, std::max(4, viewport()->width() - preview_->width() - 4));
-    int y = r.bottom() + 6;
-    if (y + preview_->height() > viewport()->height()) {
-        QTextCursor startC(document());
-        startC.setPosition(run->start);
-        y = std::max(0, cursorRect(startC).top() - preview_->height() - 6);
-    }
+    // (more lines than one: in the middle of them)
+    const int middle = first.top() == last.top() ? last.left() : viewport()->width() / 2;
+    const int x = std::clamp(middle - preview_->width() / 2, kEdge, std::max(kEdge, viewport()->width() - preview_->width() - kEdge));
+    int y = last.bottom() + kGap;
+    if (preview_->height() > under && (preview_->height() <= over || over > under))
+        y = first.top() - kGap - preview_->height();
+    // The source fills the window: over its lines that are far from the cursor
+    if (const QRect here = cursorRect(); std::max(under, over) < text)
+        y = height - here.bottom() > here.top() ? std::max(here.bottom() + kGap, height - preview_->height())
+                                                : std::min(here.top() - kGap - preview_->height(), 0);
     preview_->move(x, y);
     preview_->show();
     preview_->raise();
@@ -542,6 +766,13 @@ QTextCursor NoteTextEdit::mathAt(const QPoint& pos)
         before.setPosition(p);
         after.setPosition(p + 1);
         qreal left = cursorRect(before).left(), right = cursorRect(after).left();
+        if (const auto formula = images_->formulaAt(document(), p, devicePixelRatioF()); formula && !formula->number.isEmpty()) {
+            // (it has all of its line: itself, or its number)
+            const QPointF at = pos + QPointF(horizontalScrollBar()->value(), verticalScrollBar()->value());
+            if (formula->rect.adjusted(-4, -4, 4, 4).contains(at) || formula->number.adjusted(-4, -4, 4, 4).contains(at))
+                return c;
+            continue;
+        }
         if (pos.x() >= std::min(left, right) - 2 && pos.x() <= std::max(left, right) + 2)
             return c;
     }
@@ -556,6 +787,7 @@ bool NoteTextEdit::editMathInDialog(QTextCursor selection)
         return false;
     if (isReadOnly())
         return true;
+    selection = committed(selection);
     MathDialog dlg(latex, display, this);
     if (dlg.exec() != QDialog::Accepted)
         return true;
@@ -569,9 +801,11 @@ bool NoteTextEdit::editMathInDialog(QTextCursor selection)
 void NoteTextEdit::prepareDocument()
 {
     editingMath_ = false;
+    mathPress_ = MathPress::None;
     preview_->hide();
     ++internal_;
     prepareNote(document());
+    fitTables();
     --internal_;
     adaptColors();
 }
@@ -579,6 +813,16 @@ void NoteTextEdit::prepareDocument()
 void NoteTextEdit::adaptColors()
 {
     ++internal_;
+    if (const QColor line = colors().border; document()->property(kTableBorderProperty).value<QColor>() != line) {
+        document()->setProperty(kTableBorderProperty, line);
+        if (!document()->rootFrame()->childFrames().isEmpty()) {  // (as the colours below: shown, no edit)
+            const bool modified = document()->isModified(), undo = document()->isUndoRedoEnabled();
+            document()->setUndoRedoEnabled(false);
+            styleNoteTables(document());
+            document()->setUndoRedoEnabled(undo);
+            document()->setModified(modified);
+        }
+    }
     adaptNoteColors(document(), palette().color(QPalette::Base), palette().link().color());
     --internal_;
 }
@@ -750,15 +994,6 @@ Qt::Alignment cellAlignment(char markdown)
     return markdown == 'c' ? Qt::AlignHCenter : markdown == 'r' ? Qt::AlignRight : Qt::AlignLeft;
 }
 
-void alignCell(QTextTableCell cell, Qt::Alignment align)
-{
-    auto c = cell.firstCursorPosition();
-    c.setPosition(cell.lastCursorPosition().position(), QTextCursor::KeepAnchor);
-    QTextBlockFormat bf;
-    bf.setAlignment(align);
-    c.mergeBlockFormat(bf);
-}
-
 void boldCell(QTextTableCell cell)
 {
     auto c = cell.firstCursorPosition();
@@ -918,7 +1153,9 @@ bool NoteTextEdit::convertTypedTable()
     auto header = rowCells(document(), above);  // with the formulas and links typed in it
     if (header.size() != aligns.size())
         return false;
-    QTextCursor c(document());  // one step: Ctrl+Z gives back the two lines
+    auto here = textCursor();  // one step: Ctrl+Z gives back the two lines, and the cursor to them
+    here.beginEditBlock();
+    QTextCursor c(document());
     c.beginEditBlock();
     // the table right after the line before, if there is one (and it is not a table's):
     // put into an empty line, the table would have it before it
@@ -931,15 +1168,18 @@ bool NoteTextEdit::convertTypedTable()
         c.setBlockFormat(QTextBlockFormat());
     auto* table = newTable(c, header, aligns);
     c.endEditBlock();
+    here.endEditBlock();
     setTextCursor(table->cellAt(1, 0).firstCursorPosition());
     return true;
 }
 
-void NoteTextEdit::insertTable(const QTextCursor& at, int columns)
+void NoteTextEdit::insertTable(const QTextCursor& at, int columns, int rows)
 {
     if (at.currentTable() || isReadOnly())
         return;  // (no tables in tables from here)
     auto block = at.block();
+    auto here = textCursor();  // (undone, the cursor is there again)
+    here.beginEditBlock();
     QTextCursor c(document());
     c.beginEditBlock();
     if (block.length() > 1) {
@@ -952,6 +1192,10 @@ void NoteTextEdit::insertTable(const QTextCursor& at, int columns)
         c.setPosition(block.position());  // in the empty line (at the top, after a table)
     }
     auto* table = newTable(c, {}, std::string(std::max(1, columns), 'l'));
+    if (rows > 2) {
+        table->appendRows(rows - 2);
+        styleNoteTable(table);
+    }
     // Qt puts an empty line after the table, the rest of the line it was put after: the line
     // after that takes its place, as it was (not a table's: a line stays between two tables)
     QTextCursor after(document());
@@ -967,6 +1211,7 @@ void NoteTextEdit::insertTable(const QTextCursor& at, int columns)
             list->add(after.block());
     }
     c.endEditBlock();
+    here.endEditBlock();
     setTextCursor(table->cellAt(0, 0).firstCursorPosition());
 }
 
@@ -1049,6 +1294,8 @@ void NoteTextEdit::editTable(const QTextCursor& at, TableEdit edit)
     auto cell = table->cellAt(at);
     int row = cell.row(), column = cell.column();
     int header = table->format().headerRowCount();
+    auto here = textCursor();  // (undone, the cursor is there again)
+    here.beginEditBlock();
     QTextCursor c(document());
     c.beginEditBlock();
     switch (edit) {
@@ -1087,6 +1334,7 @@ void NoteTextEdit::editTable(const QTextCursor& at, TableEdit edit)
     if (edit != TableEdit::DeleteTable && edit != TableEdit::DeleteRow && edit != TableEdit::DeleteColumn)
         styleNoteTable(table);  // the new cells
     c.endEditBlock();
+    here.endEditBlock();
 }
 
 // Backspace at the start of a heading shows its "## " before the text, as typed: the level
@@ -1094,7 +1342,7 @@ void NoteTextEdit::editTable(const QTextCursor& at, TableEdit edit)
 // after the #s deleted). Leaving the line makes it a heading again (finishHeading).
 void NoteTextEdit::revealHeading(QTextCursor cursor, int level)
 {
-    commitMathEdits(true);
+    cursor = committed(cursor);
     cursor.beginEditBlock();
     applyHeading(cursor, 0);
     auto bf = cursor.blockFormat();
@@ -1167,66 +1415,6 @@ void NoteTextEdit::insertTextWithFormulas(const QString& text)
     setTextCursor(cursor);
 }
 
-void NoteTextEdit::textDocument(const QString& source, bool markdown, QTextDocument* out) const
-{
-    // Markdown's code, whose $ are its own: `…` and ``` blocks
-    std::vector<std::pair<qsizetype, qsizetype>> code;
-    if (markdown) {
-        static const QRegularExpression codeRe(R"re(^ {0,3}```[\s\S]*?(?:^ {0,3}```|\z)|`[^`\n]+`)re",
-                                               QRegularExpression::MultilineOption);
-        for (auto it = codeRe.globalMatch(source); it.hasNext();) {
-            auto m = it.next();
-            code.push_back({m.capturedStart(), m.capturedEnd()});
-        }
-    }
-    auto inCode = [&](qsizetype at) {
-        return std::any_of(code.begin(), code.end(), [at](auto& span) { return at >= span.first && at < span.second; });
-    };
-    // set aside first: Markdown would read the _ and * in them as emphasis
-    std::vector<std::pair<QString, bool>> formulas;
-    QString text;
-    qsizetype last = 0;
-    for (auto it = latexInText().globalMatch(source); it.hasNext();) {
-        auto m = it.next();
-        if (inCode(m.capturedStart()))
-            continue;
-        bool display = m.capturedLength(1) > 0;
-        text += source.mid(last, m.capturedStart() - last);
-        text += QChar(0xE000) + QString::number(formulas.size()) + QChar(0xE001);
-        formulas.push_back({(display ? m.captured(1) : m.captured(2)).trimmed(), display});
-        last = m.capturedEnd();
-    }
-    text += source.mid(last);
-    if (markdown)
-        out->setMarkdown(text, QTextDocument::MarkdownDialectGitHub);
-    else
-        out->setPlainText(text);
-    for (auto* frame : out->rootFrame()->childFrames())
-        if (auto* table = qobject_cast<QTextTable*>(frame)) {  // a Markdown table's first row
-            auto f = table->format();
-            f.setHeaderRowCount(1);
-            table->setFormat(f);
-            for (int c = 0; c < table->columns() && table->rows() > 1; ++c)  // aligned as its column
-                alignCell(table->cellAt(0, c),
-                          table->cellAt(1, c).firstCursorPosition().blockFormat().alignment() & Qt::AlignHorizontal_Mask);
-        }
-    styleNoteTables(out);
-    static const QRegularExpression token(QString(QChar(0xE000)) + "(\\d+)" + QChar(0xE001));
-    for (auto c = out->find(token); !c.isNull(); c = out->find(token, c)) {
-        size_t i = c.selectedText().mid(1).chopped(1).toULong();
-        if (i >= formulas.size())
-            continue;
-        auto [latex, display] = formulas[i];
-        bool alone = c.block().text().trimmed() == c.selectedText();
-        c.insertImage(mathFormat(latex, display));
-        if (display && alone) {
-            auto bf = c.blockFormat();
-            bf.setAlignment(Qt::AlignHCenter);
-            c.setBlockFormat(bf);
-        }
-    }
-}
-
 void NoteTextEdit::commitAs(QTextCursor selection, const QString& latex, bool display, bool ownLine)
 {
     QTextCharFormat colour = selection.charFormat();
@@ -1240,7 +1428,11 @@ void NoteTextEdit::commitAs(QTextCursor selection, const QString& latex, bool di
         centred.setAlignment(Qt::AlignHCenter);
         selection.setBlockFormat(centred);
     }
-    selection.insertImage(mathFormat(latex, display, colour));
+    selection.insertImage(mathFormat(asNewFormula(latex, display), display, colour));
+    if (!display) {
+        written_ = selection;
+        written_.setPosition(selection.position() - 1);
+    }
     if (display && ownLine) {
         selection.insertBlock();
         QTextBlockFormat normal = selection.blockFormat();
@@ -1272,11 +1464,295 @@ void NoteTextEdit::wheelEvent(QWheelEvent* e)
         return;
     }
     wheelZoom_ += e->angleDelta().y();
+    zoomPoint_ = e->position().toPoint();
     for (; wheelZoom_ >= 120; wheelZoom_ -= 120)
         zoomBy(1);
     for (; wheelZoom_ <= -120; wheelZoom_ += 120)
         zoomBy(-1);
+    zoomPoint_.reset();
     e->accept();
+}
+
+NoteTextEdit::Staying::Staying(NoteTextEdit* edit, int height) : edit_(edit)
+{
+    if (edit_->staying_++)
+        return;
+    auto& s = edit_->stay_;
+    const auto caret = edit_->textCursor();
+    const auto& point = edit_->zoomPoint_;
+    if (!point && s.at >= 0 && s.revision == edit_->document()->revision() && s.cursor == caret.position() &&
+        s.scroll == edit_->verticalScrollBar()->value())
+        return;
+    if (height < 0)
+        height = edit_->viewport()->height();
+    auto at = caret;
+    auto r = edit_->cursorRect(at);
+    s.caret = !point && r.top() >= 0 && r.bottom() <= height;
+    if (!s.caret) {
+        at = edit_->cursorForPosition(point ? *point : QPoint(int(edit_->document()->documentMargin()) + 1, 1));
+        r = edit_->cursorRect(at);
+    }
+    s.at = at.position();
+    s.y = r.top();
+}
+
+NoteTextEdit::Staying::~Staying()
+{
+    if (--edit_->staying_)
+        return;
+    auto& s = edit_->stay_;
+    auto* doc = edit_->document();
+    auto* bar = edit_->verticalScrollBar();
+    // (laid out to its end, which Qt puts off in a long note: how far it scrolls is known then)
+    doc->documentLayout()->blockBoundingRect(doc->lastBlock());
+    const int height = edit_->viewport()->height();
+    bar->setRange(0, std::max(0, qRound(doc->size().height()) - height));
+    QTextCursor at(doc);
+    at.setPosition(std::clamp(s.at, 0, std::max(0, doc->characterCount() - 1)));
+    const auto r = edit_->cursorRect(at);
+    const qreal y = s.caret ? std::max<qreal>(0, std::min<qreal>(s.y, height - r.height() - 4)) : s.y;
+    bar->setValue(bar->value() + qRound(r.top() - y));
+    s.revision = doc->revision();
+    s.cursor = edit_->textCursor().position();
+    s.scroll = bar->value();
+}
+
+int NoteTextEdit::place() const
+{
+    if (verticalScrollBar()->value() <= verticalScrollBar()->minimum())
+        return 0;
+    return cursorForPosition(QPoint(int(document()->documentMargin()) + 1, 1)).position();
+}
+
+void NoteTextEdit::goTo(int place)
+{
+    if (place > 0)
+        showAt(place, 0);
+}
+
+void NoteTextEdit::showAt(int position, int y)
+{
+    QTextCursor at(document());
+    at.setPosition(std::clamp(position, 0, document()->characterCount() - 1));
+    setTextCursor(at);
+    // (as if it had been there: also once the note gets its size, with a new tab)
+    stay_ = {at.position(), qreal(y), false, document()->revision(), at.position(), verticalScrollBar()->value()};
+    Staying there(this);
+}
+
+bool NoteTextEdit::followHere(const QString& url)
+{
+    if (!isPlaceHere(document(), url))
+        return false;
+    commitMathEdits(true);
+    const int at = placeOfLink(document(), url);
+    if (at < 0) {
+        QToolTip::showText(QCursor::pos(), tr("That is not in the note any more"), this);
+        return true;
+    }
+    back_.push_back({place(), textCursor().position()});
+    forward_.clear();
+    showAt(at, std::min(viewport()->height() / 4, 160));
+    if (wentTo)
+        wentTo();
+    followed_ = true;
+    marked_ = at;
+    markedTimer_.start(1600);
+    viewport()->update();
+    return true;
+}
+
+void NoteTextEdit::goBack(bool forward)
+{
+    auto &from = forward ? forward_ : back_, &to = forward ? back_ : forward_;
+    if (from.empty())
+        return;
+    to.push_back({place(), textCursor().position()});
+    const auto where = from.back();
+    from.pop_back();
+    showAt(where.top, where.top > 0 ? 0 : int(document()->documentMargin()));
+    // (the text cursor where it was, if that is seen)
+    QTextCursor caret(document());
+    caret.setPosition(std::min(where.caret, document()->characterCount() - 1));
+    if (const auto r = cursorRect(caret); r.top() >= 0 && r.bottom() <= viewport()->height())
+        setTextCursor(caret);
+    if (wentTo)
+        wentTo();
+    followed_ = true;
+}
+
+void NoteTextEdit::openLink(const QString& url)
+{
+    if (!followHere(url))
+        QDesktopServices::openUrl(QUrl(url));
+}
+
+QTextCursor NoteTextEdit::seenCursor() const
+{
+    const auto r = cursorRect();
+    return r.bottom() > 0 && r.top() < viewport()->height() ? textCursor() : cursorForPosition(QPoint(int(document()->documentMargin()) + 1, viewport()->height() / 3));
+}
+
+void NoteTextEdit::referToFormula(int at)
+{
+    if (isReadOnly())
+        return;
+    QTextCursor formula(document());
+    formula.setPosition(at);
+    at = committed(formula).position();
+    UndoStep step(this);
+    if (const auto url = linkToFormula(step.cursor, at); !url.isEmpty())
+        insertLink(wordsOfPlace(document(), url), url);
+}
+
+void NoteTextEdit::referToHeading(const QString& words)
+{
+    if (const auto url = linkToHeading(document(), words); !isReadOnly() && !url.isEmpty()) {
+        UndoStep step(this);
+        insertLink(words, url);
+    }
+}
+
+void NoteTextEdit::copyReference(int at)
+{
+    QTextCursor step(document());
+    step.setPosition(at);
+    const auto formulas = formulasOf(document());
+    const bool numbered = std::any_of(formulas.begin(), formulas.end(), [&](auto& f) { return f.at == at && !f.number.isEmpty(); });
+    // (a name alone is not seen: no step to undo of its own)
+    if (numbered && document()->isUndoAvailable() && !document()->isRedoAvailable())
+        step.joinPreviousEditBlock();
+    else
+        step.beginEditBlock();
+    const auto url = linkToFormula(step, at);
+    step.endEditBlock();
+    const auto words = wordsOfPlace(document(), url);
+    if (words.isEmpty())
+        return;
+    auto* mime = new QMimeData;
+    mime->setHtml(qs(referenceHtml({ss(url), ss(words)})));
+    mime->setText(words);
+    QApplication::clipboard()->setMimeData(mime);
+}
+
+namespace {
+
+void closeMenus(QWidget* menu)  // it, and those it is in
+{
+    for (auto* w = menu; w; w = w->parentWidget())
+        if (auto* m = qobject_cast<QMenu*>(w))
+            m->close();
+}
+
+// The note's formulas in a menu, each as it looks, its number before it
+class FormulaChoice : public QListWidget {
+public:
+    std::function<void(int)> chosen;  // where it is
+    FormulaChoice(const std::vector<NoteFormula>& formulas, QWidget* parent) : QListWidget(parent)
+    {
+        setObjectName("formulaChoice");
+        setFrameShape(QFrame::NoFrame);
+        setHorizontalScrollBarPolicy(Qt::ScrollBarAlwaysOff);
+        setVerticalScrollMode(ScrollPerPixel);
+        setMouseTracking(true);
+        setCursor(Qt::PointingHandCursor);
+        setItemDelegate(new Row(this));
+        for (auto& f : formulas) {
+            auto* item = new QListWidgetItem(f.latex, this);
+            item->setData(kAt, f.at);
+            item->setData(kNumber, f.number);
+        }
+        const int row = fontMetrics().height() * 2 + 6;
+        setFixedSize(fontMetrics().averageCharWidth() * 62, std::min(int(formulas.size()), 9) * row + 4);
+        connect(this, &QListWidget::itemEntered, this, [this](QListWidgetItem* i) { setCurrentItem(i); });
+        for (auto signal : {&QListWidget::itemClicked, &QListWidget::itemActivated})
+            connect(this, signal, this, [this](QListWidgetItem* i) {
+                if (auto done = std::exchange(chosen, {}))
+                    done(i->data(kAt).toInt());
+            });
+    }
+
+private:
+    static constexpr int kAt = Qt::UserRole + 1, kNumber = Qt::UserRole + 2;
+    struct Row : QStyledItemDelegate {
+        using QStyledItemDelegate::QStyledItemDelegate;
+        QSize sizeHint(const QStyleOptionViewItem& option, const QModelIndex&) const override { return {10, option.fontMetrics.height() * 2 + 6}; }
+        void paint(QPainter* p, const QStyleOptionViewItem& option, const QModelIndex& index) const override
+        {
+            const auto& c = colors();
+            p->save();
+            p->setRenderHint(QPainter::Antialiasing);
+            p->setRenderHint(QPainter::SmoothPixmapTransform);
+            if (option.state & (QStyle::State_Selected | QStyle::State_MouseOver)) {
+                p->setPen(Qt::NoPen);
+                p->setBrush(c.tint);
+                p->drawRoundedRect(QRectF(option.rect).adjusted(3, 1, -3, -1), 6, 6);
+            }
+            const auto number = index.data(kNumber).toString();
+            const int side = option.fontMetrics.averageCharWidth() * 8;
+            p->setPen(number.isEmpty() ? c.faint : c.ink);
+            p->drawText(QRect(option.rect.left(), option.rect.top(), side, option.rect.height()), Qt::AlignCenter, number.isEmpty() ? QStringLiteral("\u2013") : number);
+            const auto m = renderMath(index.data().toString(), true, QFontInfo(option.font).pixelSize() * 1.15, c.ink, option.widget ? option.widget->devicePixelRatioF() : 1);
+            const QRectF room = QRectF(option.rect).adjusted(side + 4, 3, -10, -3);
+            const qreal high = m.ascent + m.descent, fit = std::min({1.0, room.width() / std::max<qreal>(1, m.width), room.height() / std::max<qreal>(1, high)});
+            p->drawImage(QRectF(room.left(), room.center().y() - high * fit / 2, m.width * fit, high * fit), m.image);
+            p->restore();
+        }
+    };
+};
+
+} // namespace
+
+void NoteTextEdit::fillFormulas(QMenu* menu, const std::function<void()>& first)
+{
+    menu->clear();
+    const auto formulas = formulasOf(document());
+    if (formulas.empty()) {
+        menu->addAction(tr("No formulas on lines of their own yet"))->setEnabled(false);
+        return;
+    }
+    auto* list = new FormulaChoice(formulas, menu);
+    list->chosen = [this, menu, first](int at) {
+        closeMenus(menu);  // (then it is written)
+        QTimer::singleShot(0, this, [this, at, first] {
+            if (first)
+                first();
+            referToFormula(at);
+            setFocus();
+        });
+    };
+    auto* action = new QWidgetAction(menu);
+    action->setDefaultWidget(list);
+    menu->addAction(action);
+}
+
+void NoteTextEdit::fillHeadings(QMenu* menu, const std::function<void()>& first)
+{
+    menu->clear();
+    const auto headings = noteHeadings(document());
+    if (headings.empty()) {
+        menu->addAction(tr("No headings yet: # and a space makes one"))->setEnabled(false);
+        return;
+    }
+    auto* list = new QListWidget(menu);
+    list->setObjectName("headingChoice");
+    showHeadings(list, headings);
+    list->setFixedSize(fontMetrics().averageCharWidth() * 56, std::min(int(headings.size()), 16) * list->sizeHintForRow(0) + 4);
+    connect(list, &QListWidget::itemEntered, list, [list](QListWidgetItem* i) { list->setCurrentItem(i); });
+    for (auto signal : {&QListWidget::itemClicked, &QListWidget::itemActivated})
+        connect(list, signal, this, [this, menu, list, first](QListWidgetItem* i) {
+            list->blockSignals(true);  // (once: a click is both where one click opens things)
+            closeMenus(menu);
+            QTimer::singleShot(0, this, [this, words = i->text(), first] {
+                if (first)
+                    first();
+                referToHeading(words);
+                setFocus();
+            });
+        });
+    auto* action = new QWidgetAction(menu);
+    action->setDefaultWidget(list);
+    menu->addAction(action);
 }
 
 void NoteTextEdit::keyPressEvent(QKeyEvent* e)
@@ -1291,10 +1767,24 @@ void NoteTextEdit::keyPressEvent(QKeyEvent* e)
             edit->ensureCursorVisible();  // (laid out only now)
         }
     } endStep{this};
+    undoing_ = false;  // (of one before, that left the cursor where it was)
+    // back to where a link was followed from, and there again
+    if (followed_ && (e->modifiers() & ~Qt::KeypadModifier) == Qt::ControlModifier && (e->key() == Qt::Key_Left || e->key() == Qt::Key_Right)) {
+        if (const bool forward = e->key() == Qt::Key_Right; !(forward ? forward_ : back_).empty()) {
+            goBack(forward);
+            return;
+        }
+    }
+    if (e->key() != Qt::Key_Control && e->key() != Qt::Key_Shift && e->key() != Qt::Key_Meta && e->key() != Qt::Key_Alt)
+        followed_ = false;
     if (bool undo = e->matches(QKeySequence::Undo); undo || e->matches(QKeySequence::Redo)) {
         if (!isReadOnly() && !(undo ? document()->isUndoAvailable() : document()->isRedoAvailable()) && stepBeyond &&
             stepBeyond(undo))
             return;
+        if (!isReadOnly() && textCursor().hasSelection() && !runAtCursor()) {
+            undoSelected(undo);
+            return;
+        }
     }
     if (int zoom = zoomKey(e); zoom != -2) {
         zoomBy(zoom);
@@ -1303,7 +1793,7 @@ void NoteTextEdit::keyPressEvent(QKeyEvent* e)
     bool swallow = std::exchange(swallowDollar_, false);
     if (swallow && e->text() == "$")
         return;  // the second $ of a $$ that one $ already closed
-    if (resizeKey(e) || pictureKey(e) || rowKey(e) || captionKey(e))
+    if (resizeKey(e) || partsKey(e) || pictureKey(e) || rowKey(e) || captionKey(e))
         return;
     if (markdown_ && !isReadOnly() && e->key() == Qt::Key_Backspace && e->modifiers() == Qt::NoModifier) {
         auto cursor = textCursor();
@@ -1315,7 +1805,10 @@ void NoteTextEdit::keyPressEvent(QKeyEvent* e)
     }
     if (e->key() == Qt::Key_Y && e->modifiers() == Qt::ControlModifier) {
         commitMathEdits(true);
-        redo();
+        if (textCursor().hasSelection())
+            undoSelected(false);
+        else
+            redo();
         return;
     }
     if (int display = formulaKey(e); display >= 0) {
@@ -1328,6 +1821,9 @@ void NoteTextEdit::keyPressEvent(QKeyEvent* e)
     }
     if (!isReadOnly()) {
         if (auto run = runAtCursor()) {
+            if ((e->key() == Qt::Key_Return || e->key() == Qt::Key_Enter) && (e->modifiers() & Qt::ControlModifier) &&
+                nextAlignedLine())
+                return;
             auto cursor = textCursor();
             int closing = run->end - (run->display ? 2 : 1);
             bool leave = e->key() == Qt::Key_Escape ||
@@ -1366,13 +1862,43 @@ void NoteTextEdit::keyPressEvent(QKeyEvent* e)
         return;
     }
     if (!isReadOnly() && !runAtCursor()) {
+        if (auto c = textCursor(); deleteAtTable(c, e) || deleteFormula(c, e)) {
+            setTextCursor(c);
+            return;
+        }
         if (tableKey(e))
             return;
         if (markdown_ && (e->key() == Qt::Key_Return || e->key() == Qt::Key_Enter) && e->modifiers() == Qt::NoModifier &&
             convertTypedTable())
             return;
+        if ((e->key() == Qt::Key_Return || e->key() == Qt::Key_Enter) && !(e->modifiers() & ~Qt::KeypadModifier))
+            if (auto c = textCursor(); enterOnEmptyLine(c)) {
+                setTextCursor(c);
+                ensureCursorVisible();
+                return;
+            }
     }
     QTextEdit::keyPressEvent(e);
+    // (Qt gives the line begun after a heading the room that is around it)
+    if (!isReadOnly() && (e->key() == Qt::Key_Return || e->key() == Qt::Key_Enter)) {
+        auto here = textCursor().block();
+        for (auto block : {here.previous(), here}) {
+            auto bf = block.blockFormat();
+            const bool heading = bf.headingLevel() > 0;
+            // (nor is a line in the middle because the formula before it is)
+            const bool middle = block == here && here.length() <= 1 && (bf.alignment() & Qt::AlignHCenter) && isDisplayFormula(here.previous());
+            if (!block.isValid() || (!middle && bf.topMargin() == (heading ? kHeadingRoom : 0) && bf.bottomMargin() == (heading ? 2 : 0)))
+                continue;
+            if (middle)
+                bf.setAlignment(Qt::AlignLeft);
+            bf.setTopMargin(heading ? kHeadingRoom : 0);
+            bf.setBottomMargin(heading ? 2 : 0);
+            QTextCursor c(block);
+            c.joinPreviousEditBlock();
+            c.setBlockFormat(bf);
+            c.endEditBlock();
+        }
+    }
     switch (e->key()) {  // the cursor moved between the signs of an empty formula
     case Qt::Key_Left:
     case Qt::Key_Right:
@@ -1392,6 +1918,30 @@ void NoteTextEdit::keyPressEvent(QKeyEvent* e)
     else if (markdown_ && !e->text().isEmpty() && e->text()[0].isPrint() &&
              !(e->modifiers() & (Qt::ControlModifier | Qt::MetaModifier)) && !isReadOnly() && !runAtCursor())
         convertTypedMarkdown(e->text());  // typed text only: after Ctrl+Z the markup stays
+}
+
+// A colour taken back (or any format) that what is selected had got: it is selected still, to be given
+// another.
+void NoteTextEdit::undoSelected(bool undo)
+{
+    // (by numbers: a formula is another then, and a cursor at it closes)
+    const bool cells = textCursor().hasComplexSelection();
+    const int anchor = textCursor().anchor(), position = textCursor().position();
+    const auto text = document()->toRawText();
+    const int steps = document()->availableUndoSteps();
+    undo ? QTextEdit::undo() : QTextEdit::redo();
+    const int at = textCursor().position();
+    if (cells || at < std::min(anchor, position) || at > std::max(anchor, position) || document()->toRawText() != text)
+        return;
+    auto same = textCursor();
+    same.setPosition(anchor);
+    same.setPosition(position, QTextCursor::KeepAnchor);
+    setTextCursor(same);
+    const int now = document()->availableUndoSteps();
+    for (auto& colored : colored_)
+        if (undo ? colored.after == steps && colored.before == now : colored.before == steps && colored.after == now)
+            if (auto& parts = undo ? colored.were : colored.are; !parts.empty() && parts.front().at >= same.selectionStart() && parts.back().at < same.selectionEnd())
+                setFormulaParts(parts);
 }
 
 // Moves the cursor past a formula being edited, which renders it; after a display
@@ -1438,6 +1988,8 @@ int NoteTextEdit::formulaKey(const QKeyEvent* e) const
 // surrounding shortcut does not take it.
 bool NoteTextEdit::event(QEvent* e)
 {
+    if (e->type() == QEvent::Resize)
+        centre();  // (the margins first: the text is laid out once, not with the old ones as well)
     // A tooltip of the note's text (a title= in a synced note's HTML, a formula's source),
     // which comes here when the note itself has none to show: as it is. Qt showed it as rich
     // text, which reads the files its <img> tags name, not through this note's loadResource.
@@ -1449,6 +2001,17 @@ bool NoteTextEdit::event(QEvent* e)
         else
             QToolTip::showText(help->globalPos(), asPlainText(tip), this);
         return true;
+    }
+    // beside the lines of a wide window: as at the line's end, or its start
+    if (e->type() == QEvent::MouseButtonPress || e->type() == QEvent::MouseMove || e->type() == QEvent::MouseButtonRelease ||
+        e->type() == QEvent::MouseButtonDblClick) {
+        auto* m = static_cast<QMouseEvent*>(e);
+        QPointF at = viewport()->mapFrom(this, m->position());
+        at.setX(std::clamp<qreal>(at.x(), 0, viewport()->width() - 1));
+        QMouseEvent there(e->type(), at, m->globalPosition(), m->button(), m->buttons(), m->modifiers(), m->pointingDevice());
+        const bool done = viewportEvent(&there);
+        e->setAccepted(there.isAccepted());
+        return done;
     }
     if (e->type() == QEvent::ShortcutOverride) {
         auto* k = static_cast<QKeyEvent*>(e);
@@ -1474,16 +2037,144 @@ void NoteTextEdit::focusOutEvent(QFocusEvent* e)
     QTextEdit::focusOutEvent(e);
     viewport()->update();  // (no picture shown picked)
     pictureBarTimer_.start();
-    if (e->reason() != Qt::PopupFocusReason)
+    if (e->reason() != Qt::PopupFocusReason) {
+        mathPress_ = MathPress::None;
         commitMathEdits(true);
+    }
 }
 
 void NoteTextEdit::mousePressEvent(QMouseEvent* e)
 {
+    if (e->button() == Qt::BackButton || e->button() == Qt::ForwardButton) {
+        goBack(e->button() == Qt::ForwardButton);
+        return;
+    }
+    followed_ = false;
     pressPos_ = e->position().toPoint();
+    selecting_ = false;
     if (pictureMousePress(e))
         return;
-    QTextEdit::mousePressEvent(e);
+    pressAtFormula(e);
+    pressAtMath(e, [&] { QTextEdit::mousePressEvent(e); });
+    pressedAtFormula(e);
+}
+
+// --- the mouse while a formula's source is open ----------------------------------------------
+//
+// Nothing moves under the pointer while the button is down: the formula is drawn again when it is
+// let go. Drawn at the press, it moved what is under it, and the same click then ended on
+// something else: on the formula, which opened again, or at words up to which all was selected.
+// And a selection begun in the source ends in it, wherever the pointer is taken.
+
+// Its lines as they are seen, and what is beside those shorter than others: a click there puts
+// the cursor at the line's end. Beside its last line is after the formula.
+bool NoteTextEdit::onMathSource(const MathRun& run, const QPoint& pos) const
+{
+    const auto place = document()->documentLayout()->blockBoundingRect(document()->findBlock(run.start));
+    const QPointF at = QPointF(pos) + QPointF(horizontalScrollBar()->value(), verticalScrollBar()->value());
+    QRectF all;
+    for (auto& mark : noteMarks(document(), place.top(), place.bottom())) {
+        if (mark.kind != NoteMark::FormulaSource)
+            continue;
+        if (mark.rect.adjusted(0, -2, 0, 2).contains(at))
+            return true;
+        all |= mark.rect;
+    }
+    const int hit = cursorForPosition(pos).position();
+    return hit > run.start && hit < run.end && all.adjusted(-6, -2, 6, 2).contains(at);
+}
+
+void NoteTextEdit::pressAtMath(QMouseEvent* e, const std::function<void()>& press)
+{
+    releaseAtMath();  // (one not let go here: what was selected was dragged away)
+    undoing_ = false;
+    const auto run = e->button() == Qt::LeftButton && !isReadOnly() ? runAtCursor() : std::nullopt;
+    if (!run) {
+        press();
+        return;
+    }
+    const auto pos = e->position().toPoint();
+    pressedRun_ = *run;
+    if (preview_->isVisible() && preview_->geometry().contains(pos)) {
+        mathPress_ = MathPress::Preview;  // (not on what it hides)
+        return;
+    }
+    mathPress_ = MathPress::Beside;
+    press();
+    for (auto& r : mathRuns(document()->findBlock(run->start)))
+        if (r.start == run->start)
+            pressedRun_ = r;  // (an input method's text was written at the press)
+    const int anchor = textCursor().anchor();
+    const bool extended = e->modifiers() & Qt::ShiftModifier && anchor > pressedRun_.start && anchor < pressedRun_.end;
+    if (extended || onMathSource(pressedRun_, pos)) {
+        mathPress_ = MathPress::Source;
+        keepInSource();
+    }
+}
+
+// The cursor, and what is selected, between the signs of the source pressed on
+void NoteTextEdit::keepInSource()
+{
+    const auto run = pressedRun_;
+    QTextCursor source(document());
+    source.setPosition(run.start);
+    source.setPosition(run.end, QTextCursor::KeepAnchor);
+    const QString text = source.selectedText();
+    const int signs = run.display ? 2 : 1;
+    int before = 0, after = 0;
+    while (before < signs && before < text.size() && text[before] == '$')
+        ++before;
+    while (after < signs && after < text.size() - before && text[text.size() - 1 - after] == '$')
+        ++after;
+    const int from = run.start + std::max(1, before), to = std::max(from, run.end - std::max(1, after));
+    auto cursor = textCursor();
+    const int anchor = std::clamp(cursor.anchor(), from, to), at = std::clamp(cursor.position(), from, to);
+    if (anchor == cursor.anchor() && at == cursor.position())
+        return;
+    cursor.setPosition(anchor);
+    cursor.setPosition(at, QTextCursor::KeepAnchor);
+    setTextCursor(cursor);
+}
+
+void NoteTextEdit::releaseAtMath()
+{
+    if (mathPress_ == MathPress::None)
+        return;
+    if (mathPress_ == MathPress::Source) {
+        mathPress_ = MathPress::None;
+        if (runAtCursor())
+            updateMathPreview();
+        else
+            cursorMoved();
+        return;
+    }
+    // Done with the formula: what is selected goes from where it was pressed to where it was let
+    // go; ending in the source, with all of the formula
+    const int start = pressedRun_.start, end = pressedRun_.end;
+    auto cursor = textCursor();
+    int anchor = cursor.anchor(), at = cursor.position();
+    if (mathPress_ == MathPress::Preview)
+        anchor = at = end;
+    auto within = [&](int p) { return p > start && p < end; };
+    if (within(at))
+        at = anchor >= end ? start : end;
+    if (within(anchor))
+        anchor = at <= start ? start : end;
+    cursor.setPosition(at);
+    setTextCursor(cursor);
+    mathPress_ = MathPress::None;
+    const bool one = mathRuns().size() == 1;
+    const int length = document()->characterCount();
+    commitMathEdits(true);
+    if (anchor != at && one) {
+        const int now = document()->characterCount();
+        auto moved = [&](int p) { return std::clamp(p <= start ? p : p + now - length, 0, now - 1); };
+        cursor = textCursor();
+        cursor.setPosition(moved(anchor));
+        cursor.setPosition(moved(at), QTextCursor::KeepAnchor);
+        setTextCursor(cursor);
+    }
+    cursorMoved();
 }
 
 void NoteTextEdit::contextMenuEvent(QContextMenuEvent* e)
@@ -1491,6 +2182,10 @@ void NoteTextEdit::contextMenuEvent(QContextMenuEvent* e)
     std::unique_ptr<QMenu> menu(createStandardContextMenu(e->pos()));
     for (auto* a : menu->actions()) {  // Undo and Redo: a change made elsewhere too
         bool undo = a->objectName() == "edit-undo";
+        if ((undo || a->objectName() == "edit-redo") && !isReadOnly() && a->isEnabled() && textCursor().hasSelection() && !runAtCursor()) {
+            a->disconnect(SIGNAL(triggered(bool)));
+            connect(a, &QAction::triggered, this, [this, undo] { undoSelected(undo); });
+        }
         if ((undo || a->objectName() == "edit-redo") && !isReadOnly() && !a->isEnabled() && canStepBeyond &&
             canStepBeyond(undo)) {
             a->setEnabled(true);
@@ -1500,11 +2195,31 @@ void NoteTextEdit::contextMenuEvent(QContextMenuEvent* e)
             });
         }
     }
+    const auto parts = formulaParts();
+    if (!parts.empty() && !isReadOnly())
+        for (auto* a : menu->actions())  // (Qt's would take the whole formulas)
+            if (const bool cut = a->objectName() == "edit-cut"; cut || a->objectName() == "edit-delete") {
+                a->disconnect(SIGNAL(triggered(bool)));
+                connect(a, &QAction::triggered, this, [this, cut] {
+                    if (cut)
+                        copy();
+                    removeFormulaParts();
+                });
+            }
     auto math = mathAt(e->pos());
     auto* first = menu->actions().isEmpty() ? nullptr : menu->actions().first();
+    if (canGoBack()) {
+        auto* back = new QAction(tr("Back to Where the Link Was") + "\t" + QKeySequence(Qt::CTRL | Qt::Key_Left).toString(QKeySequence::NativeText), menu.get());
+        connect(back, &QAction::triggered, this, [this] { goBack(); });
+        menu->insertAction(first, back);
+        menu->insertSeparator(first);
+    }
     if (!math.isNull()) {
         QString latex;
         parseMathResourceName(math.charFormat().toImageFormat().name(), &latex, nullptr);
+        for (auto& one : parts)
+            if (one.at == math.selectionStart())
+                latex = MathParts(latex).copied(one.part);  // (what is selected of it)
         auto* editAct = new QAction(tr("Edit Formula"), menu.get());
         connect(editAct, &QAction::triggered, this, [this, math] { editMathInPlace(math); });
         auto* dialogAct = new QAction(tr("Formula Editor…"), menu.get());
@@ -1513,12 +2228,33 @@ void NoteTextEdit::contextMenuEvent(QContextMenuEvent* e)
         connect(copyAct, &QAction::triggered, this, [latex] { QApplication::clipboard()->setText(latex); });
         for (auto* a : {editAct, dialogAct, copyAct})
             menu->insertAction(first, a);
+        QString whole;
+        bool display = false;
+        if (parseMathResourceName(math.charFormat().toImageFormat().name(), &whole, &display) && canHaveNumber(math.block()) && !isReadOnly()) {
+            auto* number = new QAction(tr("Number"), menu.get());
+            number->setCheckable(true);
+            number->setChecked(readFormulaTag(ss(whole)).tagged);
+            connect(number, &QAction::triggered, this, [this, at = math.selectionStart()](bool on) { numberFormula(at, on); });
+            menu->insertAction(first, number);
+            auto* reference = new QAction(tr("Copy Reference"), menu.get());
+            connect(reference, &QAction::triggered, this, [this, math] { copyReference(committed(math).selectionStart()); });
+            menu->insertAction(first, reference);
+        }
         menu->insertSeparator(first);
     }
     if (!isReadOnly()) {
         menu->addSeparator();
         menu->addAction(tr("Insert Inline Formula"), this, [this] { insertMath(false); });
         menu->addAction(tr("Insert Display Formula"), this, [this] { insertMath(true); });
+        // (where the click was, unless it was on what is selected: the text cursor may be far away)
+        auto here = [this, clicked = cursorForPosition(e->pos())] {
+            if (const auto c = textCursor(); !(c.hasSelection() && clicked.position() >= c.selectionStart() && clicked.position() <= c.selectionEnd()) && !runAtCursor())
+                setTextCursor(clicked);
+        };
+        auto* refer = menu->addMenu(tr("Refer to a Formula"));
+        connect(refer, &QMenu::aboutToShow, this, [this, refer, here] { fillFormulas(refer, here); });
+        auto* headings = menu->addMenu(tr("Link to a Heading"));
+        connect(headings, &QMenu::aboutToShow, this, [this, headings, here] { fillHeadings(headings, here); });
         auto at = cursorForPosition(e->pos());
         if (auto* table = at.currentTable()) {
             auto* t = menu->addMenu(tr("Table"));
@@ -1575,6 +2311,53 @@ QMimeData* NoteTextEdit::createMimeDataFromSelection() const
     }
     QTextDocument copy;
     QTextCursor(&copy).insertFragment(cursor.selection());
+    // Out of a list, Qt puts an empty line before it. What is of one line is words, not an item of a
+    // list: pasted, it stays in the line.
+    QTextCursor from(document()), to(document());
+    from.setPosition(cursor.selectionStart());
+    to.setPosition(cursor.selectionEnd());
+    const bool emptyFirst = !cursor.hasComplexSelection() && copy.blockCount() > 1 && copy.begin().length() <= 1 && !from.atBlockEnd() &&
+                            from.block().textList();
+    if (emptyFirst && from.block() == to.block()) {
+        QTextCursor c(&copy);
+        c.movePosition(QTextCursor::NextBlock, QTextCursor::KeepAnchor);
+        c.removeSelectedText();
+        if (auto* list = c.currentList())
+            list->remove(c.block());
+        c.setBlockFormat(QTextBlockFormat());
+    }
+    // of a formula selected in part, that part: in the line, unless it is lines itself
+    const auto parts = formulaParts();
+    const bool alone = cursor.selectionEnd() - cursor.selectionStart() == 1;
+    // (the first thing there or the last, wherever that is: out of a list, an empty line is before it)
+    std::vector<int> things;
+    if (!parts.empty())
+        for (int i = 0; i < copy.characterCount(); ++i)
+            if (copy.characterAt(i) == QChar::ObjectReplacementCharacter)
+                things.push_back(i);
+    for (auto& part : parts) {
+        if (things.empty())
+            break;
+        QTextCursor sign(&copy);
+        sign.setPosition(part.at == cursor.selectionStart() ? things.front() : things.back());
+        sign.movePosition(QTextCursor::NextCharacter, QTextCursor::KeepAnchor);
+        QString latex;
+        bool display = false;
+        QTextCursor there(document());
+        there.setPosition(part.at + 1);
+        if (sign.charFormat().toImageFormat().name() != there.charFormat().toImageFormat().name() ||
+            !parseMathResourceName(sign.charFormat().toImageFormat().name(), &latex, &display))
+            continue;
+        bool lines = false;
+        const auto copied = MathParts(latex).copied(part.part, &lines);
+        sign.insertImage(mathFormat(copied, lines || (display && !alone), sign.charFormat()));
+    }
+    if (alone && !parts.empty() && !things.empty())  // (not in the middle of a line, as a formula by itself is)
+        if (const auto block = copy.findBlock(things.front()); block.blockFormat().alignment() & Qt::AlignHCenter) {
+            auto f = block.blockFormat();
+            f.setAlignment(Qt::AlignLeft);
+            QTextCursor(block).setBlockFormat(f);
+        }
     markForCopy(&copy);
     data->setData(kNoteFragmentMime, QTextDocumentFragment(&copy).toHtml().toUtf8());
     if (cursor.hasComplexSelection() && cursor.currentTable()) {
@@ -1632,13 +2415,15 @@ QMimeData* NoteTextEdit::createMimeDataFromSelection() const
         return rows;
     };
     QStringList lines;
-    bool fromStart = cursor.selectionStart() == document()->findBlock(cursor.selectionStart()).position();
+    bool fromStart = from.atBlockStart();
     for (auto it = copy.rootFrame()->begin(); !it.atEnd(); ++it, fromStart = true) {
         if (auto* table = qobject_cast<QTextTable*>(it.currentFrame()))
             lines << tableLines(table);
         else if (it.currentBlock().isValid())
             lines << lineOf(it.currentBlock(), fromStart).replace(QChar::LineSeparator, '\n');
     }
+    if (emptyFirst && from.block() != to.block() && !lines.isEmpty() && lines.front().isEmpty())
+        lines.removeFirst();
     data->setText(lines.join('\n'));
     // a whole page that says its encoding: macOS (Notes, TextEdit) reads HTML that does not
     // as Latin-1, and Chinese became "ä¸­æ–‡"
@@ -1672,6 +2457,12 @@ bool NoteTextEdit::canInsertFromMimeData(const QMimeData* source) const
 
 void NoteTextEdit::insertFromMimeData(const QMimeData* source)
 {
+    if (!isReadOnly() && !formulaParts().empty()) {  // (in place of what is selected of them)
+        if (insideFormula() && source->hasText())
+            openFormulaPart();
+        else
+            removeFormulaParts();
+    }
     // Into a formula being typed, text is its LaTeX (without $ signs of its own); into an
     // empty one, just opened with $$, the formula is done at once. Pictures are not: put after
     // it (placePictures), with what came with them.
@@ -1741,6 +2532,7 @@ void NoteTextEdit::insertFromMimeData(const QMimeData* source)
     QTextDocument copied;
     if (fromNote) {
         copied.setHtml(QString::fromUtf8(source->data(kNoteFragmentMime)));
+        dropKnownNames(&copied, document());
         readCopy(&copied);  // (marked when copied: see createMimeDataFromSelection, markForCopy)
         adoptPictures(&copied, source);
         if (copied.blockCount() == 1 && !pictureRow(copied.begin()).empty()) {
@@ -1762,9 +2554,6 @@ void NoteTextEdit::insertFromMimeData(const QMimeData* source)
     bool made = caretForText();
     UndoStep step(this, made);
     CaptionKept caption(this);
-    static const QRegularExpression markdownRe(
-        R"(^(#{1,6} |\s*[-*+] |\s*\d+[.)] |> |```)|^ {0,3}\|? *:?-+:? *\|[ :|-]*$|\*\*[^*\n]+\*\*|__[^_\n]+__|`[^`\n]+`|\[[^\]\n]+\]\([^)\s]+\))",
-        QRegularExpression::MultilineOption);
     // a link to something in a library alone (as ournotes-cli link prints it): its words, linked
     if (auto text = source->text().trimmed();
         !fromNote && !source->hasHtml() && describeLink && text.startsWith(kItemLinkPrefix.data(), Qt::CaseInsensitive) &&
@@ -1775,7 +2564,7 @@ void NoteTextEdit::insertFromMimeData(const QMimeData* source)
         }
     }
     // Markdown, or text with LaTeX in it: formulas, formatting and lines as such
-    bool markdown = markdown_ && markdownRe.match(source->text()).hasMatch();
+    bool markdown = markdown_ && looksLikeMarkdown(source->text());
     if (!fromNote && !source->hasHtml() && source->hasText() && !markdown &&
         latexInText().match(source->text()).hasMatch()) {
         insertTextWithFormulas(source->text());
@@ -1783,7 +2572,7 @@ void NoteTextEdit::insertFromMimeData(const QMimeData* source)
     }
     if (!fromNote && !source->hasHtml() && source->hasText() && markdown) {
         QTextDocument pasted;
-        textDocument(source->text(), markdown, &pasted);
+        readText(source->text(), markdown, &pasted);
         noParagraphSpacing(&pasted);
         auto cursor = textCursor();
         bool emptyLine = cursor.block().length() <= 1;
@@ -1903,24 +2692,60 @@ void NoteTextEdit::insertFromMimeData(const QMimeData* source)
 
 void NoteTextEdit::mouseReleaseEvent(QMouseEvent* e)
 {
-    if (pictureMouseRelease(e))
+    struct Then {
+        NoteTextEdit* edit;
+        ~Then() { edit->finishLine(); }
+    } then{this};
+    if (pictureMouseRelease(e)) {
+        releaseAtMath();
         return;
+    }
+    if (mathPress_ == MathPress::Preview) {
+        releaseAtMath();
+        return;
+    }
     auto href = anchorAt(e->pos());
     if (!href.isEmpty() && (e->modifiers() & Qt::ControlModifier || isReadOnly())) {
-        QDesktopServices::openUrl(QUrl(href));
+        releaseAtMath();
+        openLink(href);
         return;
     }
     // a link to something in a library: a click opens it (not one ending a selection)
     if (href.startsWith(kItemLinkPrefix.data(), Qt::CaseInsensitive) && e->button() == Qt::LeftButton &&
         !(e->modifiers() & Qt::ShiftModifier) && (e->position().toPoint() - pressPos_).manhattanLength() < 4) {
         QTextEdit::mouseReleaseEvent(e);
-        QTimer::singleShot(0, this, [href] { QDesktopServices::openUrl(QUrl(href)); });  // (once this click is done)
+        releaseAtMath();
+        QTimer::singleShot(0, this, [this, href] { openLink(href); });  // (once this click is done)
         return;
     }
+    // a click (not a drag) on a formula opens it for editing right here: on one that was there
+    // when the button went down, not on the one that this click has just closed
+    selectTo(e->position().toPoint());
+    const bool dragged = std::exchange(selecting_, false) && selectedFar_ && e->button() == Qt::LeftButton;
+    // (in one formula, passing nothing of it: a click whose hand slipped)
+    const bool slipped = dragged && partsFrom_ && partsTo_ && partsFrom_->position() == partsTo_->position();
+    const bool click = e->button() == Qt::LeftButton && mathPress_ != MathPress::Source && !(dragged && textCursor().hasSelection()) &&
+                       (slipped || (e->position().toPoint() - pressPos_).manhattanLength() < 4);
+    auto math = click ? mathAt(e->position().toPoint()) : QTextCursor();
     QTextEdit::mouseReleaseEvent(e);
-    // a click (not a drag) on a formula opens it for editing right here
-    if (e->button() == Qt::LeftButton && (e->position().toPoint() - pressPos_).manhattanLength() < 4) {
-        auto math = mathAt(e->position().toPoint());
+    const bool another = mathPress_ == MathPress::Beside;
+    // (formulas after the one that is done now are not where they were)
+    int clicked = math.isNull() ? -1 : math.selectionStart();
+    const int start = pressedRun_.start, length = document()->characterCount();
+    releaseAtMath();
+    if (another) {
+        const int longer = document()->characterCount() - length;
+        for (int* at : {&clicked, partsFrom_ ? &partsFrom_->at : nullptr, partsTo_ ? &partsTo_->at : nullptr})
+            if (at && *at >= start)
+                *at += longer;
+        if (clicked >= 0) {
+            math.setPosition(std::clamp(clicked, 0, document()->characterCount() - 1));
+            math.movePosition(QTextCursor::NextCharacter, QTextCursor::KeepAnchor);
+        }
+    }
+    if (another && dragged && textCursor().hasSelection())
+        selectParts();
+    if (click) {
         if (!math.isNull())
             editMathInPlace(math);
         else
@@ -1946,23 +2771,55 @@ void NoteTextEdit::mouseMoveEvent(QMouseEvent* e)
 {
     if (pictureMouseMove(e))
         return;
+    if (!(e->buttons() & Qt::LeftButton))
+        releaseAtMath();  // (let go elsewhere)
+    if (mathPress_ == MathPress::Preview)
+        return;
     auto href = anchorAt(e->pos());
     bool reference = href.startsWith(kItemLinkPrefix.data(), Qt::CaseInsensitive);
     bool overLink = !href.isEmpty() && (e->modifiers() & Qt::ControlModifier || reference);
-    bool overMath = !isReadOnly() && !mathAt(e->pos()).isNull();
+    const bool overPreview = preview_->isVisible() && preview_->geometry().contains(e->position().toPoint());
+    bool overMath = !isReadOnly() && !overPreview && mathPress_ == MathPress::None && !(e->buttons() & Qt::LeftButton) &&
+                    !mathAt(e->pos()).isNull();
     viewport()->setCursor(overLink || overMath ? Qt::PointingHandCursor : Qt::IBeamCursor);
     if (overMath) {
-        viewport()->setToolTip(tr("Click to edit the formula"));
+        viewport()->setToolTip(tr("Click to edit the formula, drag to select some of it"));
     } else if (reference) {
-        auto opens = describeLink ? describeLink(href).second : QString();
-        viewport()->setToolTip(opens.isEmpty() ? tr("Not in your libraries") : asPlainText(tr("Click to open %1").arg(opens)));
+        if (isPlaceHere(document(), href)) {
+            viewport()->setToolTip(placeOfLink(document(), href) < 0 ? tr("Not in the note any more") : tr("Click to go there (%1 leads back)").arg(QKeySequence(Qt::CTRL | Qt::Key_Left).toString(QKeySequence::NativeText)));
+        } else {
+            auto opens = describeLink ? describeLink(href).second : QString();
+            viewport()->setToolTip(opens.isEmpty() ? tr("Not in your libraries") : asPlainText(tr("Click to open %1").arg(opens)));
+        }
     } else {
         viewport()->setToolTip({});
     }
     QTextEdit::mouseMoveEvent(e);
+    if (e->buttons() & Qt::LeftButton)
+        selectTo(e->position().toPoint());
 }
 
 // --- NoteEditor ---------------------------------------------------------------------------
+
+namespace {
+
+class Hairline : public QWidget {
+public:
+    explicit Hairline(QWidget* parent) : QWidget(parent) { setFixedHeight(1); }
+
+protected:
+    void paintEvent(QPaintEvent*) override { QPainter(this).fillRect(rect(), colors().border); }
+};
+
+} // namespace
+
+static void saveConfig()
+{
+    try {
+        AppContext::get().config().save();
+    } catch (const std::exception&) {
+    }
+}
 
 NoteEditor::NoteEditor(QWidget* parent) : QWidget(parent)
 {
@@ -2004,7 +2861,7 @@ NoteEditor::NoteEditor(QWidget* parent) : QWidget(parent)
                 QDesktopServices::openUrl(QUrl::fromLocalFile(qpath(path)));
         }
     };
-    edit_->describeLink = [](const QString& url) -> std::pair<QString, QString> {
+    edit_->describeLink = [this](const QString& url) -> std::pair<QString, QString> {
         auto& lib = AppContext::get().library();
         auto link = parseItemLink(ss(url));
         auto target = link ? linkTarget(lib, *link) : std::nullopt;
@@ -2013,6 +2870,8 @@ NoteEditor::NoteEditor(QWidget* parent) : QWidget(parent)
         try {
             int64_t id = target->libraryId;
             bool annotation = !link->annotation.empty() && lib.item(id, link->annotation);
+            if (const auto words = wordsOfPlace(edit_->document(), url); !words.isEmpty())  // (a formula, a heading of a note)
+                return {words, tr("%1 in “%2”").arg(words, qs(noteTitle(jstr(target->item, "note"))))};
             auto ref = referenceTo(lib, id, annotation ? link->annotation : link->key, link->page, {}, link->rect);
             // what it opens: a note by its title, a PDF (an annotation in it) by its item's
             auto titled = target->item;
@@ -2039,137 +2898,58 @@ NoteEditor::NoteEditor(QWidget* parent) : QWidget(parent)
             toggleQuote();
         updateToolbar();
     };
-    edit_->document()->setDocumentMargin(10);
+    edit_->document()->setDocumentMargin(14);
     edit_->document()->setDefaultStyleSheet(noteStyleSheet());
     layout->addWidget(toolbar_);
-    layout->addWidget(edit_, 1);
+    layout->addWidget(new Hairline(this));
+    // (the outline as it is with the width there is now, before the note gets the rest: set after
+    // it, as the editor is resized, all of the text was laid out twice)
+    struct Row : QHBoxLayout {
+        std::function<bool(int)> before;  // (true: something changed)
+        void setGeometry(const QRect& r) override
+        {
+            if (before(r.width()))
+                invalidate();
+            QHBoxLayout::setGeometry(r);
+        }
+    };
+    auto* row = new Row;
+    row->before = [this](int width) { return fitOutline(width); };
+    row->setSpacing(0);
+    outline_ = new NoteOutline(edit_, this);
+    outline_->hide();
+    row->addWidget(outline_);
+    row->addWidget(edit_, 1);
+    layout->addLayout(row, 1);
+    connect(outline_, &NoteOutline::headingsChanged, this, &NoteEditor::showOutline);
     buildFindBar();
     layout->addWidget(findBar_);
     edit_->findRequested = [this] { openFind(); };
 
-    blockStyle_ = new QComboBox(this);
-    blockStyle_->addItems({tr("Paragraph"), tr("Heading 1"), tr("Heading 2"), tr("Heading 3")});
-    blockStyle_->setFocusPolicy(Qt::NoFocus);
-    connect(blockStyle_, &QComboBox::activated, this, [this](int i) { setHeading(i); });
-    toolbar_->addWidget(blockStyle_);
-
-    auto fmtAction = [this](const QString& text, const QString& tip, QKeySequence key, auto apply) {
-        auto* a = toolbar_->addAction(text);
-        a->setToolTip(key.isEmpty() ? tip : tip + " (" + key.toString(QKeySequence::NativeText) + ")");
-        a->setCheckable(true);
-        a->setShortcut(key);
-        a->setShortcutContext(Qt::WidgetWithChildrenShortcut);
-        addAction(a);  // its shortcut works in the text too, not just on the toolbar
-        connect(a, &QAction::triggered, this, [this, apply](bool on) {
-            if (edit_->isReadOnly())
-                return;
-            QTextCharFormat f;
-            apply(f, on);
-            edit_->mergeCurrentCharFormat(f);
-        });
-        return a;
-    };
-    boldAct_ = fmtAction("B", tr("Bold"), QKeySequence::Bold,
-                         [](QTextCharFormat& f, bool on) { f.setFontWeight(on ? QFont::Bold : QFont::Normal); });
-    italicAct_ = fmtAction("I", tr("Italic"), QKeySequence::Italic, [](QTextCharFormat& f, bool on) { f.setFontItalic(on); });
-    underlineAct_ = fmtAction("U", tr("Underline"), QKeySequence::Underline,
-                              [](QTextCharFormat& f, bool on) { f.setFontUnderline(on); });
-    strikeAct_ = fmtAction("S", tr("Strikethrough"), QKeySequence(),
-                           [](QTextCharFormat& f, bool on) { f.setFontStrikeOut(on); });
-    for (auto* a : {boldAct_, italicAct_, underlineAct_, strikeAct_}) {
-        QFont f = toolbar_->font();
-        if (a == boldAct_)
-            f.setBold(true);
-        if (a == italicAct_)
-            f.setItalic(true);
-        if (a == underlineAct_)
-            f.setUnderline(true);
-        if (a == strikeAct_)
-            f.setStrikeOut(true);
-        a->setFont(f);
-    }
-    toolbar_->addSeparator();
-    toolbar_->addAction("•", this, [this] { toggleList(false); })->setToolTip(tr("Bulleted list"));
-    toolbar_->addAction("1.", this, [this] { toggleList(true); })->setToolTip(tr("Numbered list"));
-    toolbar_->addAction("❝", this, [this] { toggleQuote(); })->setToolTip(tr("Block quote"));
-    toolbar_->addAction(tr("Link"), this, [this] { insertLink(); })->setToolTip(tr("Insert link (Ctrl+K)"));
-    auto* mathBtn = new QToolButton(this);
-    mathBtn->setText(QString::fromUtf8("\u2211"));
-    mathBtn->setToolTip(tr("Insert formula: Ctrl+M inline, Ctrl+Shift+M display; or type $…$ / $$…$$"));
-    mathBtn->setPopupMode(QToolButton::InstantPopup);
-    mathBtn->setAutoRaise(true);
-    auto* mathMenu = new QMenu(mathBtn);
-    mathMenu->addAction(tr("Inline Formula ($…$)"), this, [this] { edit_->insertMath(false); });
-    mathMenu->addAction(tr("Display Formula ($$…$$)"), this, [this] { edit_->insertMath(true); });
-    mathBtn->setMenu(mathMenu);
-    toolbar_->addWidget(mathBtn);
-    for (auto [key, display] : {std::pair{"Ctrl+M", false}, std::pair{"Ctrl+Shift+M", true}}) {
-        auto* a = new QAction(this);
-        a->setShortcut(QKeySequence(key));
-        a->setShortcutContext(Qt::WidgetWithChildrenShortcut);
-        connect(a, &QAction::triggered, this, [this, display = display] { edit_->insertMath(display); });
-        addAction(a);
-    }
-    auto* link = new QAction(this);
-    link->setShortcut(QKeySequence("Ctrl+K"));
-    link->setShortcutContext(Qt::WidgetWithChildrenShortcut);
-    connect(link, &QAction::triggered, this, [this] { insertLink(); });
-    addAction(link);
-
-    auto* colorBtn = new QToolButton(this);
-    colorBtn->setText("A");
-    colorBtn->setToolTip(tr("Text and highlight colour"));
-    colorBtn->setPopupMode(QToolButton::InstantPopup);
-    colorBtn->setAutoRaise(true);
-    auto* colorMenu = new QMenu(colorBtn);
-    for (auto& c : schema::kAnnotationColors) {
-        colorMenu->addAction(colorIcon(c.hex), tr("Text: %1").arg(c.name), this,
-                             [this, hex = QString(c.hex)] { setTextColor(QColor(hex), false); });
-    }
-    colorMenu->addSeparator();
-    for (auto& c : schema::kAnnotationColors) {
-        QColor bg(c.hex);
-        bg.setAlphaF(0.5);
-        colorMenu->addAction(colorIcon(c.hex, 14, false), tr("Highlight: %1").arg(c.name), this,
-                             [this, hex = QString(c.hex)] { setTextColor(QColor(hex), true); });
-    }
-    colorMenu->addSeparator();
-    colorMenu->addAction(tr("Clear formatting"), this, [this] {
-        auto cursor = edit_->textCursor();
-        cursor.setCharFormat(QTextCharFormat());
-        edit_->setTextCursor(cursor);
-    });
-    colorBtn->setMenu(colorMenu);
-    toolbar_->addWidget(colorBtn);
-
-    // text size of this view of the note
-    toolbar_->addSeparator();
-    auto zoomButton = [this](const QString& text, const QString& tip) {
-        auto* b = new QToolButton(this);
-        b->setText(text);
-        b->setToolTip(tip);
-        b->setAutoRaise(true);
-        b->setFocusPolicy(Qt::NoFocus);
-        toolbar_->addWidget(b);
-        return b;
-    };
-    connect(zoomButton(QString::fromUtf8("\u2212"), tr("Smaller text (Ctrl+-)")), &QToolButton::clicked, this,
-            [this] { zoomBy(-1); });
-    zoomButton_ = zoomButton({}, tr("Text size; click for the default from the preferences (Ctrl+0)"));
-    zoomButton_->setObjectName("noteZoom");
-    connect(zoomButton_, &QToolButton::clicked, this, [this] { zoomBy(0); });
-    connect(zoomButton("+", tr("Larger text (Ctrl+=)")), &QToolButton::clicked, this, [this] { zoomBy(1); });
+    buildToolbar();
     edit_->zoomBy = [this](int steps) { zoomBy(steps); };
     baseFont_ = edit_->font();
     defaultZoom_ = defaultZoom();
     setZoom(defaultZoom_);
     connect(&AppContext::get(), &AppContext::appearanceChanged, this, [this] {
-        if (int d = defaultZoom(); d != defaultZoom_) {  // the default was changed: every note follows
+        if (int d = defaultZoom(); d != defaultZoom_) {  // the default was changed: every note without a size of its own follows
             defaultZoom_ = d;
-            setZoom(d);
+            if (!zoomOf(key_))
+                setZoom(d);
         }
     });
 
+    zoomTimer_.setSingleShot(true);
+    zoomTimer_.setInterval(700);
+    connect(&zoomTimer_, &QTimer::timeout, this, [] { saveConfig(); });
+    placeTimer_.setSingleShot(true);
+    placeTimer_.setInterval(1500);  // (as a PDF's page)
+    connect(&placeTimer_, &QTimer::timeout, this, &NoteEditor::keepPlace);
+    connect(edit_->verticalScrollBar(), &QScrollBar::valueChanged, this, [this] {
+        if (!edit_->isStaying())
+            moved();
+    });
+    edit_->wentTo = [this] { moved(); };
     saveTimer_.setSingleShot(true);
     saveTimer_.setInterval(700);
     connect(&saveTimer_, &QTimer::timeout, this, &NoteEditor::save);
@@ -2201,13 +2981,322 @@ NoteEditor::NoteEditor(QWidget* parent) : QWidget(parent)
     setEnabled(false);
 }
 
-NoteEditor::~NoteEditor() { flush(); }
+NoteEditor::~NoteEditor()
+{
+    flush();
+    // (closed as a window, its text loses the focus only now: a formula under edit is drawn then,
+    // and what is told of it would be in parts of this that are gone)
+    disconnect(edit_, nullptr, this, nullptr);
+    disconnect(edit_->document(), nullptr, this, nullptr);
+}
+
+// --- the toolbar ------------------------------------------------------------------------
+
+namespace {
+
+// How many columns and rows a new table has: the squares from the first one to the pointer
+class TableSquares : public QWidget {
+public:
+    std::function<void(int columns, int rows)> chosen;
+    explicit TableSquares(QWidget* parent) : QWidget(parent)
+    {
+        setMouseTracking(true);
+        setObjectName("tableSquares");
+        setAccessibleName(QObject::tr("Size of the table"));
+    }
+    QSize sizeHint() const override { return {kSide * kColumns + 2 * kRound, kSide * kRows + 2 * kRound + fontMetrics().height() + 4}; }
+
+protected:
+    static constexpr int kColumns = 7, kRows = 6, kSide = 22, kRound = 8;
+    void paintEvent(QPaintEvent*) override
+    {
+        QPainter p(this);
+        p.setRenderHint(QPainter::Antialiasing);
+        auto& c = colors();
+        for (int r = 0; r < kRows; ++r)
+            for (int k = 0; k < kColumns; ++k) {
+                const bool on = k < at_.x() && r < at_.y();
+                p.setPen(on ? c.accent : c.border);
+                p.setBrush(on ? c.tint : QColor(Qt::transparent));
+                p.drawRoundedRect(QRectF(kRound + k * kSide + 2.5, kRound + r * kSide + 2.5, kSide - 5, kSide - 5), 3, 3);
+            }
+        p.setPen(c.soft);
+        p.drawText(QRect(0, kRound + kRows * kSide, width(), height() - kRound - kRows * kSide), Qt::AlignCenter,
+                   at_.isNull() ? QObject::tr("Table") : QString::fromUtf8("%1 \u00d7 %2").arg(at_.x()).arg(at_.y()));
+    }
+    void mouseMoveEvent(QMouseEvent* e) override
+    {
+        const QPoint at(std::clamp((e->pos().x() - kRound) / kSide + 1, 1, kColumns), std::clamp((e->pos().y() - kRound) / kSide + 1, 1, kRows));
+        if (std::exchange(at_, at) != at)
+            update();
+    }
+    void leaveEvent(QEvent*) override
+    {
+        at_ = {};
+        update();
+    }
+    void mouseReleaseEvent(QMouseEvent* e) override
+    {
+        mouseMoveEvent(e);
+        if (chosen)
+            chosen(at_.x(), at_.y());
+    }
+
+private:
+    QPoint at_;
+};
+
+} // namespace
+
+void NoteEditor::buildToolbar()
+{
+    toolbar_->setObjectName("noteToolbar");
+    blockStyle_ = new QComboBox(this);
+    blockStyle_->addItems({tr("Paragraph"), tr("Heading 1"), tr("Heading 2"), tr("Heading 3")});
+    blockStyle_->setToolTip(tr("What the paragraph is (or type #, ##, ### and a space)"));
+    blockStyle_->setFocusPolicy(Qt::NoFocus);
+    connect(blockStyle_, &QComboBox::activated, this, [this](int i) { setHeading(i); });
+    toolbar_->addWidget(blockStyle_);
+
+    auto shortcutTip = [](const QString& tip, const QKeySequence& key) {
+        return key.isEmpty() ? tip : tip + " (" + key.toString(QKeySequence::NativeText) + ")";
+    };
+    // (its shortcut works in the text too, not just on the toolbar)
+    auto action = [&](const char* glyph, const QString& name, const QKeySequence& key, bool checkable, auto done) {
+        auto* a = new QAction(glyphIcon(glyph), name, this);
+        a->setToolTip(shortcutTip(name, key));
+        a->setCheckable(checkable);
+        a->setShortcut(key);
+        a->setShortcutContext(Qt::WidgetWithChildrenShortcut);
+        toolbar_->addAction(a);
+        addAction(a);
+        connect(a, &QAction::triggered, this, done);
+        return a;
+    };
+    auto format = [&](const char* glyph, const QString& name, const QKeySequence& key, auto apply) {
+        return action(glyph, name, key, true, [this, apply](bool on) {
+            if (edit_->isReadOnly())
+                return;
+            QTextCharFormat f;
+            apply(f, on);
+            edit_->mergeCurrentCharFormat(f);
+        });
+    };
+    boldAct_ = format("bold", tr("Bold"), QKeySequence::Bold, [](QTextCharFormat& f, bool on) { f.setFontWeight(on ? QFont::Bold : QFont::Normal); });
+    italicAct_ = format("italic", tr("Italic"), QKeySequence::Italic, [](QTextCharFormat& f, bool on) { f.setFontItalic(on); });
+    underlineAct_ = format("underline", tr("Underline"), QKeySequence::Underline, [](QTextCharFormat& f, bool on) { f.setFontUnderline(on); });
+    strikeAct_ = format("strike", tr("Strikethrough"), QKeySequence(), [](QTextCharFormat& f, bool on) { f.setFontStrikeOut(on); });
+    codeAct_ = action("code", tr("Code"), QKeySequence("Ctrl+E"), true, [this] { toggleCode(); });
+
+    auto menuButton = [this](const char* glyph, const QString& tip, QMenu* menu) {
+        auto* b = new QToolButton(this);
+        b->setIcon(glyphIcon(glyph));
+        b->setToolTip(tip);
+        b->setAccessibleName(tip);
+        b->setPopupMode(QToolButton::InstantPopup);
+        b->setAutoRaise(true);
+        b->setFocusPolicy(Qt::NoFocus);
+        b->setMenu(menu);
+        toolbar_->addWidget(b);
+        return b;
+    };
+    auto* colorMenu = new QMenu(this);
+    for (auto& c : schema::kAnnotationColors)
+        colorMenu->addAction(colorIcon(c.hex), tr("Text: %1").arg(c.name), this, [this, hex = QString(c.hex)] { setTextColor(QColor(hex), false); });
+    colorMenu->addSeparator();
+    std::vector<QAction*> marks;
+    for (auto& c : schema::kAnnotationColors)
+        marks.push_back(colorMenu->addAction(colorIcon(c.hex, 14, false), tr("Highlight: %1").arg(c.name), this,
+                                             [this, hex = QString(c.hex)] { setTextColor(QColor(hex), true); }));
+    connect(colorMenu, &QMenu::aboutToShow, this, [this, marks] {  // (some of a formula has no such)
+        const bool inside = edit_->insideFormula();
+        for (auto* a : marks)
+            a->setEnabled(!inside);
+    });
+    colorMenu->addSeparator();
+    colorMenu->addAction(tr("Clear formatting"), this, &NoteEditor::clearFormatting);
+    menuButton("colour", tr("Text and highlight colour"), colorMenu)->setObjectName("noteColour");
+
+    toolbar_->addSeparator();
+    action("contents", tr("Bulleted list"), QKeySequence("Ctrl+Shift+8"), false, [this] { toggleList(false); });
+    action("numbers", tr("Numbered list"), QKeySequence("Ctrl+Shift+7"), false, [this] { toggleList(true); });
+    action("quote", tr("Block quote"), QKeySequence("Ctrl+Shift+9"), false, [this] { toggleQuote(); });
+
+    toolbar_->addSeparator();
+    action("link", tr("Insert link"), QKeySequence("Ctrl+K"), false, [this] { insertLink(); });
+    auto* mathMenu = new QMenu(this);
+    mathMenu->addAction(tr("Inline Formula ($…$)"), this, [this] { edit_->insertMath(false); });
+    mathMenu->addAction(tr("Display Formula ($$…$$)"), this, [this] { edit_->insertMath(true); });
+    auto* nextLine = mathMenu->addAction(tr("Next Line of the Formula, Aligned at = (Ctrl+Enter)"), this, [this] { edit_->nextAlignedLine(); });
+    mathMenu->addSeparator();
+    auto* refer = mathMenu->addMenu(tr("Refer to a Formula"));
+    connect(refer, &QMenu::aboutToShow, this, [this, refer] { edit_->fillFormulas(refer); });
+    auto* numberAll = mathMenu->addAction(tr("Number All Formulas on Lines of Their Own"), this, [this] { edit_->numberFormulas(true); });
+    auto* numberNone = mathMenu->addAction(tr("Remove the Numbers"), this, [this] { edit_->numberFormulas(false); });
+    auto* numberNew = mathMenu->addAction(tr("Number New Formulas"), this, [](bool on) { setNumbersNewFormulas(on); });
+    numberNew->setCheckable(true);
+    connect(mathMenu, &QMenu::aboutToShow, this, [=] {
+        const auto numbers = formulaNumbers(edit_->document());
+        nextLine->setEnabled(edit_->writesFormula());
+        numberAll->setEnabled(numbers.without > 0);
+        numberNone->setEnabled(numbers.counted > 0);
+        numberNew->setChecked(numbersNewFormulas());
+    });
+    menuButton("formula", tr("Insert formula: Ctrl+M inline, Ctrl+Shift+M display; or type $…$ / $$…$$"), mathMenu)->setObjectName("noteFormula");
+    for (auto [key, display] : {std::pair{"Ctrl+M", false}, std::pair{"Ctrl+Shift+M", true}}) {
+        auto* a = new QAction(this);
+        a->setShortcut(QKeySequence(key));
+        a->setShortcutContext(Qt::WidgetWithChildrenShortcut);
+        connect(a, &QAction::triggered, this, [this, display = display] { edit_->insertMath(display); });
+        addAction(a);
+    }
+    action("picture", tr("Insert pictures…"), QKeySequence(), false, [this] { choosePictures(); });
+    auto* tableMenu = new QMenu(this);
+    auto* squares = new TableSquares(tableMenu);
+    squares->chosen = [this, tableMenu](int columns, int rows) {
+        tableMenu->close();
+        edit_->insertTable(edit_->textCursor(), columns, rows);
+        edit_->setFocus();
+    };
+    auto* pick = new QWidgetAction(tableMenu);
+    pick->setDefaultWidget(squares);
+    tableMenu->addAction(pick);
+    menuButton("table", tr("Insert table (or type | a | b | and Enter, then | - | - |)"), tableMenu)->setObjectName("noteTable");
+
+    toolbar_->addSeparator();
+    auto* contents = new QMenu(this);
+    contents->setObjectName("noteContentsMenu");
+    connect(contents, &QMenu::aboutToShow, this, [this, contents] {
+        contents->clear();
+        auto* beside = contents->addAction(tr("Show Beside the Note When There Is Room"));
+        beside->setCheckable(true);
+        beside->setChecked(AppContext::get().config().get("/notes/outline", true).get<bool>());
+        connect(beside, &QAction::toggled, this, [this](bool on) {
+            AppContext::get().config().set("/notes/outline", on);
+            AppContext::get().config().save();
+            showOutline();
+        });
+        contents->addSeparator();
+        auto& headings = outline_->headings();
+        if (headings.empty())
+            contents->addAction(tr("No headings yet: # and a space makes one"))->setEnabled(false);
+        for (int i = 0; i < (int)headings.size(); ++i)
+            contents->addAction(QString(4 * (headings[i].level - 1), ' ') + fontMetrics().elidedText(headings[i].text, Qt::ElideRight, 360).replace('&', "&&"), this,
+                                [this, i] { outline_->go(i); });
+    });
+    menuButton("outline", tr("Contents: the note's headings"), contents)->setObjectName("noteContents");
+    action("search", tr("Find in note"), QKeySequence(), false, [this] { openFind(); })->setToolTip(tr("Find in note (Ctrl+F)"));
+
+    // text size of this view of the note
+    auto zoomButton = [this](const QString& text, const char* glyph, const QString& tip) {
+        auto* b = new QToolButton(this);
+        b->setText(text);
+        if (*glyph)
+            b->setIcon(glyphIcon(glyph));
+        b->setToolTip(tip);
+        b->setAccessibleName(tip);
+        b->setAutoRaise(true);
+        b->setFocusPolicy(Qt::NoFocus);
+        toolbar_->addWidget(b);
+        return b;
+    };
+    connect(zoomButton({}, "minus", tr("Smaller text (Ctrl+-)")), &QToolButton::clicked, this, [this] { zoomBy(-1); });
+    zoomButton_ = zoomButton("100%", "", tr("Text size; click for the default from the preferences (Ctrl+0)"));
+    zoomButton_->setObjectName("noteZoom");
+    connect(zoomButton_, &QToolButton::clicked, this, [this] { zoomBy(0); });
+    connect(zoomButton({}, "plus", tr("Larger text (Ctrl+=)")), &QToolButton::clicked, this, [this] { zoomBy(1); });
+}
+
+void NoteEditor::toggleCode()
+{
+    if (edit_->isReadOnly())
+        return;
+    auto f = edit_->currentCharFormat();
+    auto cursor = edit_->textCursor();
+    if (f.hasProperty(kMathSourceProperty) && !cursor.hasSelection())
+        return updateToolbar();  // (a formula is no code)
+    const bool on = !isCodeFormat(f);
+    QTextCharFormat change;
+    if (on) {
+        useCodeFont(change);
+        cursor.hasSelection() ? cursor.mergeCharFormat(change) : edit_->mergeCurrentCharFormat(change);
+        return;
+    }
+    // (a format's font is taken away from each piece: merging cannot)
+    if (!cursor.hasSelection()) {
+        useNoteFont(f);
+        f.setFontFixedPitch(false);
+        edit_->setCurrentCharFormat(f);
+        return;
+    }
+    std::vector<std::tuple<int, int, QTextCharFormat>> pieces;
+    const int from = cursor.selectionStart(), to = cursor.selectionEnd();
+    for (auto block = edit_->document()->findBlock(from); block.isValid() && block.position() < to; block = block.next())
+        for (auto it = block.begin(); !it.atEnd(); ++it) {
+            const auto piece = it.fragment();
+            const int a = std::max(from, piece.position()), b = std::min(to, piece.position() + piece.length());
+            if (a < b && isCodeFormat(piece.charFormat()))
+                pieces.emplace_back(a, b, piece.charFormat());
+        }
+    QTextCursor edit(edit_->document());
+    edit.beginEditBlock();
+    for (auto& [a, b, format] : pieces) {
+        useNoteFont(format);
+        format.setFontFixedPitch(false);
+        edit.setPosition(a);
+        edit.setPosition(b, QTextCursor::KeepAnchor);
+        edit.setCharFormat(format);
+    }
+    edit.endEditBlock();
+    updateToolbar();
+}
+
+void NoteEditor::choosePictures()
+{
+    if (edit_->isReadOnly())
+        return;
+    const auto files = QFileDialog::getOpenFileNames(this, tr("Insert Pictures"), {}, tr("Pictures (*.png *.jpg *.jpeg *.webp *.bmp *.gif)"));
+    QList<QImage> images;
+    for (auto& file : files)
+        if (QImage image(file); !image.isNull())
+            images << image;
+    if (!images.isEmpty())
+        edit_->insertPictures(images);
+    edit_->setFocus();
+}
+
+namespace {
+constexpr int kLeastColumn = 34;  // letters' heights: lines beside the outline are no shorter
+}
+
+bool NoteEditor::fitOutline(int width)
+{
+    // As wide as is free beside the longest lines. With less room these are shorter: down to what
+    // still reads well, and only then it goes.
+    const int letter = QFontInfo(edit_->font()).pixelSize(), ch = outline_->fontMetrics().averageCharWidth();
+    const int free = (width - NoteTextEdit::kColumn * letter) / 2 - 30;
+    const int wide = std::clamp(std::max(free, width / 5), 24 * ch, 48 * ch);
+    const bool on = outline_->headings().size() >= 3 && width >= wide + kLeastColumn * letter + 40 &&
+                    AppContext::get().config().get("/notes/outline", true).get<bool>();
+    if (on == !outline_->isHidden() && (!on || outline_->minimumWidth() == wide))
+        return false;
+    outline_->setFixedWidth(wide);
+    outline_->setVisible(on);
+    return true;
+}
+
+void NoteEditor::showOutline()
+{
+    if (fitOutline(width()))
+        layout()->activate();  // (at once: not the note first without it)
+}
 
 // Hidden (another tab shown): what was typed is saved at once, so the same note open in the
 // tab shown now (a note's tab, the item pane, a PDF's notes) has it before anything is typed
 // there - two editors saving their own copies lost the text of one.
 void NoteEditor::hideEvent(QHideEvent* e)
 {
+    edit_->finishLine(true);
     flush();
     QWidget::hideEvent(e);
 }
@@ -2367,10 +3456,26 @@ void NoteEditor::setNote(int64_t libraryId, const QString& key)
     if (libraryId == libraryId_ && key == key_)
         return;
     closeFind(false);
+    edit_->finishLine(true);
+    edit_->forgetPlaces();
     flush();
     libraryId_ = libraryId;
     key_ = key;
+    const int zoom = zoomOf(key).value_or(defaultZoom_);
+    if (!evenLines_ || zoom != zoom_) {
+        if (!evenLines_) {  // (with the first note: it takes a while, which the program's start has not)
+            evenLines_ = true;
+            baseFont_ = evenLines(baseFont_);
+        }
+        loading_ = true;
+        edit_->clear();  // (the note before need not be laid out in this one's size)
+        loading_ = false;
+        setZoom(zoom);
+    }
     load();
+    loading_ = true;
+    edit_->goTo(keptNotePlace(libraryId_, key_, edit_->document()));
+    loading_ = false;
 }
 
 void NoteEditor::clear()
@@ -2423,14 +3528,17 @@ void NoteEditor::display(const QString& html, bool keepPlace)
     int pos = edit_->textCursor().position();
     int scroll = edit_->verticalScrollBar()->value();
     edit_->document()->clear();
+    setNoteLink(edit_->document(), libraryId_, key_);
     edit_->setHtml(noteHtmlForEditor(html, libraryId_, edit_->document()));
     edit_->prepareDocument();
     edit_->document()->clearUndoRedoStacks();
     edit_->document()->setModified(false);
     lastSerialized_ = documentToNoteHtml(edit_->document());
+    outline_->look();  // (with the note, not a moment after it)
     auto cursor = edit_->textCursor();
-    cursor.setPosition(std::min(pos, edit_->document()->characterCount() - 1));
+    cursor.setPosition(keepPlace ? std::min(pos, edit_->document()->characterCount() - 1) : 0);
     edit_->setTextCursor(cursor);
+    edit_->verticalScrollBar()->setValue(0);  // (from its very top: the cursor alone needs no more than its line)
     if (keepPlace) {  // changed elsewhere, while being read here: it stays where it was
         edit_->verticalScrollBar()->setValue(scroll);
         if (findBar_->isVisible())
@@ -2477,6 +3585,24 @@ void NoteEditor::flush()
 {
     if (saveTimer_.isActive())
         save();
+    if (zoomTimer_.isActive()) {
+        zoomTimer_.stop();
+        saveConfig();
+    }
+    if (placeTimer_.isActive())
+        keepPlace();
+}
+
+void NoteEditor::moved()
+{
+    if (!loading_ && !key_.isEmpty())
+        placeTimer_.start();
+}
+
+void NoteEditor::keepPlace()
+{
+    placeTimer_.stop();
+    keepNotePlace(libraryId_, key_, edit_->document(), edit_->place());
 }
 
 void NoteEditor::appendHtml(const QString& html)
@@ -2516,6 +3642,7 @@ int NoteEditor::defaultZoom()
 
 void NoteEditor::setZoom(int percent)
 {
+    NoteTextEdit::Staying stays(edit_);
     zoom_ = std::clamp(percent, kZoomSteps[0], std::end(kZoomSteps)[-1]);
     // the document's default font: every size in a note is relative to it
     QFont f = baseFont_;
@@ -2526,12 +3653,46 @@ void NoteEditor::setZoom(int percent)
     edit_->setFont(f);
     edit_->setTabStopDistance(4 * QFontMetricsF(f).horizontalAdvance(' '));  // a tab is four spaces wide
     zoomButton_->setText(QString("%1%").arg(zoom_));
+    showOutline();  // (its room is what larger letters leave)
+}
+
+// Of each note that was made larger or smaller on this computer, the last one first: as a PDF's zoom
+// it is the screen's as well, and not synced.
+static constexpr const char* kZooms = "/notes/zooms";
+static constexpr size_t kMostZooms = 500;
+
+std::optional<int> NoteEditor::zoomOf(const QString& key)
+{
+    const auto all = AppContext::get().config().get(kZooms, Json::array());
+    if (!key.isEmpty() && all.is_array())
+        for (auto& one : all)
+            if (jstr(one, "key") == ss(key) && one.contains("zoom") && one["zoom"].is_number())
+                return std::clamp(one["zoom"].get<int>(), kZoomSteps[0], std::end(kZoomSteps)[-1]);
+    return std::nullopt;
+}
+
+void NoteEditor::keepZoom(std::optional<int> percent)
+{
+    if (key_.isEmpty())
+        return;
+    auto& config = AppContext::get().config();
+    auto now = Json::array();
+    if (percent)
+        now.push_back(Json{{"key", ss(key_)}, {"zoom", *percent}});
+    if (const auto before = config.get(kZooms, Json::array()); before.is_array())
+        for (auto& one : before)
+            if (jstr(one, "key") != ss(key_) && now.size() < kMostZooms)
+                now.push_back(one);
+    config.set(kZooms, now);
+    zoomTimer_.start();  // (written once the wheel stands still)
+    moved();
 }
 
 void NoteEditor::zoomBy(int steps)
 {
     if (steps == 0) {
         setZoom(defaultZoom_);
+        keepZoom(std::nullopt);
         return;
     }
     int next = zoom_;
@@ -2547,16 +3708,21 @@ void NoteEditor::zoomBy(int steps)
                 next = s;
     }
     setZoom(next);
+    keepZoom(next);
 }
 
 void NoteEditor::setHeading(int level)
 {
     applyHeading(edit_->textCursor(), level);
-    edit_->setCurrentCharFormat(headingCharFormat(edit_->currentCharFormat(), level));
+    // (what is typed next; with something selected Qt gives it to all of that, and formulas and
+    // pictures were gone)
+    if (!edit_->textCursor().hasSelection())
+        edit_->setCurrentCharFormat(headingCharFormat(edit_->currentCharFormat(), level));
 }
 
 void NoteEditor::toggleList(bool ordered)
 {
+    UndoStep step(edit_);
     auto cursor = edit_->textCursor();
     auto style = ordered ? QTextListFormat::ListDecimal : QTextListFormat::ListDisc;
     if (auto* list = cursor.currentList(); list && list->format().style() == style) {
@@ -2576,11 +3742,12 @@ void NoteEditor::toggleList(bool ordered)
 
 void NoteEditor::toggleQuote()
 {
+    UndoStep step(edit_);
     auto cursor = edit_->textCursor();
     QTextBlockFormat bf = cursor.blockFormat();
     bool quoted = bf.leftMargin() >= 20;
     bf.setLeftMargin(quoted ? 0 : 24);
-    bf.setRightMargin(quoted ? 0 : 12);
+    bf.setRightMargin(0);
     cursor.setBlockFormat(bf);
 }
 
@@ -2622,15 +3789,95 @@ void NoteEditor::insertLink()
 
 void NoteEditor::setTextColor(const QColor& c, bool background)
 {
-    QTextCharFormat f;
-    if (background) {
-        QColor bg = c;
-        bg.setAlphaF(0.5);
-        f.setBackground(bg);
-    } else {
-        f.setForeground(c);
+    if (edit_->isReadOnly())
+        return;
+    // some of a formula, or of its source: in LaTeX's own colours
+    const int steps = edit_->document()->availableUndoSteps();
+    if (!background)
+        edit_->colorFormula(latexNameOf(c).isEmpty() ? c.name() : latexNameOf(c));
+    if (edit_->insideFormula())
+        return;
+    const auto parts = edit_->formulaParts();
+    const auto base = edit_->palette().color(QPalette::Base);
+    auto coloured = [&](QTextCharFormat f) {
+        if (background) {
+            QColor mark = c;
+            mark.setAlphaF(0.5);
+            f.setBackground(mark);
+        } else {
+            f.clearProperty(kOriginalForegroundProperty);
+            f.setForeground(c);
+        }
+        if (!f.isAnchor())
+            showReadable(f, base);
+        return f;
+    };
+    auto cursor = edit_->textCursor();
+    if (!cursor.hasSelection()) {
+        edit_->setCurrentCharFormat(coloured(edit_->currentCharFormat()));
+        return;
     }
-    edit_->mergeCurrentCharFormat(f);
+    // each piece with what it is otherwise (formulas selected in part are done, or left as they are)
+    std::vector<std::tuple<int, int, QTextCharFormat>> pieces;
+    const int first = cursor.selectionStart(), end = cursor.selectionEnd();
+    const int from = first + (!parts.empty() && parts.front().at == first ? 1 : 0), to = end - (!parts.empty() && parts.back().at == end - 1 ? 1 : 0);
+    for (auto block = edit_->document()->findBlock(from); block.isValid() && block.position() < to; block = block.next())
+        for (auto it = block.begin(); !it.atEnd(); ++it) {
+            const auto piece = it.fragment();
+            const int a = std::max(from, piece.position()), b = std::min(to, piece.position() + piece.length());
+            if (a < b)
+                pieces.emplace_back(a, b, coloured(piece.charFormat()));
+        }
+    format(pieces, parts, edit_->document()->availableUndoSteps() != steps);
+}
+
+void NoteEditor::format(const std::vector<std::tuple<int, int, QTextCharFormat>>& pieces, const std::vector<NoteTextEdit::FormulaPart>& parts, bool join)
+{
+    auto edit = edit_->textCursor();
+    if (join)
+        edit.joinPreviousEditBlock();  // (one step with them)
+    else
+        edit.beginEditBlock();
+    for (auto& [a, b, format] : pieces) {
+        edit.setPosition(a);
+        edit.setPosition(b, QTextCursor::KeepAnchor);
+        edit.setCharFormat(format);
+    }
+    edit.endEditBlock();
+    edit_->setFormulaParts(parts);  // (selected still)
+}
+
+// (a formula is one still, and a picture)
+void NoteEditor::clearFormatting()
+{
+    if (edit_->isReadOnly())
+        return;
+    const int steps = edit_->document()->availableUndoSteps();
+    edit_->colorFormula({});
+    if (edit_->insideFormula())
+        return;
+    const auto parts = edit_->formulaParts();
+    auto cursor = edit_->textCursor();
+    if (!cursor.hasSelection()) {
+        edit_->setCurrentCharFormat(QTextCharFormat());
+        return;
+    }
+    std::vector<std::tuple<int, int, QTextCharFormat>> pieces;
+    const int from = cursor.selectionStart(), to = cursor.selectionEnd();
+    for (auto block = edit_->document()->findBlock(from); block.isValid() && block.position() < to; block = block.next())
+        for (auto it = block.begin(); !it.atEnd(); ++it) {
+            const auto piece = it.fragment();
+            const int a = std::max(from, piece.position()), b = std::min(to, piece.position() + piece.length());
+            if (a >= b || std::any_of(parts.begin(), parts.end(), [&](auto& part) { return part.at >= a && part.at < b; }))
+                continue;
+            QTextCharFormat plain;
+            QString latex;
+            bool display = false;
+            if (const auto f = piece.charFormat(); f.isImageFormat())  // (a formula: also without the colours in it)
+                plain = parseMathResourceName(f.toImageFormat().name(), &latex, &display) ? mathFormat(withoutColors(latex), display, {}) : f;
+            pieces.emplace_back(a, b, plain);
+        }
+    format(pieces, parts, edit_->document()->availableUndoSteps() != steps);
 }
 
 void NoteEditor::updateToolbar()
@@ -2642,6 +3889,7 @@ void NoteEditor::updateToolbar()
     italicAct_->setChecked(f.fontItalic());
     underlineAct_->setChecked(f.fontUnderline());
     strikeAct_->setChecked(f.fontStrikeOut());
+    codeAct_->setChecked(isCodeFormat(f));
     blockStyle_->setCurrentIndex(std::min(3, std::max(0, bf.headingLevel())));
 }
 

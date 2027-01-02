@@ -32,6 +32,7 @@
 
 #include "core/schema.h"
 #include "gui/app_context.h"
+#include "gui/annotation_lines.h"
 #include "gui/comment_sign.h"
 #include "gui/common.h"
 #include "gui/icons.h"
@@ -39,6 +40,8 @@
 #include "gui/memory.h"
 #include "gui/read_aloud.h"
 #include "gui/reader/comment_bubble.h"
+#include "gui/reader/ink_shapes.h"
+#include "gui/reader/line_widths.h"
 #include "gui/reader/picture_source.h"
 #include "gui/reader/read_aloud_bar.h"
 #include "gui/reader/render_worker.h"
@@ -1362,17 +1365,21 @@ void PdfView::paintEvent(QPaintEvent*)
         // tool previews
         if (dragPage_ == i && drag_ == Drag::Area) {
             QRectF area = QRectF(dragStart_, dragNow_).normalized();
-            p.setPen(QPen(QColor(color_), 2, Qt::DashLine));
+            p.setPen(QPen(QColor(color_), areaLine(lineWidth_, scale_), Qt::DashLine));
             p.setBrush(Qt::NoBrush);
             p.drawRect(toView(i, area));
         }
         if (dragPage_ == i && drag_ == Drag::Ink && ink_.size() > 1) {
             p.setRenderHint(QPainter::Antialiasing);
-            p.setPen(QPen(QColor(color_), 2 * scale_, Qt::SolidLine, Qt::RoundCap, Qt::RoundJoin));
-            QPolygonF poly;
-            for (auto& pt : ink_)
-                poly << toView(i, pt);
-            p.drawPolyline(poly);
+            p.setPen(QPen(QColor(color_), std::max(1.0, lineWidth_ * scale_), Qt::SolidLine, Qt::RoundCap, Qt::RoundJoin));
+            std::vector<QPolygonF> strokes =
+                inkMode_ == InkMode::Freehand ? std::vector<QPolygonF>{ink_} : inkShape(inkMode_, ink_.first(), ink_.last(), lineWidth_);
+            for (auto& path : strokes) {
+                QPolygonF poly;
+                for (auto& pt : path)
+                    poly << toView(i, pt);
+                p.drawPolyline(poly);
+            }
         }
     }
 }
@@ -1400,7 +1407,7 @@ void PdfView::paintAnnotations(QPainter& p, int page)
                 if (a.type == "highlight")
                     paintHighlight(p, v, c);
                 else
-                    paintUnderline(p, v, c);
+                    paintUnderline(p, v, c, a.width);
             }
         } else if (a.type == "note") {
             QRectF v = toView(page, a.bounds.translated(d));
@@ -1435,7 +1442,7 @@ void PdfView::paintAnnotations(QPainter& p, int page)
             paintPicture(p, a, toView(page, r), selected && resizing);
         } else if (a.type == "image") {
             QRectF r = selected && resizing ? resizedBounds(a) : a.bounds.translated(d);
-            p.setPen(QPen(c, std::max(1.5, 2 * scale_ / kBaseScale)));
+            p.setPen(QPen(c, areaLine(a.width, scale_)));
             p.setBrush(Qt::NoBrush);
             p.drawRect(toView(page, r));
         } else if (a.type == "ink") {
@@ -1449,7 +1456,8 @@ void PdfView::paintAnnotations(QPainter& p, int page)
         }
         if (selected) {
             QRectF b = onNext ? a.nextBounds : resizing ? resizedBounds(a) : a.bounds.translated(d);
-            QRectF v = toView(page, b).adjusted(-3, -3, 3, 3);
+            const double gap = frameGap(a);
+            QRectF v = toView(page, b).adjusted(-gap, -gap, gap, gap);
             p.setPen(QPen(palette().color(QPalette::Highlight), 1.5, Qt::DashLine));
             p.setBrush(Qt::NoBrush);
             p.drawRect(v);
@@ -1482,10 +1490,9 @@ void PdfView::paintHighlight(QPainter& p, const QRectF& onView, QColor color) co
     p.setCompositionMode(QPainter::CompositionMode_SourceOver);
 }
 
-void PdfView::paintUnderline(QPainter& p, const QRectF& onView, const QColor& color) const
+void PdfView::paintUnderline(QPainter& p, const QRectF& onView, const QColor& color, double width) const
 {
-    double th = std::max(1.5, onView.height() * 0.09);
-    p.fillRect(QRectF(onView.left(), onView.bottom() - th, onView.width(), th), color);
+    p.fillRect(underlinePlace(onView, width), color);
 }
 
 void PdfView::paintTextSelection(QPainter& p, int page)
@@ -1502,7 +1509,7 @@ void PdfView::paintTextSelection(QPainter& p, int page)
                 if (marking && tool_ == ReaderTool::Highlight)
                     paintHighlight(p, v, QColor(color_));
                 else if (marking && tool_ == ReaderTool::Underline)
-                    paintUnderline(p, v, QColor(color_));
+                    paintUnderline(p, v, QColor(color_), lineWidth_);
                 else
                     p.fillRect(v, c);
             }
@@ -1552,7 +1559,7 @@ PdfView::AnnView PdfView::makeView(const Json& data) const
     v.page = (int)jint(pos, "pageIndex", -1);
     if (!doc_ || v.page < 0 || v.page >= doc_->pageCount())
         return v;
-    v.width = pos.value("width", 2.0);
+    v.width = schema::lineWidthOf(data);
     v.fontSize = pos.value("fontSize", 12.0);
     for (auto& r : pos.value("rects", Json::array())) {
         if (!r.is_array() || r.size() != 4)
@@ -1600,36 +1607,58 @@ PdfView::AnnView* PdfView::findAnn(const QString& key)
     return nullptr;
 }
 
-const PdfView::AnnView* PdfView::annotationAt(int page, QPointF pt) const
+// How far from the middle of an area's line (pixels) it is still taken hold of; of a thick one, all of it
+constexpr double kLineOutside = 6, kLineInside = 4;
+
+double PdfView::halfLine(const AnnView& a) const { return areaLine(a.width, scale_) / 2; }
+double PdfView::frameGap(const AnnView& a) const { return a.isArea() ? std::max(3.0, halfLine(a) + 1.5) : 3; }
+
+const PdfView::AnnView* PdfView::annotationAt(int page, QPointF pt, bool words) const
 {
+    auto on = [&](const AnnView& a, const std::vector<QRectF>& rects) {
+        return std::any_of(rects.begin(), rects.end(), [&](const QRectF& r) {
+            if (a.type != "underline" || words)
+                return r.contains(pt);
+            const QRectF v(r.topLeft() * scale_, r.size() * scale_);
+            return onUnderline(v, pt * scale_, a.width, std::clamp(v.height() * 0.15, 2.0, 4.0));
+        });
+    };
+    // (the line of an underline is there on highlighted words as well, whichever was made first)
+    auto before = [](const AnnView& a, const AnnView* found) { return !found || (a.type == "underline" && found->type == "highlight"); };
     // later annotations are drawn on top: search backwards; prefer point annotations
     const AnnView* found = nullptr;
+    const AnnView* area = nullptr;  // one whose line is near: after what is right there
+    double nearest = 0;
     for (auto it = anns_.rbegin(); it != anns_.rend(); ++it) {
         auto& a = *it;
-        if (a.page == page - 1 && !found)  // (the rest of text across two pages, on this page)
-            for (auto& r : a.nextRects)
-                if (r.contains(pt))
-                    found = &a;
+        if (a.page == page - 1 && before(a, found) && on(a, a.nextRects))  // (the rest of text across two pages, on this page)
+            found = &a;
         if (a.page != page)
             continue;
-        if (a.type == "note" || a.type == "text" || a.type == "image") {
-            QRectF b = a.bounds.adjusted(-2, -2, 2, 2);
-            if (a.type == "image" && !b.contains(pt))
+        if (a.isArea()) {
+            const double half = halfLine(a);
+            if (!onLine(a.bounds, pt, std::max(kLineOutside, half + 3) / scale_, std::max(kLineInside, half + 2) / scale_))
                 continue;
-            if (b.contains(pt))
+            const double away = awayFromLine(a.bounds, pt);
+            if (away * scale_ <= std::max(2.0, half))
+                return &a;
+            if (!area || away < nearest) {
+                area = &a;
+                nearest = away;
+            }
+        } else if (a.type == "note" || a.type == "text" || a.type == "image") {
+            if (a.bounds.adjusted(-2, -2, 2, 2).contains(pt))
                 return &a;
         } else if (a.type == "ink") {
             for (auto& path : a.paths)
                 for (int i = 1; i < path.size(); ++i)
                     if (distanceToSegment(pt, path[i - 1], path[i]) < a.width + 3)
                         return &a;
-        } else if (!found) {
-            for (auto& r : a.rects)
-                if (r.contains(pt))
-                    found = &a;
+        } else if (before(a, found) && on(a, a.rects)) {
+            found = &a;
         }
     }
-    return found;
+    return found ? found : area;
 }
 
 // worked out when the annotation is loaded: this is asked on every paint and mouse move
@@ -1737,6 +1766,8 @@ void PdfView::createFromSelection(const QString& type, const QString& color)
         }
         data["annotationText"] = ss(text);
         data["annotationPosition"] = position;
+        if (schema::hasLine(data))
+            schema::setLineWidth(&data, lineWidth_);
         made.push_back(data);
     }
     clearTextSelection();
@@ -1751,26 +1782,44 @@ void PdfView::createInk()
 {
     if (ink_.size() < 2 || dragPage_ < 0)
         return;
-    Json path = Json::array();
-    for (auto& pt : ink_) {
-        auto pp = doc_->pageToPdf(dragPage_, pdf::Point{(float)pt.x(), (float)pt.y()});
-        path.push_back(r3(pp.x));
-        path.push_back(r3(pp.y));
+    std::vector<QPolygonF> strokes;
+    if (inkMode_ == InkMode::Freehand) {
+        strokes.push_back(ink_);
+    } else {
+        if (QLineF(ink_.first(), ink_.last()).length() < 2)
+            return;
+        strokes = inkShape(inkMode_, ink_.first(), ink_.last(), lineWidth_);
+        if (strokes.empty())
+            return;
     }
-    // strokes drawn in quick succession on the same page belong to one annotation
-    if (auto* last = findAnn(lastInkKey_);
-        last && last->page == dragPage_ && lastInkTime_.isValid() && lastInkTime_.elapsed() < 2500 &&
-        last->color == QColor(color_)) {
-        Json data = last->data;
-        data["annotationPosition"]["paths"].push_back(path);
-        lastInkTime_.restart();
-        emit annotationChanged(data, Json(last->data));
-        return;
+    Json paths = Json::array();
+    QRectF bounds;
+    for (auto& stroke : strokes) {
+        Json path = Json::array();
+        for (auto& pt : stroke) {
+            auto pp = doc_->pageToPdf(dragPage_, pdf::Point{(float)pt.x(), (float)pt.y()});
+            path.push_back(r3(pp.x));
+            path.push_back(r3(pp.y));
+        }
+        paths.push_back(path);
+        auto box = stroke.boundingRect();
+        bounds = bounds.isNull() ? box : bounds.united(box);
     }
-    auto bounds = ink_.boundingRect();
+    // freehand strokes drawn in quick succession on the same page belong to one annotation
+    if (inkMode_ == InkMode::Freehand)
+        if (auto* last = findAnn(lastInkKey_);
+            last && last->page == dragPage_ && lastInkTime_.isValid() && lastInkTime_.elapsed() < 2500 &&
+            last->color == QColor(color_) && last->width == lineWidth_) {
+            Json data = last->data;
+            data["annotationPosition"]["paths"].push_back(paths[0]);
+            lastInkTime_.restart();
+            emit annotationChanged(data, Json(last->data));
+            return;
+        }
     auto data = baseAnnotation("ink", dragPage_, 0, bounds.top());
-    data["annotationPosition"] = Json{{"pageIndex", dragPage_}, {"width", 2}, {"paths", Json::array({path})}};
-    lastInkKey_ = qs(jstr(data, "key"));
+    data["annotationPosition"] = Json{{"pageIndex", dragPage_}, {"paths", paths}};
+    schema::setLineWidth(&data, lineWidth_);
+    lastInkKey_ = inkMode_ == InkMode::Freehand ? qs(jstr(data, "key")) : QString();
     lastInkTime_.restart();
     emit annotationCreated(data);
 }
@@ -1785,19 +1834,10 @@ void PdfView::eraseAt(int page, QPointF pt)
         std::vector<QPolygonF> kept;
         bool changed = false;
         for (auto& path : paths) {
-            QPolygonF cur;
-            for (auto& p : path) {
-                if (std::hypot(p.x() - pt.x(), p.y() - pt.y()) < radius + a.width) {
-                    changed = true;
-                    if (cur.size() > 1)
-                        kept.push_back(cur);
-                    cur.clear();
-                } else {
-                    cur << p;
-                }
-            }
-            if (cur.size() > 1)
-                kept.push_back(cur);
+            if (eraseStroke(path, pt, radius + a.width, &kept))
+                changed = true;
+            else
+                kept.push_back(path);
         }
         if (changed) {
             paths = kept;
@@ -1814,15 +1854,17 @@ bool PdfView::resizable(const AnnView& a) const
     return (a.type == "image" || a.type == "text") && !a.external && editable_;
 }
 
-// Which edges of a box are under the pointer (a corner is two edges); 0 when the
-// pointer is inside the box or away from it.
+// Which edges of a box the pointer would drag (a corner is two edges); 0 when it is
+// inside the box, away from it, or where an area's line moves it.
 int PdfView::edgesAt(const AnnView& a, QPointF pos) const
 {
     if (!resizable(a))
         return 0;
-    constexpr double t = 6;  // px around the line
+    const double t = frameGap(a) + 3;  // px around the line
     QRectF v = toView(a.page, a.bounds);
     if (!v.adjusted(-t, -t, t, t).contains(pos))
+        return 0;
+    if (a.isArea() && !onLine(v, pos, 2 * t, std::max(kLineInside, halfLine(a) + 2)))  // (outside: as above, also at a corner)
         return 0;
     double dl = std::abs(pos.x() - v.left()), dr = std::abs(pos.x() - v.right());
     double dt = std::abs(pos.y() - v.top()), db = std::abs(pos.y() - v.bottom());
@@ -1831,7 +1873,20 @@ int PdfView::edgesAt(const AnnView& a, QPointF pos) const
         edges |= dl <= dr ? EdgeLeft : EdgeRight;
     if (std::min(dt, db) <= t)
         edges |= dt <= db ? EdgeTop : EdgeBottom;
+    // by its line an area is moved as well: between the corners it is sized at the handle in the middle
+    const bool across = edges & (EdgeTop | EdgeBottom), down = edges & (EdgeLeft | EdgeRight);
+    if (a.isArea() && across != down) {
+        const double way = across ? std::abs(pos.x() - v.center().x()) : std::abs(pos.y() - v.center().y());
+        if (way > std::min(8.0, (across ? v.width() : v.height()) / 8))
+            return 0;
+    }
     return edges;
+}
+
+bool PdfView::holds(const AnnView& a, QPointF pos) const
+{
+    QRectF v = toView(a.page, a.bounds);
+    return a.isArea() ? onLine(v, pos, std::max(kLineOutside, halfLine(a) + 3), std::max(kLineInside, halfLine(a) + 2)) : v.contains(pos);
 }
 
 // The box whose edge is under the pointer: the selected annotation's first, then area
@@ -1880,11 +1935,11 @@ int PdfView::pageUnder(QPointF pos) const
     if (tool_ != ReaderTool::Select)
         return page;
     if (auto* a = const_cast<PdfView*>(this)->findAnn(selectedAnn_))
-        if (edgesAt(*a, pos) || (page < 0 && toView(a->page, a->bounds).contains(pos)))
+        if (edgesAt(*a, pos) || (page < 0 && holds(*a, pos)))
             return a->page;
     if (page < 0)
         for (auto it = anns_.rbegin(); it != anns_.rend(); ++it)
-            if ((it->type == "text" || it->type == "image" || it->type == "note") && toView(it->page, it->bounds).contains(pos))
+            if ((it->type == "text" || it->type == "image" || it->type == "note") && holds(*it, pos))
                 return it->page;
     return page;
 }
@@ -2148,6 +2203,16 @@ void PdfView::setAnnotationColor(const QString& key, const QString& color)
     emit annotationChanged(data, Json(a->data));
 }
 
+void PdfView::setAnnotationLineWidth(const QString& key, double width)
+{
+    auto* a = findAnn(key);
+    if (!a || !schema::hasLine(a->data) || a->external || !editable_ || width == a->width)
+        return;
+    Json data = a->data;
+    schema::setLineWidth(&data, width);
+    emit annotationChanged(data, Json(a->data));
+}
+
 void PdfView::setTextSize(const QString& key, double size)
 {
     auto* a = findAnn(key);
@@ -2175,7 +2240,7 @@ QString PdfView::commentKeyAt(QPointF viewPos) const
         QPointF content = viewPos + scrollOffset();
         int page = pageAt(content, false);
         if (page >= 0)
-            a = annotationAt(page, toPage(page, content));
+            a = annotationAt(page, toPage(page, content), true);
     }
     // a text box shows its text on the page already
     return a && !a->comment.isEmpty() && a->type != "text" ? a->key : QString();
@@ -2233,9 +2298,8 @@ void PdfView::editTextAnnotation(const QString& key)
     textEditor_->setFont(f);
     textEditor_->setFrameShape(QFrame::Box);
     textEditor_->setVerticalScrollBarPolicy(Qt::ScrollBarAlwaysOff);
-    textEditor_->setStyleSheet(QString("QPlainTextEdit { color: %1; background: rgba(255,255,255,200); border: 1px "
-                                       "dashed %1; }")
-                                   .arg(a->color.name()));
+    // (on the page itself, as the text stands there afterwards)
+    textEditor_->setStyleSheet(QString("QPlainTextEdit { color: %1; background: transparent; border: 1px dashed %1; }").arg(a->color.name()));
     textEditor_->document()->setDocumentMargin(0);
     textEditor_->setGeometry(toView(a->page, a->rects.empty() ? a->bounds : a->rects[0]).toRect());
     textEditor_->show();
@@ -2812,6 +2876,8 @@ void PdfView::setTool(ReaderTool tool)
 }
 
 void PdfView::setColor(const QString& color) { color_ = color; }
+void PdfView::setLineWidth(double width) { lineWidth_ = width; }
+void PdfView::setInkMode(InkMode mode) { inkMode_ = mode; }
 
 void PdfView::setEditable(bool editable)
 {
@@ -2846,8 +2912,8 @@ void PdfView::updateCursor(QPointF pos)
                 shape = resizeCursor(edges);
                 break;
             }
-            if (auto* a = annotationAt(page, pt); a && a->type != "highlight" && a->type != "underline") {
-                shape = a->external || !editable_ ? Qt::PointingHandCursor : Qt::SizeAllCursor;
+            if (auto* a = annotationAt(page, pt); a && a->type != "highlight") {
+                shape = a->external || !editable_ || a->type == "underline" ? Qt::PointingHandCursor : Qt::SizeAllCursor;
                 break;
             }
             if (!links_.count(page))
@@ -2925,7 +2991,8 @@ void PdfView::mousePressEvent(QMouseEvent* e)
         if (tool_ == ReaderTool::Select) {
             int edges = 0;
             if (auto* a = edgeAt(page, e->position(), &edges)) {
-                // an edge or corner of a box: resize from there
+                // an edge or corner of a box: resize from there (a click on an area's: as on its line)
+                pressedAnn_ = a->isArea() && selectedAnn_ == a->key ? a->key : QString();
                 selectedAnn_ = a->key;
                 clearTextSelection();
                 emit annotationSelected(a->key);
@@ -3078,11 +3145,11 @@ void PdfView::mouseMoveEvent(QMouseEvent* e)
     else if (e->position().y() > viewport()->height())
         verticalScrollBar()->setValue(verticalScrollBar()->value() + 20);
     QPointF pt = toPage(dragPage_, content);
-    if (drag_ == Drag::Area) {  // (of the page alone)
+    if (drag_ == Drag::Area || drag_ == Drag::Ink) {  // (on the page alone)
         QSizeF paper = pageRects_[dragPage_].size() / scale_;
         pt = {std::clamp(pt.x(), 0.0, paper.width()), std::clamp(pt.y(), 0.0, paper.height())};
     }
-    dragNow_ = pt;
+    const QPointF was = std::exchange(dragNow_, pt);
     switch (drag_) {
     case Drag::Selecting: {
         // on to the page the mouse is over (a selection across pages): its character nearest
@@ -3109,11 +3176,19 @@ void PdfView::mouseMoveEvent(QMouseEvent* e)
         break;
     }
     case Drag::Ink:
-        if (ink_.isEmpty() || std::hypot(ink_.last().x() - pt.x(), ink_.last().y() - pt.y()) > 0.6)
+        if (inkMode_ != InkMode::Freehand) {
+            if (ink_.size() < 2)
+                ink_ << pt;
+            else
+                ink_.last() = pt;
+        } else if (ink_.isEmpty() || std::hypot(ink_.last().x() - pt.x(), ink_.last().y() - pt.y()) > 0.6) {
             ink_ << pt;
+        }
         break;
     case Drag::Erasing:
-        eraseAt(dragPage_, pt);
+        // (a quick move skips places, and may skip a line: all along the way)
+        for (int i = 1, n = std::max(1, int(QLineF(was, pt).length() / 4)); i <= n; ++i)
+            eraseAt(dragPage_, was + (pt - was) * i / n);
         break;
     default:
         break;
@@ -3161,6 +3236,7 @@ void PdfView::mouseReleaseEvent(QMouseEvent* e)
         if (area.width() > 3 && area.height() > 3) {
             auto data = baseAnnotation("image", dragPage_, 0, area.top());
             data["annotationPosition"] = positionFromRects(dragPage_, {area});
+            schema::setLineWidth(&data, lineWidth_);
             emit annotationCreated(data);
         }
         break;
@@ -3218,11 +3294,17 @@ void PdfView::mouseDoubleClickEvent(QMouseEvent* e)
     if (page < 0)
         return;
     QPointF pt = toPage(page, content);
-    if (tool_ == ReaderTool::Select)
-        if (auto* a = annotationAt(page, pt); a && a->type == "text") {
+    if (auto* a = tool_ == ReaderTool::Select ? annotationAt(page, pt) : nullptr) {
+        if (a->type == "text") {
             editTextAnnotation(a->key);
             return;
         }
+        if (a->isArea() || a->type == "underline") {  // (its line, not the word beside it)
+            pressedAnn_ = a->key;
+            pressPos_ = e->position();
+            return;
+        }
+    }
     if (tool_ != ReaderTool::Select && tool_ != ReaderTool::Highlight && tool_ != ReaderTool::Underline)
         return;
     auto [a, b] = doc_->text(page).wordNear({(float)pt.x(), (float)pt.y()});
@@ -3407,7 +3489,7 @@ void PdfView::contextMenuEvent(QContextMenuEvent* e)
     auto characterAt = [&](QPointF pt) { return doc_->text(page).hitTest({(float)pt.x(), (float)pt.y()}, true); };
     if (page >= 0) {
         QPointF pt = toPage(page, content);
-        if (auto* a = annotationAt(page, pt)) {
+        if (auto* a = annotationAt(page, pt, !hasTextSelection())) {  // (underlined words: what is selected of them first)
             selectedAnn_ = a->key;
             emit annotationSelected(a->key);
             viewport()->update();
@@ -3419,6 +3501,12 @@ void PdfView::contextMenuEvent(QContextMenuEvent* e)
             for (auto& c : schema::kAnnotationColors)
                 colors->addAction(colorIcon(c.hex), tr(c.name), this,
                                   [this, key, hex = QString(c.hex)] { setAnnotationColor(key, hex); });
+            if (schema::hasLine(a->data)) {
+                auto* widths = addLineWidths(menu.addMenu(tr("Line Width")), a->width, this,
+                                             [this, key](double width) { setAnnotationLineWidth(key, width); });
+                widths->setObjectName("lineWidths");
+                widths->setEnabled(can);
+            }
             if (a->type == "text") {
                 auto* sizes = menu.addMenu(tr("Text Size"));
                 sizes->setObjectName("textSizes");

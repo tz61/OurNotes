@@ -81,7 +81,7 @@ ournotes-cli export ABCD2345 --format csljson         # or bibtex, ris
 ournotes-cli cite --collection "FA26/CS8803" --style apa
 ournotes-cli items --tag exam --json       # also --unfiled (in no collection), --trash
 ournotes-cli items --sort added --json     # the last added first (dateAdded, UTC); also modified, date, title
-ournotes-cli reading --days 30 --json      # how long PDFs were read: in all, by paper, by day
+ournotes-cli reading --days 30 --json      # how long PDFs and notes were read: in all, by paper, by day
 ournotes-cli tags --json                   # tags, how many items have each, their colours
 ournotes-cli types book --json             # a type's fields and kinds of authors
 ournotes-cli related ABCD2345              # also: duplicates (items that look the same)
@@ -150,7 +150,11 @@ ournotes-cli rename-tag todo later     # tag-color later red
   (`edit-note NOTE2345 -- "-v2"`); empty text is refused, the note left as it was. It is read as Markdown unless `--html` or
   `--text` says otherwise, or it begins with a tag such as `<div>` (then it is HTML). To
   change a note the user formatted, edit its HTML (`show NOTE --json`) and send it back
-  with `--html`: a replacement in plain Markdown loses its colours.
+  with `--html`: a replacement in plain Markdown loses its colours. For anything but a new
+  text of the whole note use `edit-note NOTE --old WORDS NEW`: all else stays. `--careful`
+  refuses a whole text that leaves out much of the note's (`--anew`: it is meant), or has
+  "(the rest unchanged)" in place of it. A long note is read in parts:
+  `text NOTE --markdown --most 60000 --offset N`.
 - Markdown in notes: paragraphs, `#` headings (`###` and deeper become level 3), `-` and
   `1.` lists (not nested), `>` quotes, code blocks between ```` ``` ````, `---`, tables
   (a header row, a `|---|:-:|--:|` row, then rows of cells; `\|` for a | in a cell),
@@ -160,7 +164,14 @@ ournotes-cli rename-tag todo later     # tag-color later red
   its top left; no area: the page), stored in the note as the app stores a pasted one), and formulas: `$x^2$`
   in a line, `$$...$$` on lines of their own, shown as formulas in the app. Coloured text:
   `<span style="color: #ff6666">...</span>` (red; blue `#2ea8e5`, green `#5fb236`, orange
-  `#f19837`; `background-color` too); `<u>`, `<s>`, `<sub>`, `<sup>`. Other tags are text.
+  `#f19837`; `background-color` too), around a formula all of it, and some of one in its LaTeX:
+  `$E = \textcolor{red}{m} c^2$` (`red`, `orange`, `yellow`, `green`, `blue`, `violet`, `magenta`, `gray`:
+  the app's); `<u>`, `<s>`, `<sub>`, `<sup>`. Other tags are text.
+- Numbers of formulas: `$$E = mc^2 \tag{}$$` has one at the end of its line, counted down the note
+  and again whenever the note is written, here or in the app (it is stored as `\tag{1{}}`: the empty
+  group says that it is counted); `\tag{7}` stays 7. `number-formulas NOTE [--off]` numbers all of a
+  note's, or none. `[(2)](#formula-2)` in Markdown refers to number 2: it becomes a link that says the
+  number the formula has, `(?)` once it has none; `[words](#A heading)` links to a heading of the note.
   `add-image NOTE a.png b.png [--row] [--caption TEXT] [--width PX | --height PX]` puts
   pictures at the end of a note, each on a line of its own, or side by side with `--row`
   (a row: the app shows them as high as each other, as wide as the note at most), with a
@@ -183,7 +194,7 @@ ournotes-cli annotate ABCD2345 --quote "attention is all" --comment "key idea" -
 ournotes-cli annotate ABCD2345 --quote "Theorem 2" --type underline --page 4
 ournotes-cli annotate ABCD2345 --type note --quote "Theorem 2" --comment "check the proof"
 ournotes-cli annotate ABCD2345 --type text --page 1 --at 72,700 --comment "Read for week 3"
-ournotes-cli annotation ANNO2345 --comment "..." --tags "exam"   # change one; --color, --rect
+ournotes-cli annotation ANNO2345 --comment "..." --tags "exam"   # change one; --color, --line-width, --rect
 ournotes-cli note-from-annotations ABCD2345        # a note quoting them, under the item
 ournotes-cli export-pdf ABCD2345 -o annotated.pdf  # a copy of the PDF with them in it
 ```

@@ -37,6 +37,8 @@
 #include <utility>
 
 #include "core/schema.h"
+#include "gui/reader/ink_shapes.h"
+#include "gui/reader/line_widths.h"
 #include "gui/app_context.h"
 #include "gui/common.h"
 #include "gui/icons.h"
@@ -187,7 +189,7 @@ ReaderTab::ReaderTab(int64_t libraryId, const QString& attachmentKey, QWidget* p
         view_->readAloud()->setOwnSpeed(speed.get<double>());
     view_->readAloud()->setTitle(title_);
     connect(this, &ReaderTab::titleChanged, view_->readAloud(), &ReadAloud::setTitle);
-    auto lastPage = lib.setting(libraryId, "lastPageIndex_" + ss(key_));
+    auto lastPage = lib.setting(libraryId, kPagePlacePrefix + ss(key_));
     if (lastPage.is_number_integer() && state.value("pageIndex", Json()) != lastPage)
         state = Json{{"pageIndex", lastPage}, {"scale", state.value("scale", Json())}};
     undo_ = new QUndoStack(this);
@@ -477,7 +479,31 @@ void ReaderTab::buildToolbar()
         if (d.tool == ReaderTool::Select)
             a->setChecked(true);
         connect(a, &QAction::triggered, this, [this, tool = d.tool] { setTool(tool); });
+        if (d.tool == ReaderTool::Ink)
+            inkAction_ = a;
     }
+    // Draw: the button picks the tool; its arrow chooses freehand, a line or an arrow
+    if (inkAction_)
+        if (auto* btn = qobject_cast<QToolButton*>(tb->widgetForAction(inkAction_))) {
+            btn->setObjectName("tool-ink");
+            btn->setPopupMode(QToolButton::MenuButtonPopup);
+            auto* modes = new QMenu(btn);
+            modes->setObjectName("inkModes");
+            auto* group = new QActionGroup(modes);
+            for (InkMode mode : {InkMode::Freehand, InkMode::Line, InkMode::Arrow}) {
+                auto* one = modes->addAction(icon(inkModeIcon(mode)), tr(inkModeLabel(mode)), this, [this, mode] {
+                    useInkMode(mode);
+                    setTool(ReaderTool::Ink);
+                });
+                one->setObjectName(inkModeName(mode));
+                one->setCheckable(true);
+                group->addAction(one);
+            }
+            btn->setMenu(modes);
+            auto saved = qs(AppContext::get().config().get("/reader/inkMode", "freehand").get<std::string>());
+            view_->setInkMode(inkModeNamed(saved));
+            updateInkMode();
+        }
     colorButton_ = new QToolButton(tb);
     colorButton_->setObjectName("annotationColor");
     colorButton_->setPopupMode(QToolButton::InstantPopup);
@@ -491,6 +517,16 @@ void ReaderTab::buildToolbar()
     colorButton_->setIcon(colorIcon(color, 18));
     colorButton_->setEnabled(editable_);
     tb->addWidget(colorButton_);
+    widthButton_ = new QToolButton(tb);
+    widthButton_->setObjectName("lineWidth");
+    widthButton_->setPopupMode(QToolButton::InstantPopup);
+    widthButton_->setEnabled(editable_);
+    widthButton_->setMenu(addLineWidths(new QMenu(widthButton_), schema::kUsualLineWidth, this, [this](double width) { useLineWidth(width); }));
+    auto width = AppContext::get().config().get("/reader/lineWidth", "medium");
+    if (double w = width.is_string() ? schema::lineWidthNamed(width.get<std::string>()) : 0)
+        view_->setLineWidth(w);
+    updateLineWidth();
+    tb->addWidget(widthButton_);
     // Q, W and E: three colours of one's own, the same in every PDF, chosen here
     paletteButton_ = new QToolButton(tb);
     paletteButton_->setObjectName("colorPalette");
@@ -527,6 +563,7 @@ void ReaderTab::buildToolbar()
     updatePalette();
     connect(&AppContext::get(), &AppContext::annotationPaletteChanged, this, &ReaderTab::updatePalette);
     connect(&AppContext::get(), &AppContext::appearanceChanged, this, &ReaderTab::updatePalette);  // the gear's ink
+    connect(&AppContext::get(), &AppContext::appearanceChanged, this, &ReaderTab::updateLineWidth);
     connect(view_, &PdfView::paletteColorRequested, this,
             [this](int i) { useColor(annotationPalette().value(i)); });
 
@@ -650,6 +687,41 @@ void ReaderTab::useColor(const QString& color)
     view_->setColor(color);
     colorButton_->setIcon(colorIcon(color, 18));
     AppContext::get().config().set("/reader/color", ss(color));
+}
+
+void ReaderTab::useLineWidth(double width)
+{
+    view_->setLineWidth(width);
+    AppContext::get().config().set("/reader/lineWidth", schema::lineWidthNearest(width).value);
+    updateLineWidth();
+}
+
+void ReaderTab::updateLineWidth()
+{
+    const double width = view_->lineWidth();
+    widthButton_->setIcon(lineWidthIcon(width, 18));
+    widthButton_->setToolTip(tr("Line width of underlines, areas and drawings: %1").arg(tr(schema::lineWidthNearest(width).name).toLower()));
+    checkLineWidth(widthButton_->menu(), width);
+}
+
+void ReaderTab::useInkMode(InkMode mode)
+{
+    view_->setInkMode(mode);
+    AppContext::get().config().set("/reader/inkMode", ss(inkModeName(mode)));
+    updateInkMode();
+}
+
+void ReaderTab::updateInkMode()
+{
+    if (!inkAction_)
+        return;
+    const InkMode mode = view_->inkMode();
+    inkAction_->setIcon(icon(inkModeIcon(mode)));
+    inkAction_->setToolTip(tr("%1 (%2)").arg(tr(inkModeLabel(mode))).arg(7));
+    if (auto* btn = toolbar_ ? qobject_cast<QToolButton*>(toolbar_->widgetForAction(inkAction_)) : nullptr)
+        if (auto* menu = btn->menu())
+            for (auto* a : menu->actions())
+                a->setChecked(a->objectName() == inkModeName(mode));
 }
 
 void ReaderTab::updatePalette()
@@ -812,7 +884,7 @@ void ReaderTab::saveViewState()
 
 void ReaderTab::savePosition()
 {
-    AppContext::get().library().setSetting(libraryId_, "lastPageIndex_" + ss(key_), view_->currentPage());
+    AppContext::get().library().setSetting(libraryId_, kPagePlacePrefix + ss(key_), view_->currentPage());
 }
 
 // In a tab not shown, once it is: each pause in typing a note (an item change) reloaded

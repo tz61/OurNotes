@@ -176,6 +176,7 @@ const std::vector<Preference>& preferences()
         {"fulltext", "/fulltext/enabled", "bool", true, {}, 0, 0, "PDFs' text indexed for full-text search"},
         {"citation-style", "/ui/citationStyle", "style", "apa", {}, 0, 0, "the style of Copy Citation and bibliographies"},
         {"annotation-color", "/reader/color", "color", "#ffd400", {}, 0, 0, "the colour new annotations get"},
+        {"line-width", "/reader/lineWidth", "choice", "medium", {"thin", "medium", "thick"}, 0, 0, "how thick new underlines, areas and drawings are"},
         {"palette", "/reader/palette", "colors", Json::array({"#ffd400", "#ff6666", "#5fb236"}), {}, 0, 0, "the colours of Q, W and E on a page"},
         {"sync-auto", "/sync/auto", "bool", true, {}, 0, 0, "sync after changes, here or on another computer"},
         {"sync-interval", "/sync/intervalMinutes", "int", 15, {}, 0, 1440, "also sync every so many minutes; 0: only after changes"},

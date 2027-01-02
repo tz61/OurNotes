@@ -1,48 +1,60 @@
 ## What's new
 
-**Text on a page, as large as wanted**
+**Reading aloud, over music**
 
-- On computers a text box was always 14 points, larger than a paper's own text. Drag a corner now: the box
-  gets larger or smaller with its text and formulas (an edge, as before, only makes its lines longer or
-  shorter); or choose *Text Size* in its menu, from 6 to 72 points
-- On phones and tablets, touch the text and then A− or A+
-- New text is as large as the page's own, or as the text box put into this PDF or changed last
+- A volume for what is read aloud, in the bar over the page and in the settings: for all PDFs, kept on each
+  device by itself. Google's voices, and all voices on Android, get up to three times as loud as they are,
+  without crackling; the systems' own voices elsewhere are at their loudest by themselves
+- On phones and tablets, music that plays already as the reading begins plays on beside it. Without music all
+  is as before. On an iPhone the lock screen's buttons are the music's then
 
-**Reading aloud, and marking what is heard**
+**Marking up PDFs**
 
-- On computers, Esc puts the highlighter or another tool down first and closes a translation, and the PDF is
-  read on. The next Esc ends the reading. R is as it was
+- Three widths, thin, medium and thick, for underlines, areas and drawings: on computers in the toolbar and in an
+  annotation's menu, on phones and tablets under the colors
+- *Draw* makes straight lines and arrows, too. The eraser cuts a line where it is rubbed
+- The text inside an area can be selected and its links clicked: only its line is the area's own. It is moved by
+  the line, and resized by eight handles on it
+- The words over an underline can be selected: it is clicked at its line
+- Text on a page is typed on the page itself, without a white box under it on dark pages
 
-**Where a link leads**
+**Notes: a page to read and write on**
 
-- The preview of a link in a PDF was sometimes a narrow strip, as wide as an equation's number or a table's
-  heading, or showed the other column. It is as wide now as the column the link leads to. Of 18,463 links in
-  296 papers, 1,226 showed less than 30% of the page's width; now 10 do, to narrow tables and short lines
+- On computers a note has lines of a length that reads well, its headings beside it, grounds for code and lines
+  beside quotes; on phones the same grounds, *Contents* and *Find in Note*, and wide tables and code that are moved
+  sideways by themselves
+- A note opens where it was left, on this computer or another device, and at the size it was given there
+- Every line is as high with Chinese in it as without, and a table's columns are divided so that words stay whole
+- Long notes open faster: in 0.4 seconds on a Pixel 3, where it took more than 2
+- *Continue Reading* is on computers as well, over the list of the library, and has notes in it
+- Undo goes back to where the change was made; zoomed or resized, a note stays at its place
+- Fixed: empty lines that came or went as a note was opened, and crashes at a table's edge, after an undo and, on
+  iPhones, as a formula was tapped
 
-**Tabs and the library, on computers**
+**Formulas**
 
-- Back in the library from the tab of a PDF or a note, its item is selected: where the list shows it already,
-  or else in the first of its collections
-- The status bar names the article in front: first author, year and address, which a click opens
-- A tab's menu (a right click) copies a reference to it, a link or its entry for a bibliography
-- With a PDF open the window gets no narrower than the toolbar, so that the find field and all buttons stay
-  in sight
+- Numbers at the end of a formula's line, (1), (2)…: for one, for all of a note or for each new one. They are counted
+  again as formulas come, move and go
+- References to them, and to headings, that keep the right number, are followed with a click, and back with Ctrl+Left
+- Some of a formula can be selected, copied, cut and colored: a term, a numerator, some of its lines
+- Aligned lines need no environment: `a &= b \\ &= c`, and Ctrl+Enter begins the next. `\\[6pt]`, `align*` and the
+  other starred environments, and LaTeX's colors are known
+- Signs that were missing or others (the left `\big\langle`, `\Omega` where LyX's fonts are installed) are right
+- Headings show their formulas, not their LaTeX, in the lists of headings as well
 
-**Notes**
+**Reading time**
 
-- On computers, *Add Note* beside a PDF made none where there was one already: it makes a new one now
-- On computers, lists stand in only as far as their numbers need, and by the size of the text
+- The time with a note counts, as part of its paper's; the window says what a day's time went to
+- A page is read without touching anything: up to 3 minutes without input count now, and a PDF read aloud counts
+  throughout. How many minutes is a setting, the same on all devices
 
 **Command line and chats**
 
-- Answers to chats are shorter, and cost fewer tokens: empty fields are left out, and what all entries have
-  alike is said once. A list of 22 papers took 27,300 characters and takes 8,200, 62
-  collections took 7,700 and take 3,600, 54 annotations took 8,900 and take 6,300
-- `list_collections` finds collections by their names (`query`; `ournotes-cli collections --search`), and
-  items say which collections they are in by path
-- `ournotes-cli annotation KEY --font-size N` takes the text box with it; for chats, `edit_annotation` has
-  `text_size` and `get_annotations` tells it. For chats on the web, `ournotes-cli` is to be updated on the
-  server; `ournotesd` is as it was
+- `annotate` and `annotation` have `--line-width`; for chats, `annotate_pdf` and `edit_annotation` have `line`
+- `number-formulas` (for chats `number_formulas`) numbers a note's formulas, and `[(2)](#formula-2)` refers to one
+- Chats read a long note whole, in parts. `edit_note` refuses a text that leaves out much of the note, unless all of
+  it is to be replaced; `list_changes` and `undo_change` are there with `mcp --write` as well
+- For chats on the web, `ournotes-cli` is to be updated on the server; `ournotesd` is as it was
 
 ## Downloads
 

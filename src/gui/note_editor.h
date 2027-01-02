@@ -1,19 +1,24 @@
 #pragma once
 
+#include <QHash>
 #include <QTextEdit>
 #include <QTimer>
 #include <QWidget>
 
 #include <functional>
+#include <memory>
 #include <optional>
+#include <tuple>
 #include <vector>
 
 #include "core/json.h"
+#include "gui/math_parts.h"
 
 class QComboBox;
 class QFrame;
 class QListWidget;
 class QLabel;
+class QMenu;
 class QToolBar;
 class QSplitter;
 class QToolButton;
@@ -25,6 +30,7 @@ class SearchField;
 class WrapToolBar;
 
 class FittedImageHandler;
+class NoteOutline;
 
 // QTextEdit for notes: stores pasted/dropped images as embedded note attachments,
 // fits images to the width, and edits LaTeX formulas ($…$ and $$…$$).
@@ -32,6 +38,7 @@ class NoteTextEdit : public QTextEdit {
     Q_OBJECT
 public:
     explicit NoteTextEdit(QWidget* parent = nullptr);
+    static constexpr int kColumn = 62;  // letters' heights: the longest line
     std::function<QString(const QImage&)> storeImage;  // returns a resource name
     // Ctrl+wheel, Ctrl+= / Ctrl+- / Ctrl+0: +1 larger text, -1 smaller, 0 the default
     std::function<void(int)> zoomBy;
@@ -51,17 +58,59 @@ public:
 
     // Starts an empty formula (or one made of the selected text) at the cursor, in place.
     void insertMath(bool display);
+    // In a formula being written: its next line, the = under the one above (see alignedLine).
+    bool nextAlignedLine();
+    bool writesFormula() const { return !isReadOnly() && runAtCursor().has_value(); }
+    // A $…$ just written that is all of its line is a displayed formula, $$…$$, as the line is left
+    // (Enter, a click elsewhere, the note closed): a step of its own, undone it is as it was typed.
+    void finishLine(bool leaving = false);
+    // The numbers of displayed formulas (note_numbers.h): one of them, or all, with a number that is
+    // counted, or without. Whatever is put in or taken out, they are counted again in the same step.
+    void numberFormula(int at, bool on);
+    void numberFormulas(bool on);
     // After loading HTML: formulas on the text baseline, readable text colours.
     void prepareDocument();
     // Renders formulas whose source is being edited (all of them, or those the
     // cursor has left).
     void commitMathEdits(bool all);
+    // While there is one, the text may get another size, or longer or shorter lines: what is at
+    // the text cursor stays where it is in the window, or, that one out of sight, what is at the
+    // top; as the text is zoomed with the wheel, what is under the pointer. One within another
+    // is the outer one's.
+    class Staying {
+    public:
+        // `height`: the viewport's before, when it has changed already
+        explicit Staying(NoteTextEdit* edit, int height = -1);
+        ~Staying();
+        Staying(const Staying&) = delete;
+        Staying& operator=(const Staying&) = delete;
+
+    private:
+        NoteTextEdit* edit_;
+    };
+    int place() const;     // (see NoteEditor)
+    void goTo(int place);
+    bool isStaying() const { return staying_ > 0; }  // what scrolls now is not the reader
+    std::function<void()> wentTo;  // a link was followed, or one went back
+    // Links in the note to its own formulas and headings (note_numbers.h). Followed, the place is marked
+    // for a moment, and Ctrl+Left leads back to where one was (Ctrl+Right there again), as in a PDF:
+    // until something is typed or the text cursor is moved, when they go by words again.
+    bool followHere(const QString& url);  // false: it leads elsewhere
+    bool canGoBack() const { return !back_.empty(); }
+    void forgetPlaces() { back_.clear(), forward_.clear(), followed_ = false, marked_ = -1; }  // (another note)
+    void goBack(bool forward = false);
+    void referToFormula(int at);  // a link to it where the text cursor is: its number
+    void referToHeading(const QString& words);
+    void copyReference(int at);  // to the formula there, to be pasted. Nothing scrolls, nor the cursor moves
+    // The formulas there are to refer to, as they look, in a menu; `first`: done before one is
+    void fillFormulas(QMenu* menu, const std::function<void()>& first = {});
+    void fillHeadings(QMenu* menu, const std::function<void()>& first = {});
     // True while the editor adjusts the document itself (not a user edit).
     bool isInternalEdit() const { return internal_ > 0; }
 
     // Tables: one with a header row and an empty row, `columns` wide, at `at` (after its
     // line, or in it when it is empty); and what the context menu does to the table at `at`.
-    void insertTable(const QTextCursor& at, int columns = 2);
+    void insertTable(const QTextCursor& at, int columns = 2, int rows = 2);
     enum class TableEdit { RowAbove, RowBelow, ColumnLeft, ColumnRight, DeleteRow, DeleteColumn, DeleteTable };
     void editTable(const QTextCursor& at, TableEdit edit);
 
@@ -80,6 +129,24 @@ public:
     // A picture of another note, pasted from it, by its resource name ("attachment:KEY"):
     // this note keeps a copy of its own (storeImage).
     std::function<QImage(const QString& name)> loadPicture;
+    // Parts of formulas (note_formula_parts.cpp): a selection begun or ended in a formula, by the
+    // mouse, takes of it the signs passed, as LaTeX is made of them (see math_parts.h): one term of
+    // it, a numerator, a row. Copied, cut, deleted, coloured it is that part, in the note's text a
+    // whole formula always. The formulas selected in part: at the start or the end, or one alone.
+    struct FormulaPart {
+        int at = 0;  // where the formula is
+        MathParts::Range part;
+        bool operator==(const FormulaPart& o) const { return at == o.at && part == o.part; }
+    };
+    std::vector<FormulaPart> formulaParts() const;
+    void setFormulaParts(std::vector<FormulaPart> parts);
+    // Selected: a part of one formula, or something in a formula's source, and nothing else
+    bool insideFormula() const;
+    QRectF formulaRect(int pos) const;  // where the formula there is drawn, in the viewport
+    // What is selected of formulas in a colour LaTeX has a name for ("": in none), also in one's
+    // source; there with nothing selected, what is typed next. False: nothing of a formula is selected.
+    bool colorFormula(const QString& name);
+    void removeFormulaParts();  // with what is selected between them
     int pickedPicture() const;  // where the picture picked is, or -1
     bool caretHidden() const { return caretHidden_; }  // (see updateCaret)
     void pickPicture(int pos);
@@ -127,13 +194,21 @@ private:
     bool convertTypedMarkdown(const QString& typed);
     bool convertTypedTable();       // Enter after a table's header and delimiter rows
     bool tableKey(QKeyEvent* e);    // Tab, Shift+Tab, Enter in a table
-    // Text as rich text in `out`, Markdown or plain; its formulas ($…$, $$…$$) as formulas.
-    void textDocument(const QString& text, bool markdown, QTextDocument* out) const;
     // Plain text with formulas in it, at the cursor as plain text goes in: in the format
     // there, its lines of this one's kind (a heading's), its formulas in that colour.
     void insertTextWithFormulas(const QString& text);
     bool markdown_ = false;
     int wheelZoom_ = 0;  // Ctrl+wheel turned less than a notch
+    std::optional<QPoint> zoomPoint_;  // the pointer, while the wheel zooms
+    struct {
+        int at = -1;  // the place in the text, and
+        qreal y = 0;  // its line's top in the viewport
+        bool caret = false;
+        // as it was left: nothing moved since, another change (a window's edge dragged) goes on
+        // from the same place, and back to it
+        int revision = -1, cursor = -1, scroll = -1;
+    } stay_;
+    int staying_ = 0;
     struct MathRun {
         int start = 0, end = 0;
         bool display = false;
@@ -154,10 +229,73 @@ private:
     std::vector<MathRun> mathRuns() const;
     std::vector<MathRun> mathRuns(const QTextBlock& block) const;  // (those in one block)
     std::optional<MathRun> runAtCursor() const;
-    void updateMathPreview();
+    void updateMathPreview(bool mayScroll = true);
+    void cursorMoved();
+    // a press, and its release, while a formula's source is open
+    // a point in a formula: where it is, and the point in its image. (No cursor is kept there: the note
+    // changed, one could come to be in two cells of a table, and Qt crashed as their row was removed.)
+    struct FormulaPoint {
+        int at = -1;
+        QPointF point;
+        int position() const { return at; }
+    };
+    QHash<int, QRectF> drawnAt_;  // where formulas were drawn last, in the note (to the pixel: images_ has it within two)
+    std::shared_ptr<const MathParts> partsAt(int pos, qreal* scale = nullptr, QRectF* rect = nullptr) const;  // (rect: in the viewport)
+    std::optional<FormulaPoint> formulaPoint(const QPoint& viewportPos);
+    void pressAtFormula(QMouseEvent* e);  // before the press, and
+    void pressedAtFormula(QMouseEvent* e);  // after it
+    void selectTo(const QPoint& viewportPos);
+    void selectParts();
+    void openFormulaPart();
+    void undoSelected(bool undo);  // undo, or redo, with something selected
+    bool partsKey(QKeyEvent* e);  // a key for parts of formulas selected (true: used)
+    void drawSelectedFormulas(QPainter& p, const QHash<int, QRectF>& drawn) const;  // (drawn: where each is)
+    struct {
+        std::vector<FormulaPart> of;
+        int anchor = 0, position = 0, revision = -1;  // the selection they are of, and the text
+    } parts_;
+    struct Colored {  // steps to undo that changed colours of parts: these, before it and after
+        int before = 0, after = 0;
+        std::vector<FormulaPart> were, are;
+    };
+    std::vector<Colored> colored_;
+    std::optional<FormulaPoint> partsFrom_, partsTo_;
+    int partsAnchor_ = -1;    // (partsFrom_ is that of the selection from there)
+    bool selecting_ = false;  // the button is down, and what it passes is selected
+    bool selectedFar_ = false;
+    int pressScroll_ = 0;
+    void pressAtMath(QMouseEvent* e, const std::function<void()>& press);
+    void releaseAtMath();
+    // Renders the formula being edited; `c` is at the same words after it. (By itself a cursor beside
+    // that formula came to hold both: opened then, the one beside it took its place.)
+    QTextCursor committed(QTextCursor c);
+    bool onMathSource(const MathRun& run, const QPoint& viewportPos) const;
+    void keepInSource();
+    enum class MathPress { None, Source, Beside, Preview } mathPress_ = MathPress::None;
+    MathRun pressedRun_;
     void leaveMath(const MathRun& run, bool nextLine);
+    void showAt(int position, int y);  // the text cursor put there, its line so far down
+    void openLink(const QString& url);
+    QTextCursor seenCursor() const;  // the text cursor, or, that one out of sight, a line that is seen
+    struct Place {
+        int top = 0, caret = 0;
+    };
+    std::vector<Place> back_, forward_;
+    bool followed_ = false;  // Ctrl+Left and Right are for these
+    int marked_ = -1;        // the paragraph that was gone to
+    QTimer markedTimer_;
+    void countAgain();  // the formulas' numbers, with the step before
+    bool counting_ = false;
+    QTextCursor written_;  // at a $…$ just written: its line left with nothing else in it, it is $$…$$
     QTextCharFormat outerFormat(const QTextBlock& block, int formulaPosInBlock) const;
     void adaptColors();
+
+    void drawBullets(QPainter& p, const QRect& area) const;
+    void drawMarks(QPainter& p, const QRect& area) const;  // under the text (see note_marks.h)
+    // In a wide window the lines are no longer than can be read, in the middle
+    void centre();
+    void fitTables();  // their columns, to the width there is
+    QTimer tablesTimer_;
 
     // pictures (note_pictures.cpp)
     void setUpPictures();
@@ -225,10 +363,14 @@ private:
 
     FittedImageHandler* images_ = nullptr;
     QLabel* preview_ = nullptr;
+    bool placingPreview_ = false;  // (the note is scrolled to make room for it)
     QPoint pressPos_;
     int internal_ = 0;
+    int steps_ = 0;          // to undo, after the last change
+    bool undoing_ = false;   // that change was one undone
     bool committing_ = false;
     bool editingMath_ = false;  // the cursor was inside a formula's source
+    bool composingMath_ = false;  // an input method writes in it: told as a change of all its paragraph
     bool pairTyped_ = false;    // the formula being typed was opened with "$$" in a line
     bool swallowDollar_ = false;  // a formula was just closed with "$": a second one is not text
     QTextCursor revealed_;      // the heading shown as "## …" (see revealHeading)
@@ -261,11 +403,17 @@ public:
     void flush();
     void appendHtml(const QString& html);
     void focusEditor();
+    // How far down one is: a place in its text, at the top; 0 at its beginning. And there again,
+    // with the text cursor. A note opens where it was left, here or on another device (note_place.h).
+    int place() const { return edit_->place(); }
+    void goTo(int place) { edit_->goTo(place); }
+    void follow(const QString& url) { edit_->followHere(url); }  // to a formula or a heading in it
     // Text size, in percent of the interface's (the stored note is not changed); it
     // starts at the default from the preferences.
     int zoom() const { return zoom_; }
     void setZoom(int percent);
     static int defaultZoom();  // /notes/zoom
+    static std::optional<int> zoomOf(const QString& key);  // a note's own, once it was made larger or smaller
     // Find in the note: a bar at the bottom of the note, opened with Ctrl+F there and
     // closed with Esc, a search field like the others (history, Tab, Aa); the hits are
     // marked, the current one more, Enter goes to the next one and Shift+Enter back.
@@ -300,8 +448,19 @@ private:
     void toggleQuote();
     void insertLink();
     void setTextColor(const QColor& c, bool background);
+    void clearFormatting();
+    // join: with the change to `parts`, the formulas selected in part, just made
+    void format(const std::vector<std::tuple<int, int, QTextCharFormat>>& pieces, const std::vector<NoteTextEdit::FormulaPart>& parts, bool join);
+    void toggleCode();
+    void choosePictures();
+    void buildToolbar();
+    void showOutline();  // beside the note, where there is room and enough to show
+    bool fitOutline(int width);  // (of the note and it together; false: as it was)
     void updateToolbar();
     void zoomBy(int steps);
+    void keepZoom(std::optional<int> percent);  // for the next time the note is opened
+    void moved();  // by the reader: its place is kept, once they stay there
+    void keepPlace();
     QString storeImage(const QImage& image);
     void buildFindBar();  // (see openFind)
     void closeFind(bool focusNote);
@@ -310,6 +469,8 @@ private:
     void markHits();
 
     NoteTextEdit* edit_;
+    NoteOutline* outline_ = nullptr;
+    QAction* codeAct_ = nullptr;
     QWidget* findBar_ = nullptr;
     SearchField* find_ = nullptr;
     QLabel* findStatus_ = nullptr;
@@ -323,8 +484,11 @@ private:
     QAction* strikeAct_;
     QToolButton* zoomButton_;  // shows the text size, resets it
     QFont baseFont_;
+    bool evenLines_ = false;  // baseFont_ has them (see evenLines)
     int zoom_ = 100;
     int defaultZoom_ = 100;
+    QTimer zoomTimer_;
+    QTimer placeTimer_;
     QTimer saveTimer_;
     int64_t libraryId_ = 0;
     QString key_;

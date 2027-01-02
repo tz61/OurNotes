@@ -19,7 +19,9 @@
 
 #include <algorithm>
 
+#include "core/formula_tag.h"
 #include "gui/math_render.h"
+#include "gui/note_html.h"
 
 namespace on::gui {
 
@@ -71,6 +73,17 @@ QTextImageFormat imageFormatAt(const QTextDocument* doc, int pos)
 }
 
 qreal aspectOf(const QSizeF& s) { return s.height() > 0 ? s.width() / s.height() : 1; }
+
+// A formula's number taken out of its LaTeX, to be drawn at the end of its line; in a line of text
+// right after it, where one was written by hand (what is counted are those on lines of their own)
+void numberOf(const QTextDocument* doc, int pos, QString& latex, QString& number)
+{
+    if (!latex.contains(QLatin1String("\\tag")))
+        return;
+    if (!readFormulaTag(latex.toStdString()).counted || isDisplayedFormula(doc->findBlock(pos)))
+        number = mathNumber(latex);
+    latex = mathBody(latex);
+}
 
 } // namespace
 
@@ -167,12 +180,16 @@ FittedImageHandler::Geometry FittedImageHandler::geometry(QTextDocument* doc, in
 {
     Geometry g;
     auto img = format.toImageFormat();
-    QString latex;
+    QString latex, number;
     bool display = false;
-    MathImage ink;
+    MathImage ink, count;
     if (parseMathResourceName(img.name(), &latex, &display)) {
         QFont font = formatFont(doc, format);
-        const auto m = ink = renderMath(latex, display, QFontInfo(font).pixelSize() * 1.2, color(format), dpr);
+        const qreal size = QFontInfo(font).pixelSize() * 1.2;
+        numberOf(doc, pos, latex, number);
+        const auto m = ink = measureMath(latex, display, size, dpr);
+        if (!number.isEmpty())
+            count = measureMath(number, false, size, dpr);
         // Qt centres AlignMiddle objects a quarter of the x-height above the line; pad the box so that
         // the formula's own baseline lands on the text baseline.
         QFontMetricsF metrics(font);
@@ -224,16 +241,35 @@ FittedImageHandler::Geometry FittedImageHandler::geometry(QTextDocument* doc, in
         }
     }
     qreal avail = availableWidth(doc, pos);
-    if (g.size.width() > avail) {
-        g.scale = avail / g.size.width();
+    // (not in a table: its columns are as wide as what is in them)
+    const auto own = latex.isEmpty() ? QTextBlock() : doc->findBlock(pos);
+    const bool alone = own.isValid() && own.length() == 2 && doc->textWidth() > 0 && !qobject_cast<QTextTable*>(doc->frameAt(pos));
+    const bool centred = alone && (own.blockFormat().alignment() & Qt::AlignHCenter);
+    const qreal apart = number.isEmpty() ? 0 : 1.2 * QFontInfo(formatFont(doc, format)).pixelSize();
+    if (const qreal most = alone ? avail : std::max<qreal>(16, avail - apart - count.width); g.size.width() > most) {
+        g.scale = most / g.size.width();
         g.size *= g.scale;
         g.top *= g.scale;
     }
+    if (!number.isEmpty()) {
+        const qreal wide = g.size.width(), line = avail - 1;
+        g.numbered = true;
+        g.numberLeft = alone ? line - count.width : wide + apart;
+        if (alone) {
+            const bool beside = wide + apart + count.width <= line;
+            // (in the middle of the line, or as far as the number lets it)
+            g.left = !centred ? 0 : beside ? std::min((line - wide) / 2, g.numberLeft - apart - wide) : std::max(0.0, (line - wide) / 2);
+            if (!beside)
+                g.numberUnder = ink.descent * g.scale + count.ascent + count.descent * 0.5;
+        }
+        g.size.setWidth(alone ? line : wide + apart + count.width);
+        // (Qt's own layout has the box's middle a quarter of the x-height over the line: as high on both sides)
+        if (g.numberUnder > 0)
+            g.size.setHeight(g.size.height() + 2 * (g.numberUnder + count.descent - ink.descent * g.scale)), g.top += g.numberUnder + count.descent - ink.descent * g.scale;
+    }
     if (quick_ && !latex.isEmpty()) {
-        auto block = doc->findBlock(pos);
-        // (not in a table: its columns are as wide as what is in them)
-        if (block.length() == 2 && (block.blockFormat().alignment() & Qt::AlignHCenter) && avail - 1 > g.size.width() &&
-            !qobject_cast<QTextTable*>(doc->frameAt(pos))) {
+        auto block = own;
+        if (centred && !g.numbered && avail - 1 > g.size.width()) {
             g.left = (avail - 1 - g.size.width()) / 2;
             g.size.setWidth(avail - 1);
         }
@@ -245,13 +281,45 @@ FittedImageHandler::Geometry FittedImageHandler::geometry(QTextDocument* doc, in
         auto line = block.layout() ? block.layout()->lineForTextPosition(pos - block.position()) : QTextLine();
         if (line.isValid() && img.verticalAlignment() == QTextCharFormat::AlignMiddle) {
             const qreal middle = (line.ascent() - line.descent()) / 2;  // over what the words stand on
-            const qreal over = ink.ascent * g.scale, under = ink.descent * g.scale;
+            const qreal over = std::max(ink.ascent * g.scale, g.numbered && g.numberUnder <= 0 ? count.ascent : 0);
+            const qreal under = std::max(ink.descent * g.scale, g.numbered ? g.numberUnder + count.descent : 0);
             // (in whole pixels of the screen, one more for the rounding: else it is blurred)
             g.size.setHeight((std::ceil(2 * std::max(over - middle, under + middle) * dpr) + 1) / dpr);
-            g.top = std::round((middle + g.size.height() / 2 - over) * dpr) / dpr;
+            g.top = std::round((middle + g.size.height() / 2 - ink.ascent * g.scale) * dpr) / dpr;
         }
     }
     return g;
+}
+
+std::optional<FittedImageHandler::OnLine> FittedImageHandler::formulaOnLine(QTextDocument* doc, int pos, const QTextFormat& format)
+{
+    QString latex;
+    bool display = false;
+    if (!parseMathResourceName(format.toImageFormat().name(), &latex, &display))
+        return std::nullopt;
+    const QFont font = formatFont(doc, format);
+    const qreal size = QFontInfo(font).pixelSize() * 1.2;
+    QString number;
+    numberOf(doc, pos, latex, number);
+    const auto ink = measureMath(latex, display, size, qApp->devicePixelRatio());
+    const auto g = geometry(doc, pos, format, qApp->devicePixelRatio());
+    const QFontMetricsF words(font);
+    const auto block = doc->findBlock(pos);
+    // a formula by itself has some room around it
+    const qreal around = display && block.length() == 2 ? words.xHeight() * 0.7 : 0;
+    qreal over = ink.ascent * g.scale, under = ink.descent * g.scale;
+    if (g.numbered) {
+        const auto count = measureMath(number, false, size, qApp->devicePixelRatio());
+        under = std::max(under, g.numberUnder + count.descent);
+        over = std::max(over, count.ascent - g.numberUnder);
+    }
+    // in a table a high one goes into its cell's room at the top, so that the row's first lines
+    // stay beside each other
+    auto* table = qobject_cast<QTextTable*>(doc->frameAt(pos));
+    if (table && table->cellAt(pos).firstPosition() == block.position() &&
+        !block.text().left(pos - block.position()).contains(QChar::LineSeparator))
+        over -= table->format().cellPadding() - (quick_ ? 3 : 0);
+    return OnLine{g.size.width(), std::max(over, words.ascent()) + around, std::max(under, words.descent()) + around};
 }
 
 QSizeF FittedImageHandler::intrinsicSize(QTextDocument* doc, int pos, const QTextFormat& format)
@@ -276,11 +344,32 @@ void FittedImageHandler::drawObject(QPainter* painter, const QRectF& rect, QText
     QString latex;
     bool display = false;
     if (parseMathResourceName(img.name(), &latex, &display)) {
-        QFont font = formatFont(doc, format);
-        auto m = renderMath(latex, display, QFontInfo(font).pixelSize() * 1.2, color(format), dpr);
-        painter->drawImage(QRectF(rect.left() + g.left, rect.top() + g.top, m.width * g.scale,
-                                  (m.ascent + m.descent) * g.scale),
-                           m.image);
+        const qreal size = QFontInfo(formatFont(doc, format)).pixelSize() * 1.2;
+        QString number;
+        numberOf(doc, pos, latex, number);
+        dpr_ = dpr;
+        if (later_ && !mathDrawn(latex, display, size, color(format), dpr) && later_(pos)) {
+            painter->restore();
+            return;
+        }
+        auto m = renderMath(latex, display, size, color(format), dpr);
+        qreal top = rect.top() + g.top;
+        // Qt puts it at the middle of its line: from there to what the words stand on (whole pixels)
+        const auto block = doc->findBlock(pos);
+        const auto line = quick_ || !block.layout() ? QTextLine() : block.layout()->lineForTextPosition(pos - block.position());
+        if (line.isValid() && img.verticalAlignment() == QTextCharFormat::AlignMiddle) {
+            const qreal stand = rect.top() - (line.height() - rect.height()) / 2 + line.ascent() + std::max<qreal>(0, line.leading());
+            top = std::round((stand - m.ascent * g.scale) * dpr) / dpr;
+        }
+        const QRectF place(rect.left() + g.left, top, m.width * g.scale, (m.ascent + m.descent) * g.scale);
+        painter->drawImage(place, m.image);
+        if (g.numbered) {  // (in the colour of the note's formulas, whatever this one's is)
+            const auto count = renderMath(number, false, size, colorSource_ ? colorSource_() : QColor(Qt::black), dpr);
+            const qreal stand = top + m.ascent * g.scale + g.numberUnder;
+            painter->drawImage(QRectF(std::round((rect.left() + g.numberLeft) * dpr) / dpr, std::round((stand - count.ascent) * dpr) / dpr, count.width, count.ascent + count.descent), count.image);
+        }
+        if (drawn_)
+            drawn_(pos, painter->worldTransform().mapRect(place));
     } else {
         QImage image = imageResource(doc, img.name());
         QRectF at = rect.adjusted(g.gap, 0, -g.gap, 0);
@@ -292,6 +381,48 @@ void FittedImageHandler::drawObject(QPainter* painter, const QRectF& rect, QText
         }
     }
     painter->restore();
+}
+
+void FittedImageHandler::drawAhead(QTextDocument* doc, int pos, const QTextFormat& format)
+{
+    QString latex;
+    bool display = false;
+    if (dpr_ > 0 && parseMathResourceName(format.toImageFormat().name(), &latex, &display))
+        renderMath(mathBody(latex), display, QFontInfo(formatFont(doc, format)).pixelSize() * 1.2, color(format), dpr_);
+}
+
+// (where drawObject has it, but for how Qt rounds)
+std::optional<FittedImageHandler::Formula> FittedImageHandler::formulaAt(QTextDocument* doc, int pos, qreal dpr)
+{
+    Formula f;
+    const auto format = imageFormatAt(doc, pos);
+    if (!parseMathResourceName(format.name(), &f.latex, &f.display))
+        return std::nullopt;
+    QString number;
+    numberOf(doc, pos, f.latex, number);
+    const auto block = doc->findBlock(pos);
+    const auto origin = doc->documentLayout()->blockBoundingRect(block).topLeft();  // (laid out)
+    const auto* layout = block.layout();
+    int at = pos - block.position();
+    if (layout && !layout->preeditAreaText().isEmpty() && at >= layout->preeditAreaPosition())
+        at += layout->preeditAreaText().size();
+    const auto line = layout ? layout->lineForTextPosition(at) : QTextLine();
+    if (!line.isValid())
+        return std::nullopt;
+    const auto g = geometry(doc, pos, format, dpr);
+    f.format = format;
+    f.pixelSize = QFontInfo(formatFont(doc, format)).pixelSize() * 1.2;
+    f.scale = g.scale;
+    const auto m = measureMath(f.latex, f.display, f.pixelSize, dpr);
+    const qreal stand = origin.y() + line.y() + line.ascent() + std::max<qreal>(0, line.leading());
+    const qreal top = std::round((stand - m.ascent * g.scale) * dpr) / dpr;
+    const qreal left = origin.x() + std::min(line.cursorToX(at), line.cursorToX(at + 1));
+    f.rect = QRectF(left + g.left, top, m.width * g.scale, (m.ascent + m.descent) * g.scale);
+    if (g.numbered) {
+        const auto count = measureMath(number, false, f.pixelSize, dpr);
+        f.number = QRectF(left + g.numberLeft, top + m.ascent * g.scale + g.numberUnder - count.ascent, count.width, count.ascent + count.descent);
+    }
+    return f;
 }
 
 QRectF FittedImageHandler::pictureRect(QTextDocument* doc, int pos)

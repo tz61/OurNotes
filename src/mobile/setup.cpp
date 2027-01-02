@@ -12,8 +12,8 @@
 #endif
 
 #include "gui/common.h"
+#include "gui/glyphs.h"
 #include "mobile/covers.h"
-#include "mobile/glyphs.h"
 #include "ournotes/version.h"
 
 namespace on::mobile {
@@ -26,7 +26,7 @@ public:
     QImage requestImage(const QString& id, QSize* size, const QSize& requested) override
     {
         QColor color('#' + id.section('/', 1, 1));
-        auto image = glyph(id.section('/', 0, 0), color.isValid() ? color : QColor(Qt::black),
+        auto image = gui::glyph(id.section('/', 0, 0), color.isValid() ? color : QColor(Qt::black),
                            requested.isValid() ? requested : QSize(24, 24));
         if (size)
             *size = image.size();

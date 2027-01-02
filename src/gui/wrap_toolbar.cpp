@@ -45,7 +45,7 @@ void WrapToolBar::actionEvent(QActionEvent* e)
         auto* b = new QToolButton(this);
         b->setDefaultAction(e->action());
         b->setAutoRaise(true);
-        b->setToolButtonStyle(Qt::ToolButtonTextOnly);
+        b->setToolButtonStyle(e->action()->icon().isNull() ? Qt::ToolButtonTextOnly : Qt::ToolButtonIconOnly);
         b->setFocusPolicy(Qt::NoFocus);  // keep the focus in the text
         flow_->addWidget(b);
     } else if (e->type() == QEvent::ActionRemoved) {

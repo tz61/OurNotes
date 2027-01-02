@@ -55,8 +55,13 @@
     ]},
     {"title": "Notes", "keys": [
         ["Ctrl+B / Ctrl+I / Ctrl+U", "Bold, italic, underline"],
+        ["Ctrl+E", "Code"],
+        ["Ctrl+Shift+8 / Ctrl+Shift+7", "Bulleted / numbered list"],
+        ["Ctrl+Shift+9", "Quote"],
         ["Ctrl+K", "Link"],
         ["Ctrl+M / Ctrl+Shift+M", "Inline / display formula (or $…$, $$…$$)"],
+        ["Ctrl+Enter", "In a formula: the next line, aligned at ="],
+        ["Ctrl+Left / Ctrl+Right", "After a link in the note: back / there again"],
         ["# / - / 1. / >", "Line start, then space: heading, lists, quote"],
         ["Backspace", "At a heading's start: its #s, to edit"],
         ["Ctrl+= / Ctrl+- / Ctrl+0", "Text size (also Ctrl+wheel)"],

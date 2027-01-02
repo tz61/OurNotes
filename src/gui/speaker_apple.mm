@@ -174,8 +174,7 @@ public:
         utterance.number = id;
         utterance.voice = voiceFor(language.toNSString());
         utterance.rate = appleRate(rate);
-        if (isQuiet())
-            utterance.volume = 0;
+        utterance.volume = isQuiet() ? 0 : (float)std::min(volume(), 1.0);
         [voice_->synthesizer speakUtterance:utterance];
     }
     void stop() override
@@ -196,8 +195,11 @@ public:
         AVAudioSession* session = AVAudioSession.sharedInstance;
         MPNowPlayingInfoCenter* now = MPNowPlayingInfoCenter.defaultCenter;
         if (use == Use::Reading) {
-            // (heard with the switch at the side on silent as well, and with the screen locked)
-            [session setCategory:AVAudioSessionCategoryPlayback mode:AVAudioSessionModeSpokenAudio options:0 error:nil];
+            // (heard with the switch at the side on silent as well, and with the screen locked. Over the
+            // music of another app if there is some: it plays on. The buttons of the lock screen are
+            // that app's then, so only then)
+            const AVAudioSessionCategoryOptions beside = session.otherAudioPlaying ? AVAudioSessionCategoryOptionMixWithOthers : 0;
+            [session setCategory:AVAudioSessionCategoryPlayback mode:AVAudioSessionModeSpokenAudio options:beside error:nil];
             [session setActive:YES error:nil];
         }
         if (use == Use::None) {

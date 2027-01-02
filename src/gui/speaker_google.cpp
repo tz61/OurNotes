@@ -209,9 +209,10 @@ bool GoogleSpeaker::isWanted()
 
 void GoogleSpeaker::setWanted(bool wanted)
 {
-    auto& config = AppContext::get().config();
-    config.set(kVoice, wanted ? "google" : "system");
-    config.save();
+    auto& ctx = AppContext::get();
+    ctx.config().set(kVoice, wanted ? "google" : "system");
+    ctx.config().save();
+    emit ctx.readAloudVolumeChanged();  // (the one can be louder than the other)
 }
 
 namespace {
@@ -312,6 +313,16 @@ GoogleSpeaker::GoogleSpeaker() : shop_(std::make_shared<Shop>()), sound_(Sound::
     tick_.setInterval(25);
     tick_.setTimerType(Qt::PreciseTimer);
     connect(&tick_, &QTimer::timeout, this, &GoogleSpeaker::tick);
+    sound_->setVolume(volume());
+    turning_.setSingleShot(true);
+    connect(&turning_, &QTimer::timeout, this, [this] { sound_->setVolume(volume()); });
+    if (auto* ctx = AppContext::tryGet())
+        connect(ctx, &AppContext::readAloudVolumeChanged, this, [this] {
+            if (!sound_->glidesTo(volume()))
+                turning_.start(150);
+            else if (!turning_.isActive())
+                turning_.start(30);
+        });
 #if defined(Q_OS_IOS) || defined(Q_OS_ANDROID)
     systems_ = Speaker::systems();
     connect(systems_.get(), &Speaker::interrupted, this, &Speaker::interrupted);

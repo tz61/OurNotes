@@ -35,10 +35,17 @@ Windows, with an app for Android, iPhone and iPad to read, annotate, write notes
   two pages is highlighted or underlined on both as one annotation, as Zotero keeps it
   (across more pages: one for each two).
   Annotation tools: highlight, underline, sticky note, text box, area (image), ink,
-  eraser and picture, eight colours, comments, move/resize. A click on an annotation selects it (Delete
+  eraser and picture, eight colours, comments, move/resize. Draw is freehand, a straight line or an
+  arrow: the arrow on the Draw button chooses (on a phone: a second tap on Draw). Underlines, areas and drawings are thin,
+  medium or thick: the button beside the colour says how the next are drawn, *Line Width* in the menu
+  of one changes it (on a phone: a second tap on the pen or the underline tool, and below the colours of
+  the one that is chosen); exported PDFs have them as thick. Lines and arrows are kept as ink, so they
+  stay in exported PDFs and in Zotero. A click on an annotation selects it (Delete
   deletes it); a comment shows over the page while the mouse rests on its annotation and is
   edited right there after a click on the annotation selected (or on its badge), with `$…$`
-  formulas as in notes. A text box shows its `$…$` and `$$…$$` as formulas too (their source
+  formulas as in notes. An area is selected and moved by its line, and resized by the handles on
+  it; the text, links and highlights inside it are selected and clicked as without it. An underline
+  is clicked at its line as well, and the words over it are selected as any others. A text box shows its `$…$` and `$$…$$` as formulas too (their source
   while it is edited, and in exported PDFs). New text is as large as the page's, or as the text
   box put into the PDF or changed last; a corner dragged makes the box larger or smaller with
   its text (an edge: only its lines longer or shorter), and so does *Text Size* in its menu.
@@ -67,7 +74,7 @@ Windows, with an app for Android, iPhone and iPad to read, annotate, write notes
   the list of the `⋯` button), and all of them back; anywhere but in
   a field or the library's list of items, where it expands all like `+`. Back in the library
   from a tab, the item it shows is selected, in the first of its collections if the list
-  there does not have it. The status bar names the article in front: its first author, year
+  there does not have it. The status bar names the article in front: its first author, date
   and address, which a click opens. A slider in the
   toolbar sets the page colour for all PDFs: white to gray, or black to gray for dark
   pages; only the paper, not the text or the pictures on it. See [Key bindings](#key-bindings).
@@ -88,7 +95,9 @@ Windows, with an app for Android, iPhone and iPad to read, annotate, write notes
   from that one; Space pauses, Esc ends it (with another tool than the first in hand, or a
   translation open, Esc goes back to the first tool and closes the translation, and the next
   Esc ends the reading). A bar over the page goes back and on by sentences
-  and sets the speed, from half to three times as fast, for all PDFs or for this one. Page
+  and sets the speed, from half to three times as fast, for all PDFs or for this one, and the
+  volume, so that it is heard over music: kept on each device by itself, and with Google's voices
+  (on Android with all) up to three times as loud as the voice is. Page
   numbers, running heads, citations, tables and long formulas are left out. The voices are the
   system's own, or, with a [key for Google](docs/server.md#a-key-for-google) on your server,
   Google's WaveNet voices, which sound much better: chosen for each language in Preferences,
@@ -99,20 +108,33 @@ Windows, with an app for Android, iPhone and iPad to read, annotate, write notes
 - **Updates** — at each start OurNotes asks GitHub for the latest release, and says so if there
   is a newer one, with its download page. "Don't Remind Me Again" there, or Preferences, turns
   this off; Help → Check for Updates… looks at any time. Nothing is installed by itself.
-- **Reading time** — counted while OurNotes is in front with a PDF shown, up to the last
-  mouse or keyboard input before a pause of 2 minutes (set in Preferences); the time after
-  that input is not counted, nor is time in the library or another program. Today's total
+- **Reading time** — counted while OurNotes is in front with a PDF or a note shown. A page is read
+  without touching anything, so up to 3 minutes without input count as well (set in Preferences or
+  a phone's settings, for all your devices at once), and a PDF read aloud counts throughout. Another
+  window or program in front, or OurNotes minimized, ends it at once, and time in the library is not
+  counted: the same on computers, phones and tablets. Today's total
   is at the right of the status bar, dimmed while not counting. *Tools → Reading Time* (or
-  a click on it) shows the last two weeks as bars, a day's sessions on a line through the
-  day and as a list (double-click opens the PDF), and the papers read most in 30 days. The
-  sessions are kept in your own library, never a group's, and synced with it, so every
-  computer's add up ([format](docs/sync-protocol.md#reading-time)).
-- **Notes** — rich-text notes (headings, lists, quotes, links, colours, pasted images)
-  saved as Zotero-compatible note HTML; add selected text or annotations to a note. A
+  a click on it) shows the last two weeks as bars and, for the day picked, what the time went
+  to: each paper (with its notes) and note, how long, and in which hours, each in its colour;
+  then the day's sessions, and what was read most in 30 days (a double-click opens it). The
+  sessions are kept in your own library, never a group's, and synced with it, so those of every
+  computer, phone and tablet add up, and each shows them all ([format](docs/sync-protocol.md#reading-time)).
+- **Continue Reading** — over the list of the whole library, the PDFs and the notes filed under no
+  item that were read last, on this computer or another device: a click opens one where it was
+  left. Its heading folds it away. On a phone it is on the library's first page.
+- **Notes** — rich-text notes (headings, lists, quotes, code, tables, links, colours, pictures)
+  saved as Zotero-compatible note HTML; add selected text or annotations to a note. A note is
+  a page: its lines no longer than is easy to read, in the middle of a wide window, with its
+  contents beside it when it has three headings or more (the button in the bar hides them).
+  The bar has a button for each thing and wraps in a narrow pane; the table button takes the
+  number of rows and columns from the squares the mouse goes over. Code, inline or as a
+  block (Ctrl+E), stands on a grey ground, a quote beside a line. A comma or full stop after a formula stays on
+  its line, and a table's columns are divided so that words are not broken while there is room. A
   change made elsewhere to an open note (a sync, `ournotes-cli`, a chat) is shown at once,
   and Ctrl+Z takes it back while the note stays open. Text pasted from a web page, a chat
   or another program takes the note's own font, size and colours; bold, italic, links,
-  code, headings, formulas and colours that mark something are kept.
+  code, headings, formulas and colours that mark something are kept. Every line is as high as
+  one with Chinese in it, so that notes in both languages are evenly spaced.
   References: *Copy Reference* on text selected in a PDF (its context menu, or the button
   over the selection) or on an annotation, pasted into a note, is the text in quotes and
   (Smith, 2020, p. 3), a link back to that place; *Add to Note* and *Add Note from
@@ -124,13 +146,30 @@ Windows, with an app for Android, iPhone and iPad to read, annotate, write notes
   library by an ID that is the same on every computer it syncs to; `ournotes-cli link`
   makes them for agents.
   LaTeX math: type `$…$`, or `$$` to start a formula (on an empty line: a display
-  formula) and type its LaTeX in place with a live preview; Ctrl+M / Ctrl+Shift+M do the
+  formula) and type its LaTeX in place with a live preview (lines aligned at their `&=` need no
+  environment around them: Ctrl+Enter begins the next one); Ctrl+M / Ctrl+Shift+M do the
   same. Click a formula to edit it in the note; leaving it (arrow keys, Enter, Esc, the
   closing `$`) renders it again. A `$` typed after `$$…` or `$…` in the line closes the
   formula; pasting into a formula just opened makes it at once; one left empty keeps its
   `$` signs, and putting the cursor between them opens it again. Rendered with MicroTeX in the text colour (or a colour
-  set in Preferences; `\textcolor{red}{…}` for single formulas) and stored like
-  Zotero's math. Pictures pasted or dropped in are shown small: into text, on a line of
+  set in Preferences) and stored like Zotero's math. Dragging over a formula selects what is
+  passed of it, from either side, as LaTeX is made of it (a term, a numerator, some of its
+  lines), also on from words or from another formula: copied it is that part (`$…$`), Delete
+  takes it out, typing or Enter opens the source with it selected. The colour button colours it
+  (`\textcolor{red}{…}`, shown in the red that words have here), or what is selected in the source. Colours are written as in LaTeX:
+  `\textcolor`, `\color`, `\colorbox`, names (`teal`, `ForestGreen`, `red!50!blue`), `[HTML]{FF8800}`;
+  one that could not be read on the note's background is shown lighter or darker.
+  Display formulas can have a number at the end of their line, (1), (2)…: one by one (*Number* in
+  a formula's context menu, the switch in the phone's formula dialog), all of a note's (*Number All
+  Formulas on Lines of Their Own* and *Remove the Numbers* in the formula button's menu, or the note's on a
+  phone; a `$…$` that is a paragraph by itself becomes `$$…$$` with it), or each new one (*Number New Formulas* there). They are counted down the note, and again
+  whenever a formula is put in, moved or taken out, in the same step to undo. One written by
+  hand, `\tag{7}` or `\tag{3.1}`, stays as it is. The number is in the formula's LaTeX, `\tag{1{}}`
+  (the empty `{}` marks it as counted), so Zotero shows it as well.
+  *Refer to a Formula* (in the same menus; a phone's link button) puts its number into the text as a link that
+  says whatever number the formula has by then, and (?) once it is gone; *Copy Reference* in a formula's menu does the same
+  for another note, and *Link to a Heading* leads to a heading. A click goes there and Ctrl+Left back (Back
+  on a phone). A `$…$` written on a line by itself becomes `$$…$$` as the line is left (Ctrl+Z: as typed). Pictures pasted or dropped in are shown small: into text, on a line of
   their own; into a line of pictures, where the cursor is (a click beside them, between
   them or on a picture's left or right edge puts it there), or right after the one picked.
   A click on a picture picks it (an outline, no text cursor beside it), with buttons to
@@ -146,10 +185,14 @@ Windows, with an app for Android, iPhone and iPad to read, annotate, write notes
   markup). A table is typed as in Markdown: a row of cells between `|`s, a `|---|---|`
   row under it, then Enter; Tab and Enter go from cell to cell (and add rows), the
   context menu adds and deletes rows and columns, and Markdown tables pasted in are
-  tables too. Backspace at the start of a heading shows its `## ` to change the level;
+  tables too. Delete and Backspace stop at the edges of a cell and of a table; an empty line
+  beside a table goes with either. Backspace at the start of a heading shows its `## ` to change the level;
   leaving the line makes it a heading again. Ctrl+F in a note finds in it, in a bar at
-  the bottom of the note (with the same history, Tab and Aa as the search; Esc closes it). Each note view has its own text size (− / +, Ctrl+wheel), starting at the
-  size set in Preferences.
+  the bottom of the note (with the same history, Tab and Aa as the search; Esc closes it). A note is made larger or
+  smaller with − / + or Ctrl+wheel, and opens at that size the next time on this computer; a
+  click on the percentage (Ctrl+0) gives it the size set in Preferences again. It opens where it
+  was left, on this computer or another device: at the same paragraph, however wide the lines are
+  there and also when something was written in above it ([format](docs/sync-protocol.md#reading-place)).
 - **Adding items** — by DOI, ISBN, arXiv ID or PMID (arXiv PDFs are downloaded), by
   dropping PDFs (metadata is found from the identifiers or title in the file, with a
   progress window), or by importing BibTeX / RIS / CSL JSON. PDF text is read locally;
@@ -378,12 +421,16 @@ certificate*). A PDF is downloaded when it is first opened and stays on the devi
   browser or a file manager. An item's title, authors and other fields, its tags and its
   collections are changed on its page.
 - Notes, written there too: headings, lists, quotes, pictures, links and formulas, which are
-  drawn as they are typed (`$…$`), saved as the desktop saves them (with its tables).
+  drawn as they are typed (`$…$`), saved as the desktop saves them (with its tables and code).
+  Markdown pasted in becomes what it stands for. Each opens where it was left, on the computer as
+  well. A button at the top of a note shows its contents,
+  *Find in Note* is in its menu, two taps on a word begin to write there, and a table or code wider than the
+  screen is moved sideways by a finger while the text around it stays.
 - PDFs: scroll, pinch to zoom, find (with which place it is of how many), contents, all pages at a glance, links, dark pages, the
   paper as bright as you like it, a selected sentence translated (by Google with the key your server has, if you give it one, or by the
   device itself on iOS 18 and later; into which language is in *Settings*). A held word is selected, and more as the finger goes on. Two taps make the column under them as wide as the screen, and
   *Fit to Text* leaves out the margins of every page. *Read Aloud* in the menu reads on from what is seen, or from the word
-  that is touched, with the device's own voice or one of Google's, also with the screen locked or another app in front. The buttons go away as one reads, and a tap on the page shows them.
+  that is touched, with the device's own voice or one of Google's, also with the screen locked or another app in front, and beside music that plays already. The buttons go away as one reads, and a tap on the page shows them.
   Each opens at the page it was left at, on the computer as well,
   and the time read counts together with the computer's. *Share…* sends a PDF with its
   annotations in it.

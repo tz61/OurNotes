@@ -1,6 +1,8 @@
 #include "gui/sound.h"
 
 #include <algorithm>
+#include <cmath>
+#include <deque>
 
 #include "gui/speaker.h"
 
@@ -40,6 +42,75 @@ Sound::Samples Sound::samplesOf(const std::string& wav)
             return out;
         }
         at = from + length + (length & 1);
+    }
+    return out;
+}
+
+std::string Sound::wavOf(const Samples& samples)
+{
+    std::string out;
+    out.reserve(44 + samples.values.size() * 2);
+    auto number = [&](uint32_t n, int bytes) {
+        for (int i = 0; i < bytes; ++i)
+            out += (char)(n >> (8 * i) & 0xff);
+    };
+    const auto size = (uint32_t)(samples.values.size() * 2), rate = (uint32_t)samples.rate;
+    out += "RIFF";
+    number(36 + size, 4);
+    out += "WAVEfmt ";
+    number(16, 4);
+    number(1, 2);  // plain samples
+    number(1, 2);  // one channel
+    number(rate, 4);
+    number(rate * 2, 4);
+    number(2, 2);
+    number(16, 2);
+    out += "data";
+    number(size, 4);
+    for (const int16_t v : samples.values)
+        number((uint16_t)v, 2);
+    return out;
+}
+
+Sound::Samples Sound::atVolume(const Samples& samples, double volume)
+{
+    Samples out = samples;
+    auto& values = out.values;
+    if (volume == 1 || values.empty())
+        return out;
+    if (volume < 1) {
+        for (auto& v : values)
+            v = (int16_t)std::lround(v * std::max(volume, 0.0));
+        return out;
+    }
+    // How much louder each sample may get, the least of it in a fiftieth of a second around it, and
+    // the mean of that over as long: it changes slowly, and is nowhere more than a sample may get
+    constexpr double kMost = 32000;
+    const int n = (int)values.size(), around = std::max(1, samples.rate / 50);
+    std::vector<float> least((size_t)n);
+    std::deque<std::pair<int, float>> window;  // (place, gain), rising: the first is the least
+    for (int i = 0, next = 0; i < n; ++i) {
+        for (; next < n && next <= i + around; ++next) {
+            const double size = std::abs((double)values[(size_t)next]);
+            const auto gain = (float)(size * volume > kMost ? std::max(1.0, kMost / size) : volume);
+            while (!window.empty() && window.back().second >= gain)
+                window.pop_back();
+            window.push_back({next, gain});
+        }
+        while (window.front().first < i - around)
+            window.pop_front();
+        least[(size_t)i] = window.front().second;
+    }
+    double sum = 0;
+    for (int i = 0; i <= std::min(around, n - 1); ++i)
+        sum += least[(size_t)i];
+    for (int i = 0; i < n; ++i) {
+        const int from = std::max(0, i - around), to = std::min(n - 1, i + around);
+        values[(size_t)i] = (int16_t)std::lround(std::clamp(values[(size_t)i] * sum / (to - from + 1), -32767.0, 32767.0));
+        if (i - around >= 0)
+            sum -= least[(size_t)(i - around)];
+        if (i + around + 1 < n)
+            sum += least[(size_t)(i + around + 1)];
     }
     return out;
 }

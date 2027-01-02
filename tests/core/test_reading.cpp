@@ -91,7 +91,79 @@ TEST_CASE("reading log: every computer's sessions of some days; a time read on t
     mergeReadingSession(merged, session(t + 5000, t + 5060));
     CHECK(merged.size() == 3);
 
+    // a note's: said so in the record, a PDF's not
+    auto note = session(t, t + 60, "NOTE0001");
+    note.note = true;
+    CHECK(toJson(note)["type"] == "note");
+    CHECK(readingSessionFromJson(toJson(note))->note);
+    CHECK_FALSE(toJson(session(t, t + 60)).contains("type"));
+    CHECK_FALSE(readingSessionFromJson(toJson(session(t, t + 60)))->note);
+
     // what is no session is passed over
     CHECK_FALSE(readingSessionFromJson(Json{{"start", "2026-11-07T09:00:00Z"}, {"end", "2026-11-07T08:00:00Z"}}));
     CHECK_FALSE(readingSessionFromJson(Json::array()));
+}
+
+TEST_CASE("reading log: a paper's notes are the paper's; sessions with a short look away between them are one")
+{
+    auto t = isoToEpoch("2026-11-07T09:00:00Z");
+    auto on = [](ReadingSession s, const char* device, const char* item = "PARENT01", bool note = false) {
+        s.device = device;
+        s.item = item;
+        s.note = note;
+        return s;
+    };
+    std::vector<ReadingSession> all{
+        on(session(t, t + 100), "desk"),
+        on(session(t + 160, t + 260), "desk"),                             // a minute later: the same
+        on(session(t + 200, t + 500, "OTHER001"), "phone", "PARENT02"),    // elsewhere meanwhile
+        on(session(t + 300, t + 400), "desk"),                             // still the same
+        on(session(t + 410, t + 450, "NOTE0001"), "desk", "PARENT01", true),
+        on(session(t + 460, t + 470), "desk"),                             // after the note: another
+        on(session(t + 2000, t + 2100), "desk"),                           // long after: another
+    };
+    auto stretches = readingStretches(all, 300);
+    REQUIRE(stretches.size() == 5);
+    CHECK(stretches[0].session.start == t);
+    CHECK(stretches[0].session.end == t + 400);
+    CHECK(stretches[0].seconds == 300);  // (the time read, not that away)
+    CHECK(stretches[0].sessions == 3);
+    CHECK(stretches[1].session.device == "phone");
+    CHECK(stretches[2].session.note);
+    CHECK(stretches[4].seconds == 100);
+
+    auto papers = papersRead(all, t, t + 1000);
+    REQUIRE(papers.size() == 2);
+    CHECK(papers[0].seconds == 350);
+    CHECK(papers[0].notes == 40);
+    CHECK(papers[0].sessions == 5);  // (the one long after is not in that time)
+    CHECK(papers[1].seconds == 300);
+    CHECK(papers[1].notes == 0);
+}
+
+TEST_CASE("reading log: a paper open on two computers at once has its time once, and its notes theirs")
+{
+    const int64_t t = 1'800'000'000;
+    auto at = [&](int64_t from, int64_t to, const char* attachment, const char* item, bool note, const char* device) {
+        ReadingSession s;
+        s.start = t + from;
+        s.end = t + to;
+        s.library = "LIB1";
+        s.attachment = attachment;
+        s.item = item;
+        s.note = note;
+        s.device = device;
+        return s;
+    };
+    // the PDF on one, its note on the other for a part of it, and another paper there after
+    auto papers = papersRead({at(0, 600, "PDF1", "ITEM1", false, "desk"), at(300, 700, "NOTE1", "ITEM1", true, "laptop"),
+                              at(400, 500, "NOTE1", "ITEM1", true, "desk"), at(650, 900, "PDF2", "ITEM2", false, "desk")},
+                             t, t + 3600);
+    REQUIRE(papers.size() == 2);
+    CHECK(papers[0].seconds == 700);
+    CHECK(papers[0].notes == 400);
+    CHECK(papers[0].sessions == 3);
+    CHECK(papers[0].last == t + 700);
+    CHECK(papers[1].seconds == 250);
+    CHECK(papers[1].notes == 0);
 }

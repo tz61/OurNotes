@@ -49,6 +49,8 @@ signals:
     void readingSettingsChanged();
     // PDFs are read aloud faster or slower (ReadAloud::defaultSpeed).
     void readAloudSpeedChanged();
+    // They are read aloud louder or softer, or can be (Speaker::volume, loudest).
+    void readAloudVolumeChanged();
     void googleVoicesChanged();  // whether the server in use has a key for them
 
 private:

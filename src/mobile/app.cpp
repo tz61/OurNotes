@@ -25,6 +25,7 @@
 #include <thread>
 #include <utility>
 
+#include "core/formula_tag.h"
 #include "core/fulltext.h"
 #include "core/hash.h"
 #include "core/links.h"
@@ -34,8 +35,12 @@
 #include "formats/citation.h"
 #include "gui/app_context.h"
 #include "gui/common.h"
+#include "gui/math_render.h"
 #include "gui/note_html.h"
+#include "gui/note_numbers.h"
 #include "gui/read_aloud.h"
+#include "gui/speaker.h"
+#include "gui/recent_reading.h"
 #include "gui/rich_text_images.h"
 #include "gui/signing_in.h"
 #include "gui/theme.h"
@@ -71,6 +76,8 @@ App::App(QObject* parent) : QObject(parent), items_(this)
         // (a page read or the time of it changes nothing that is listed)
         if (type != "setting" || keys.contains("tagColors"))
             refreshTimer_.start();
+        if (type == "setting" && keys.contains("readingIdleMinutes"))
+            emit settingsChanged();  // (set on another device)
         if (!sync_.isRunning())
             unsent_ = true;
     });
@@ -81,6 +88,8 @@ App::App(QObject* parent) : QObject(parent), items_(this)
     gui::setDefaultPageTones(0, 45);
     connect(&ctx, &AppContext::pageToneChanged, this, &App::brightnessChanged);
     connect(&ctx, &AppContext::readAloudSpeedChanged, this, &App::readAloudSpeedChanged);
+    connect(&ctx, &AppContext::readAloudVolumeChanged, this, &App::readAloudVolumeChanged);
+    connect(&ctx, &AppContext::googleVoicesChanged, this, &App::readAloudVolumeChanged);
 
     connect(&sync_, &gui::SyncController::started, this, [this] {
         syncStatus_ = tr("Syncing…");
@@ -168,6 +177,7 @@ App::App(QObject* parent) : QObject(parent), items_(this)
             return std::nullopt;
         return readNow_;
     };
+    reading_.listening = [this] { return listening_; };
     if (auto* app = qobject_cast<QGuiApplication*>(QCoreApplication::instance()))
         connect(app, &QGuiApplication::applicationStateChanged, &reading_, &gui::ReadingTimer::activity);
     connect(&reading_, &gui::ReadingTimer::changed, this, &App::readingChanged);
@@ -548,24 +558,17 @@ QString App::cover(const QString& pdf) const
     return d && jstr(*d, "contentType") == "application/pdf" ? Covers::url(pdf, lib.attachmentFile(libraryId_, *d)) : QString();
 }
 
-namespace {
-constexpr size_t kRecent = 12;
-constexpr int kRecentDays = 30;
-
-} // namespace
+static constexpr const char* kRecent = "/mobile/recent";
 
 void App::reading(const QString& pdf, int page, int pages)
 {
-    auto& config = AppContext::get().config();
-    auto all = config.get("/mobile/recent", Json::array());
-    Json now = Json::array({Json{{"library", libraryId_}, {"key", ss(pdf)}, {"page", page}, {"pages", pages},
-                                 {"time", (int64_t)QDateTime::currentSecsSinceEpoch()}}});
-    if (all.is_array())
-        for (auto& r : all)
-            if (now.size() < kRecent && r.is_object() && (jstr(r, "key") != ss(pdf) || jint(r, "library") != libraryId_))
-                now.push_back(r);
-    config.set("/mobile/recent", now);
-    config.save();
+    gui::rememberPdf(kRecent, libraryId_, ss(pdf), page, pages);
+    emit recentChanged();
+}
+
+void App::readingNote(const QString& note)
+{
+    gui::rememberNote(kRecent, libraryId_, ss(note));
     emit recentChanged();
 }
 
@@ -573,72 +576,21 @@ void App::reading(const QString& pdf, int page, int pages)
 // last first.
 QVariantList App::recent() const
 {
-    auto& lib = AppContext::get().library();
-    struct Read {
-        std::string key;
-        int64_t time = 0;
-        int page = -1, pages = 0;
-    };
-    std::vector<Read> read;
-    auto of = [&](const std::string& key) -> Read& {
-        for (auto& r : read)
-            if (r.key == key)
-                return r;
-        read.push_back({key});
-        return read.back();
-    };
-    auto here = AppContext::get().config().get("/mobile/recent", Json::array());
-    if (here.is_array())
-        for (auto& r : here)
-            if (r.is_object() && jint(r, "library") == libraryId_) {
-                auto& e = of(jstr(r, "key"));
-                e.time = jint(r, "time");
-                e.page = (int)jint(r, "page");
-                e.pages = (int)jint(r, "pages");
-            }
-    auto info = lib.library(libraryId_);
-    if (auto log = readingLogLibrary(lib); log && info) {
-        auto today = QDate::currentDate();
-        for (auto& s : readingSessions(lib, *log, gui::readingDay(today.addDays(-kRecentDays)), gui::readingDay(today)))
-            if (s.library == info->uid) {
-                auto& e = of(s.attachment);
-                e.time = std::max(e.time, s.end);
-            }
-    }
-    std::stable_sort(read.begin(), read.end(), [](const Read& a, const Read& b) { return a.time > b.time; });
-
     QVariantList out;
-    for (auto& r : read) {
-        if (out.size() >= (int)kRecent)
-            break;
-        auto pdf = lib.item(libraryId_, r.key);
-        if (!pdf || jbool(*pdf, "deleted") || jint(*pdf, "deleted") || jstr(*pdf, "contentType") != "application/pdf")
-            continue;
-        auto parent = lib.item(libraryId_, jstr(*pdf, "parentItem"));
-        if (parent && (jbool(*parent, "deleted") || jint(*parent, "deleted")))
-            continue;
-        auto& d = parent ? *parent : *pdf;
-        QString by;
-        for (auto& c : d.value("creators", Json::array())) {
-            by = jqs(c, "name").isEmpty() ? jqs(c, "lastName") : jqs(c, "name");
-            break;
-        }
-        // (read further elsewhere: the page there)
-        if (auto shared = lib.setting(libraryId_, "lastPageIndex_" + r.key); shared.is_number_integer())
-            r.page = shared.get<int>();
+    for (auto& r : gui::recentlyRead(kRecent, libraryId_))
         out << QVariantMap{{"key", qs(r.key)},
-                           {"title", jqs(d, "title")},
-                           {"subtitle", by},
-                           {"cover", Covers::url(qs(r.key), lib.attachmentFile(libraryId_, *pdf))},
-                           // (-1: how many pages it has is not known here)
-                           {"progress", r.pages > 1 ? std::clamp(double(r.page) / (r.pages - 1), 0.0, 1.0) : r.pages == 1 ? 1.0 : -1.0}};
-    }
+                           {"title", r.title},
+                           {"subtitle", r.by},
+                           {"note", r.note},
+                           {"words", r.words},
+                           {"cover", r.note ? QString() : Covers::url(qs(r.key), r.file)},
+                           {"progress", r.progress()}};  // (-1: how many pages it has is not known here)
     return out;
 }
 
-void App::readNow(const QString& pdf, const QString& title)
+void App::readNow(const QString& key, const QString& title)
 {
-    readNow_ = {libraryId_, pdf, title};
+    readNow_ = {libraryId_, key, title};
     reading_.activity();
 }
 
@@ -646,6 +598,14 @@ QString App::readToday() const
 {
     auto seconds = countsReading() ? reading_.secondsOn(QDate::currentDate()) : 0;
     return seconds < 60 ? QString() : gui::readingDuration(seconds);
+}
+
+void App::setReadingIdleMinutes(int minutes)
+{
+    if (minutes == readingIdleMinutes())
+        return;
+    gui::ReadingTimer::setIdleMinutes(minutes);
+    emit settingsChanged();
 }
 
 void App::setCountsReading(bool on)
@@ -807,6 +767,12 @@ QString App::pdfTitle(const QString& key) const
     auto pdf = lib.item(libraryId_, ss(key));
     auto parent = pdf ? lib.item(libraryId_, jstr(*pdf, "parentItem")) : std::nullopt;
     return parent ? jqs(*parent, "title") : pdf ? jqs(*pdf, "title") : QString();
+}
+
+QVariantMap App::alignedLine(const QString& latex, int at) const
+{
+    const auto line = gui::alignedLine(latex, at);
+    return {{"mark", line.mark}, {"text", line.text}};
 }
 
 QString App::noteTitle(const QString& key) const
@@ -1126,12 +1092,33 @@ void App::keepBrightness() { AppContext::get().config().save(); }
 qreal App::readAloudSpeed() const { return gui::ReadAloud::defaultSpeed(); }
 void App::setReadAloudSpeed(qreal speed) { gui::ReadAloud::setDefaultSpeed(speed); }
 
+qreal App::readAloudVolume() const { return std::min(gui::Speaker::volume(), gui::Speaker::loudest()); }
+void App::setReadAloudVolume(qreal volume) { gui::Speaker::setVolume(volume, false); }
+qreal App::readAloudLoudest() const { return gui::Speaker::loudest(); }
+void App::keepReadAloudVolume() { gui::Speaker::setVolume(gui::Speaker::volume()); }
+
 QVariantList App::readAloudSpeeds() const
 {
     QVariantList out;
     for (double speed : gui::ReadAloud::speeds())
         out << speed;
     return out;
+}
+
+bool App::numbersFormulas() const { return gui::numbersNewFormulas(); }
+
+void App::setNumbersFormulas(bool on)
+{
+    if (on == numbersFormulas())
+        return;
+    gui::setNumbersNewFormulas(on);
+    emit settingsChanged();
+}
+
+QVariantMap App::formulaNumber(const QString& latex) const
+{
+    const auto tag = readFormulaTag(ss(latex));
+    return {{"body", qs(tag.body)}, {"tagged", tag.tagged}, {"counted", tag.counted}};
 }
 
 bool App::penOnly() const { return AppContext::get().config().get("/mobile/penOnly", false).get<bool>(); }

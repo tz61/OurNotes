@@ -1,5 +1,8 @@
 #include "gui/speaker.h"
 
+#include <algorithm>
+
+#include "gui/app_context.h"
 #include "gui/speaker_google.h"
 
 namespace on::gui {
@@ -8,11 +11,14 @@ std::function<std::unique_ptr<Speaker>()> Speaker::maker, Speaker::systemsMaker;
 
 namespace {
 std::weak_ptr<Speaker> g_shared, g_systems;
+constexpr const char* kVolume = "/readAloud/volume";
+
+bool readsGoogle() { return GoogleSpeaker::isWanted() && GoogleSpeaker::isAvailable(); }
 }
 
 std::shared_ptr<Speaker> Speaker::shared()
 {
-    const bool google = !maker && GoogleSpeaker::isWanted() && GoogleSpeaker::isAvailable();
+    const bool google = !maker && readsGoogle();
     if (!maker && !google)
         return systems();
     auto speaker = g_shared.lock();
@@ -27,6 +33,35 @@ std::shared_ptr<Speaker> Speaker::systems()
     if (!speaker)
         g_systems = speaker = systemsMaker ? systemsMaker() : create();
     return speaker;
+}
+
+double Speaker::volume()
+{
+    auto* ctx = AppContext::tryGet();
+    const auto volume = ctx ? ctx->config().get(kVolume, 1.0) : Json(1.0);
+    return volume.is_number() ? std::clamp(volume.get<double>(), kSoftest, kLoudest) : 1;
+}
+
+void Speaker::setVolume(double volume, bool kept)
+{
+    auto& ctx = AppContext::get();
+    volume = std::clamp(volume, kSoftest, kLoudest);
+    const bool other = volume != Speaker::volume();
+    if (other)
+        ctx.config().set(kVolume, volume);
+    if (kept)
+        ctx.config().save();
+    if (other)
+        emit ctx.readAloudVolumeChanged();
+}
+
+double Speaker::loudest()
+{
+#ifdef Q_OS_ANDROID
+    return kLoudest;
+#else
+    return readsGoogle() ? kLoudest : 1;
+#endif
 }
 
 bool Speaker::isQuiet() { return qEnvironmentVariableIsSet("OURNOTES_QUIET_SPEECH"); }

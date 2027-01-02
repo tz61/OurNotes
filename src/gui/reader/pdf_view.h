@@ -18,6 +18,7 @@
 
 #include "core/json.h"
 #include "gui/page_colors.h"
+#include "gui/reader/ink_shapes.h"
 #include "gui/reader/picture_source.h"
 #include "pdf/document.h"
 
@@ -91,6 +92,10 @@ public:
     void setTool(ReaderTool tool);
     QString color() const { return color_; }
     void setColor(const QString& color);
+    double lineWidth() const { return lineWidth_; }  // of the lines drawn next (schema::kLineWidths)
+    void setLineWidth(double width);
+    InkMode inkMode() const { return inkMode_; }  // of the Draw tool: freehand, a line, an arrow
+    void setInkMode(InkMode mode);
     void setEditable(bool editable);
     // Whether "Add to Note" is offered (a PDF filed under an item); on by default.
     void setNotesAvailable(bool available);
@@ -217,6 +222,7 @@ private:
         bool badge = false;  // has a comment to show as a badge (see hasCommentBadge)
         bool external = false;
         bool picture = false;  // a picture put on the page (an "image" without: an area of it)
+        bool isArea() const { return type == "image" && !picture; }
     };
 
     struct Cached {
@@ -269,7 +275,8 @@ private:
 
     // annotations
     AnnView makeView(const Json& data) const;
-    const AnnView* annotationAt(int page, QPointF pt) const;
+    // An underline is there where its line is; with `words`, all over the text above it too.
+    const AnnView* annotationAt(int page, QPointF pt, bool words = false) const;
     bool hasCommentBadge(const AnnView& a) const;
     QRectF commentBadge(const AnnView& a, const QRectF& bounds) const;  // bounds in page space
     const AnnView* commentBadgeAt(QPointF viewPos) const;
@@ -295,10 +302,14 @@ private:
     // `resized`, when valid, is the annotation's new box (page space).
     // `textSize`, when above 0, that of its text.
     Json movedData(const AnnView& a, QPointF delta, const QRectF& resized = QRectF(), double textSize = 0) const;
-    // Resizing boxes (area and text annotations) by any edge or corner.
+    // Resizing boxes: text and pictures by any edge or corner, areas by the handles on their line
+    // (by the rest of it they are moved: what is inside is the page's).
     enum Edge { EdgeLeft = 1, EdgeTop = 2, EdgeRight = 4, EdgeBottom = 8 };
     bool resizable(const AnnView& a) const;
     int edgesAt(const AnnView& a, QPointF viewPos) const;
+    bool holds(const AnnView& a, QPointF viewPos) const;  // whether a box is taken hold of there
+    double halfLine(const AnnView& a) const;  // of an area's line, on the screen
+    double frameGap(const AnnView& a) const;  // from the selected one to the dashed line around it
     const AnnView* edgeAt(int page, QPointF viewPos, int* edges) const;
     QRectF resizedBounds(const AnnView& a) const;  // the box resized by the current drag
     // By a corner a text box is made larger or smaller with its text, as in Zotero; by an edge,
@@ -312,6 +323,7 @@ private:
     int pageUnder(QPointF pos) const;
     void deleteSelectedAnnotation();
     void setAnnotationColor(const QString& key, const QString& color);
+    void setAnnotationLineWidth(const QString& key, double width);
     void closeTextEditor(bool commit);
     void paintReadAloud(QPainter& p, int page);
     void followReadAloud();  // to the word being said, if it is not well in sight
@@ -326,7 +338,7 @@ private:
     void paintAnnotations(QPainter& p, int page);
     void paintTextSelection(QPainter& p, int page);
     void paintHighlight(QPainter& p, const QRectF& onView, QColor color) const;
-    void paintUnderline(QPainter& p, const QRectF& onView, const QColor& color) const;
+    void paintUnderline(QPainter& p, const QRectF& onView, const QColor& color, double width) const;
     void showPopup();
     void hidePopup();
     void selectionMade();  // with the select tool: the buttons, and the translation if at once
@@ -369,6 +381,8 @@ private:
 
     ReaderTool tool_ = ReaderTool::Select;
     QString color_ = "#ffd400";
+    double lineWidth_ = 2;
+    InkMode inkMode_ = InkMode::Freehand;
     bool editable_ = true;
     bool notesAvailable_ = true;
 

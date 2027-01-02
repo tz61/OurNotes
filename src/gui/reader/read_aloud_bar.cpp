@@ -6,12 +6,14 @@
 #include <QMenu>
 #include <QToolButton>
 #include <QToolTip>
+#include <QWidgetAction>
 
 #include <algorithm>
 #include <cmath>
 
 #include "gui/icons.h"
 #include "gui/read_aloud.h"
+#include "gui/volume_slider.h"
 
 namespace on::gui {
 
@@ -55,6 +57,15 @@ ReadAloudBar::ReadAloudBar(ReadAloud* reader, QWidget* parent) : QFrame(parent),
     speeds_ = new QMenu(speed_);
     speed_->setMenu(speeds_);
     connect(speeds_, &QMenu::aboutToShow, this, &ReadAloudBar::fillSpeeds);
+    auto* volume = button("readAloudVolume", "read-aloud", tr("How loud it is read"));
+    volume->setPopupMode(QToolButton::InstantPopup);
+    auto* louder = new QMenu(volume);
+    auto* slider = new QWidgetAction(louder);
+    auto* within = new VolumeSlider(louder);
+    within->layout()->setContentsMargins(12, 8, 12, 8);
+    slider->setDefaultWidget(within);
+    louder->addAction(slider);
+    volume->setMenu(louder);
     connect(button("readAloudEnd", "close", tr("Stop reading aloud (Esc)")), &QToolButton::clicked, reader_, &ReadAloud::stop);
     connect(reader_, &ReadAloud::stateChanged, this, &ReadAloudBar::follow);
     connect(reader_, &ReadAloud::speedChanged, this, &ReadAloudBar::follow);

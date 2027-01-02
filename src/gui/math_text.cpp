@@ -87,6 +87,86 @@ std::vector<MathTextRun> mathTextRuns(const QString& source)
     return runs;
 }
 
+QString asMathText(const std::vector<MathTextRun>& runs)
+{
+    const QChar joiner(0x2060);  // (seen nowhere: parts a $ from a digit after it, or a \\ before)
+    QString out;
+    bool formula = false;
+    for (auto& run : runs) {
+        const auto latex = run.text.trimmed();
+        if (run.kind != MathTextRun::Text && !latex.isEmpty() && !latex.contains('$')) {
+            if (out.endsWith('\\') || formula)
+                out += joiner;
+            out += '$' + latex + '$';
+            formula = true;
+            continue;
+        }
+        if (formula && !run.text.isEmpty() && run.text[0].isDigit())
+            out += joiner;
+        out += QString(run.text).replace('$', "\\$");
+        formula = formula && run.text.isEmpty();
+    }
+    return out;
+}
+
+void drawMathLine(QPainter* p, const QRectF& box, const QString& text, const QFont& font, const QColor& color, qreal dpr)
+{
+    const QFontMetricsF fm(font);
+    const QString more(QChar(0x2026));
+    struct Part {
+        QString words;
+        MathImage image;
+        bool formula = false;
+        qreal width = 0;
+    };
+    std::vector<Part> parts;
+    qreal all = 0;
+    for (auto& run : mathTextRuns(text)) {
+        Part part;
+        part.words = run.text;
+        if (run.kind != MathTextRun::Text) {
+            part.image = renderMath(run.text, false, QFontInfo(font).pixelSize() * 1.2, color, dpr);
+            if (part.formula = part.image.ok; part.formula) {
+                auto& m = part.image;
+                // (its baseline on that of the words, both halves within the box)
+                const qreal over = std::max(m.ascent / std::max<qreal>(1, (box.height() + fm.ascent() - fm.descent()) / 2),
+                                            m.descent / std::max<qreal>(1, (box.height() - fm.ascent() + fm.descent()) / 2));
+                const qreal by = over > 1 ? 1 / over : 1;
+                m.width *= by;
+                m.ascent *= by;
+                m.descent *= by;
+                part.width = m.width;
+            }
+        }
+        if (!part.formula)
+            part.width = fm.horizontalAdvance(part.words);
+        all += part.width;
+        parts.push_back(std::move(part));
+    }
+    p->save();
+    p->setRenderHint(QPainter::SmoothPixmapTransform);
+    p->setFont(font);
+    p->setPen(color);
+    const qreal base = box.center().y() + (fm.ascent() - fm.descent()) / 2, end = box.right();
+    const qreal room = all <= box.width() + 0.5 ? end + 1 : end - fm.horizontalAdvance(more);
+    qreal x = box.left();
+    auto snap = [&](qreal v) { return std::round(v * dpr) / dpr; };
+    for (auto& part : parts) {
+        const bool fits = x + part.width <= room;
+        if (part.formula && fits) {
+            auto& m = part.image;
+            p->drawImage(QRectF(snap(x), snap(base - m.ascent), m.width, m.ascent + m.descent), m.image);
+        } else {
+            // (what does not fit is cut so that the sign for it does)
+            p->drawText(QPointF(x, base), fits ? part.words : part.formula ? more : fm.elidedText(part.words + QString(12, 'M'), Qt::ElideRight, std::max<qreal>(0, end - x)));
+        }
+        if (!fits)
+            break;
+        x += part.width;
+    }
+    p->restore();
+}
+
 qreal drawMathText(QPainter* p, const QRectF& box, const QString& text, const QFont& font, const QColor& color, qreal dpr)
 {
     QFontMetricsF fm(font);

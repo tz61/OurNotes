@@ -421,8 +421,13 @@ void SyncEngine::record(SyncReport& report, int64_t lib, const std::string& type
             c.title = jstr(data, "name");
         }
     }
-    if (type == "setting")
+    if (type == "setting") {
         c.title = key;
+        if (auto of = library_.item(lib, readingPlaceOf(key))) {  // (the note's, or the paper's)
+            auto paper = library_.item(lib, jstr(*of, "parentItem"));
+            c.title = jstr(*of, "itemType") == "note" ? noteTitle(jstr(*of, "note")) : jstr(paper ? *paper : *of, "title");
+        }
+    }
     c.title = shortened(c.title);
     if (indexed_ != &report || indexedSize_ != report.changes.size()) {  // another report, or changed elsewhere
         compact(report);
@@ -589,17 +594,22 @@ void SyncEngine::applyRemote(int64_t lib, const RemoteObject& o, SyncReport& rep
         library_.setObjectVersion(lib, o.type, o.key, o.version);
         return;
     }
+    // Read on in two places: where one was last, and nothing that was lost
+    const bool place = o.type == "setting" && !readingPlaceOf(o.key).empty();
     if (modifiedOf(o.data) > modifiedOf(local->data)) {
-        library_.recordConflict(lib, o.type, o.key, local->data, o.data, "remote");
+        if (!place)
+            library_.recordConflict(lib, o.type, o.key, local->data, o.data, "remote");
         renameFile(lib, local->data, o.data);
         library_.putRemoteObject(lib, o.type, o.key, o.data, o.version);
         record(report, lib, o.type, o.key, o.data, "changed", true);
         keepParent();
     } else {
-        library_.recordConflict(lib, o.type, o.key, local->data, o.data, "local");
+        if (!place)
+            library_.recordConflict(lib, o.type, o.key, local->data, o.data, "local");
         library_.setObjectVersion(lib, o.type, o.key, o.version);
     }
-    ++report.conflicts;
+    if (!place)
+        ++report.conflicts;
 }
 
 // --- push ---------------------------------------------------------------------------------

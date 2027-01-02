@@ -7,6 +7,7 @@
 #include <algorithm>
 #include <cmath>
 #include <cstdio>
+#include <cstring>
 #include <list>
 #include <map>
 #include <mutex>
@@ -1730,6 +1731,40 @@ void writePicture(fz_context* ctx, pdf_page* pp, pdf_annot* a, fz_image* image, 
             pdf_dict_put_matrix(ctx, shown, PDF_NAME(Matrix), fz_rotate((float)turned));
 }
 
+// The lines MuPDF has drawn for an annotation, so many times as thick: an underline has no width of its own.
+void thickenLines(fz_context* ctx, pdf_page* pp, pdf_annot* a, float by)
+{
+    auto* shown = pdf_dict_getp(ctx, pdf_annot_obj(ctx, a), "AP/N");
+    if (!shown)
+        return;
+    fz_buffer *drawn = nullptr, *thicker = nullptr;
+    fz_var(drawn);
+    fz_var(thicker);
+    fz_try(ctx)
+    {
+        drawn = pdf_load_stream(ctx, shown);
+        thicker = fz_new_buffer(ctx, 256);
+        const char* line = fz_string_from_buffer(ctx, drawn);  // ("1.5 w", a line each)
+        while (*line) {
+            const char* end = std::strchr(line, '\n');
+            const size_t size = end ? end - line : std::strlen(line);
+            if (size > 2 && line[size - 1] == 'w' && line[size - 2] == ' ')
+                fz_append_printf(ctx, thicker, "%g w", fz_atof(line) * by);
+            else
+                fz_append_data(ctx, thicker, line, size);
+            fz_append_byte(ctx, thicker, '\n');
+            line += size + (end ? 1 : 0);
+        }
+        pdf_update_stream(ctx, pp->doc, shown, thicker, 0);
+    }
+    fz_always(ctx)
+    {
+        fz_drop_buffer(ctx, drawn);
+        fz_drop_buffer(ctx, thicker);
+    }
+    fz_catch(ctx) { fz_rethrow(ctx); }
+}
+
 // The language whose font MuPDF should write a text's Chinese characters in. Left to itself it
 // takes the Japanese one for all, and leaves out those Japanese does not have (读, 电, 节).
 fz_text_language textLanguage(fz_context* ctx, const std::string& text)
@@ -1818,7 +1853,7 @@ std::string writeAnnot(fz_context* ctx, pdf_page* pp, const AnnotWrite* w)
             a = pdf_create_annot(ctx, pp, PDF_ANNOT_STAMP);
         } else if (w->type == "image") {
             a = pdf_create_annot(ctx, pp, PDF_ANNOT_SQUARE);
-            pdf_set_annot_border_width(ctx, a, 2);
+            pdf_set_annot_border_width(ctx, a, w->width);
         } else if (w->type == "ink") {
             a = pdf_create_annot(ctx, pp, PDF_ANNOT_INK);
             for (auto& pts : w->strokes)
@@ -1838,6 +1873,8 @@ std::string writeAnnot(fz_context* ctx, pdf_page* pp, const AnnotWrite* w)
                 writePicture(ctx, pp, a, image, w->rects.front());
             else
                 pdf_update_annot(ctx, a);
+            if (w->type == "underline" && w->width != 2)
+                thickenLines(ctx, pp, a, w->width / 2);
         }
     }
     fz_always(ctx)

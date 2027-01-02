@@ -15,10 +15,12 @@ class Library;
 // A link to something in a library, as notes have them (a click on it opens it):
 //
 //   ournotes://item/<library uid>/<key>[?page=N][&rect=X0,Y0,X1,Y1][&annotation=KEY]
+//   ournotes://item/<library uid>/<note's key>[?formula=NAME | ?heading=WORDS]
 //
 // The key is a regular item's (shown in the library), a note's (opened), an attachment's (a
 // PDF opened, at page N from 1, at the rect there: points from the page's top left) or an
-// annotation's (its PDF opened at it). The library is named by its uid, the same on every
+// annotation's (its PDF opened at it); a note's also at one of its formulas, by the name that is
+// with its number (formula_tag.h), or at a heading, by its words. The library is named by its uid, the same on every
 // computer it syncs to.
 struct ItemLink {
     std::string library;  // uid
@@ -26,6 +28,7 @@ struct ItemLink {
     int page = 0;  // 0: none
     std::optional<std::array<double, 4>> rect;
     std::string annotation;  // an annotation's key, in the PDF `key` names
+    std::string formula, heading;  // in the note `key` names
 };
 
 constexpr std::string_view kItemLinkPrefix = "ournotes://item/";

@@ -8,10 +8,14 @@ set(OURNOTES_GUI_SOURCES
     collection_tree.cpp
     colors.cpp
     connector_server.cpp
+    continue_reading.cpp
+    cover_image.cpp
+    even_lines.cpp
     fancy_progress.cpp
     flow_layout.cpp
     formats_actions.cpp
     fulltext_indexer.cpp
+    glyphs.cpp
     icons.cpp
     input_methods.cpp
     item_pane.cpp
@@ -20,27 +24,38 @@ set(OURNOTES_GUI_SOURCES
     link_handler.cpp
     look.cpp
     main_window.cpp
+    math_colors.cpp
     math_dialog.cpp
+    math_parts.cpp
     math_render.cpp
     math_text.cpp
     memory.cpp
     metadata_progress.cpp
     new_items.cpp
     note_editor.cpp
+    note_formula_parts.cpp
     note_html.cpp
+    note_layout.cpp
+    note_marks.cpp
+    note_numbers.cpp
+    note_outline.cpp
     note_pictures.cpp
+    note_place.cpp
     note_tab.cpp
     note_text.cpp
     preferences.cpp
     read_aloud.cpp
+    reading_day.cpp
     reading_timer.cpp
     reading_window.cpp
+    recent_reading.cpp
     shift_wheel.cpp
     shortcuts_window.cpp
     search_field.cpp
     sound.cpp
     speaker.cpp
     speaker_google.cpp
+    volume_slider.cpp
     voice_trial.cpp
     server_dialogs.cpp
     side_pane.cpp
@@ -62,6 +77,7 @@ set(OURNOTES_GUI_SOURCES
     x11_size_hints.cpp
     reader/annotation_sidebar.cpp
     reader/comment_bubble.cpp
+    reader/ink_shapes.cpp
     reader/pdf_view.cpp
     reader/read_aloud_bar.cpp
     reader/picture_source.cpp
@@ -78,6 +94,15 @@ set_target_properties(ournotes_gui PROPERTIES AUTOMOC ON AUTORCC ON)
 on_add_speaker(ournotes_gui)
 target_link_libraries(ournotes_gui PUBLIC ournotes_core ournotes_sync ournotes_pdf ournotes_formats Qt6::Widgets Qt6::Svg
     PRIVATE on_microtex Qt6::Network)
+# (its private headers are for its very version; without them the lines of notes are less even)
+set(QT_NO_PRIVATE_MODULE_WARNING ON)
+find_package(Qt6GuiPrivate ${Qt6_VERSION} EXACT QUIET)
+if(TARGET Qt6::GuiPrivate)
+    target_link_libraries(ournotes_gui PRIVATE Qt6::GuiPrivate)
+    set_source_files_properties(note_layout.cpp PROPERTIES COMPILE_DEFINITIONS OURNOTES_QT_PRIVATE)
+else()
+    message(STATUS "Qt's private headers were not found: lines with formulas in notes are laid out by Qt")
+endif()
 target_compile_definitions(ournotes_gui PRIVATE OURNOTES_MICROTEX_BUILD_RES="${OURNOTES_MICROTEX_RES}")
 if(UNIX AND NOT APPLE)
     # X11 window size hints (x11_size_hints.cpp); libxcb is there wherever Qt's xcb plugin is

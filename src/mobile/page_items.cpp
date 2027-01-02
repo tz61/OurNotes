@@ -7,8 +7,10 @@
 #include <QSGSimpleRectNode>
 #include <QSGSimpleTextureNode>
 
+#include <algorithm>
 #include <atomic>
 #include <cmath>
+#include <vector>
 
 #include "gui/app_context.h"
 #include "gui/page_colors.h"
@@ -234,13 +236,15 @@ void StrokeItem::setReader(Reader* reader)
 // Each piece a quad, each point a disc (round ends and joints).
 QSGNode* StrokeItem::updatePaintNode(QSGNode* old, UpdatePaintNodeData*)
 {
-    if (!reader_ || reader_->stroke().isEmpty()) {
+    auto strokes = reader_ ? reader_->previewStrokes() : std::vector<QPolygonF>{};
+    if (strokes.empty()) {
         delete old;
         return nullptr;
     }
     constexpr int kSides = 8;
-    auto& line = reader_->stroke();
-    int vertices = int((line.size() - 1) * 6 + line.size() * kSides * 3);
+    int vertices = 0;
+    for (auto& line : strokes)
+        vertices += int((std::max(qsizetype(1), line.size()) - 1) * 6 + line.size() * kSides * 3);
     auto* node = static_cast<QSGGeometryNode*>(old);
     if (!node) {
         node = new QSGGeometryNode;
@@ -257,22 +261,24 @@ QSGNode* StrokeItem::updatePaintNode(QSGNode* old, UpdatePaintNodeData*)
     auto* v = node->geometry()->vertexDataAsPoint2D();
     auto put = [&](QPointF p) { (v++)->set((float)p.x(), (float)p.y()); };
     qreal half = std::max(0.5, reader_->strokeWidth() * zoom_ / 2);
-    auto at = [&](qsizetype i) { return origin_ + line[i] * zoom_; };
-    for (qsizetype i = 0; i < line.size(); ++i) {
-        QPointF p = at(i);
-        for (int k = 0; k < kSides; ++k) {
-            qreal a = 2 * M_PI * k / kSides, b = 2 * M_PI * (k + 1) / kSides;
-            put(p);
-            put(p + half * QPointF(std::cos(a), std::sin(a)));
-            put(p + half * QPointF(std::cos(b), std::sin(b)));
+    for (auto& line : strokes) {
+        auto at = [&](qsizetype i) { return origin_ + line[i] * zoom_; };
+        for (qsizetype i = 0; i < line.size(); ++i) {
+            QPointF p = at(i);
+            for (int k = 0; k < kSides; ++k) {
+                qreal a = 2 * M_PI * k / kSides, b = 2 * M_PI * (k + 1) / kSides;
+                put(p);
+                put(p + half * QPointF(std::cos(a), std::sin(a)));
+                put(p + half * QPointF(std::cos(b), std::sin(b)));
+            }
+            if (i == 0)
+                continue;
+            QPointF q = at(i - 1), d = p - q;
+            qreal l = std::hypot(d.x(), d.y());
+            QPointF n = l > 0 ? QPointF(-d.y(), d.x()) / l * half : QPointF();
+            put(q + n), put(q - n), put(p + n);
+            put(p + n), put(q - n), put(p - n);
         }
-        if (i == 0)
-            continue;
-        QPointF q = at(i - 1), d = p - q;
-        qreal l = std::hypot(d.x(), d.y());
-        QPointF n = l > 0 ? QPointF(-d.y(), d.x()) / l * half : QPointF();
-        put(q + n), put(q - n), put(p + n);
-        put(p + n), put(q - n), put(p - n);
     }
     node->markDirty(QSGNode::DirtyGeometry | QSGNode::DirtyMaterial);
     return node;

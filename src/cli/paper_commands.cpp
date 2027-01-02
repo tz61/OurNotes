@@ -344,18 +344,7 @@ int printLatex(Library& lib, Args& args, int64_t id, const Json& item, const Jso
         if (!inside.empty())
             about += " (in the PDF: " + inside + ")";
     }
-    const auto most = (size_t)numberOption(args, "--most", 0, 1000, 1e9);
-    const auto from = std::min((size_t)numberOption(args, "--offset", 0, 0, 1e9), text.size());
-    size_t to = text.size();
-    if (most && to - from > most) {  // (in whole paragraphs)
-        to = text.rfind("\n\n", from + most);
-        if (to == std::string::npos || to <= from)
-            to = text.rfind('\n', from + most);
-        if (to == std::string::npos || to <= from)
-            to = from + most;
-        while (to > from && ((unsigned char)text[to] & 0xC0) == 0x80)
-            --to;
-    }
+    const auto [from, to] = partOfText(text, args);
     const auto shown = text.substr(from, to - from);
     std::cout << "% " << about << "\n";
     if (to < text.size())
@@ -365,6 +354,30 @@ int printLatex(Library& lib, Args& args, int64_t id, const Json& item, const Jso
     std::cout << "\n" << shown << "\n";
     return 0;
 }
+
+} // namespace
+
+// From --offset on, --most bytes at most, in whole paragraphs where there are such
+std::pair<size_t, size_t> partOfText(const std::string& text, Args& args)
+{
+    const auto most = (size_t)numberOption(args, "--most", 0, 1000, 1e9);
+    auto from = std::min((size_t)numberOption(args, "--offset", 0, 0, 1e9), text.size());
+    while (from > 0 && from < text.size() && ((unsigned char)text[from] & 0xC0) == 0x80)
+        --from;
+    size_t to = text.size();
+    if (most && to - from > most) {
+        to = text.rfind("\n\n", from + most);
+        if (to == std::string::npos || to <= from)
+            to = text.rfind('\n', from + most);
+        if (to == std::string::npos || to <= from)
+            to = from + most;
+        while (to > from && ((unsigned char)text[to] & 0xC0) == 0x80)
+            --to;
+    }
+    return {from, to};
+}
+
+namespace {
 
 // --- the commands ----------------------------------------------------------------------------------
 

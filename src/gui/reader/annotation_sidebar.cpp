@@ -20,6 +20,7 @@
 #include <cmath>
 
 #include "core/schema.h"
+#include "gui/reader/line_widths.h"
 #include "gui/common.h"
 #include "gui/icons.h"
 #include "gui/item_pane.h"
@@ -163,6 +164,13 @@ AnnotationCard::AnnotationCard(const Json& data, bool editable, QWidget* parent)
             d["annotationColor"] = hex;
             emit changed(d, data_);
         });
+    auto* widths = addLineWidths(menu->addMenu(tr("Line Width")), schema::kUsualLineWidth, this, [this](double width) {
+        Json d = data_;
+        schema::setLineWidth(&d, width);
+        if (d != data_)
+            emit changed(d, data_);
+    });
+    widths->setObjectName("lineWidths");
     menu->addAction(icon("copy"), tr("Copy Text"), this, [this] {
         auto text = jqs(data_, "annotationText");
         QApplication::clipboard()->setText(text.isEmpty() ? jqs(data_, "annotationComment") : text);
@@ -172,10 +180,13 @@ AnnotationCard::AnnotationCard(const Json& data, bool editable, QWidget* parent)
     menu->addSeparator();
     menu->addAction(icon("trash"), tr("Delete"), this, [this] { emit deleted(jqs(data_, "key")); });
     menu_->setMenu(menu);
-    connect(menu, &QMenu::aboutToShow, this, [this, colors, menu, note] {
+    connect(menu, &QMenu::aboutToShow, this, [this, colors, widths, menu, note] {
         bool can = editable_ && !jbool(data_, "annotationIsExternal");
         colors->setEnabled(can);
         colors->menuAction()->setVisible(jstr(data_, "annotationPicture").empty());  // (it has none to show)
+        widths->setEnabled(can);
+        widths->menuAction()->setVisible(schema::hasLine(data_));
+        checkLineWidth(widths, schema::lineWidthOf(data_));
         menu->actions().last()->setEnabled(can);
         note->setVisible(!notesAvailable || notesAvailable());
     });
