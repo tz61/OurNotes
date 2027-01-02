@@ -2298,9 +2298,8 @@ void PdfView::editTextAnnotation(const QString& key)
     textEditor_->setFont(f);
     textEditor_->setFrameShape(QFrame::Box);
     textEditor_->setVerticalScrollBarPolicy(Qt::ScrollBarAlwaysOff);
-    textEditor_->setStyleSheet(QString("QPlainTextEdit { color: %1; background: rgba(255,255,255,200); border: 1px "
-                                       "dashed %1; }")
-                                   .arg(a->color.name()));
+    // (on the page itself, as the text stands there afterwards)
+    textEditor_->setStyleSheet(QString("QPlainTextEdit { color: %1; background: transparent; border: 1px dashed %1; }").arg(a->color.name()));
     textEditor_->document()->setDocumentMargin(0);
     textEditor_->setGeometry(toView(a->page, a->rects.empty() ? a->bounds : a->rects[0]).toRect());
     textEditor_->show();

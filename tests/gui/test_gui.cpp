@@ -15836,6 +15836,20 @@ TEST_CASE("pdf view: a text box shows its formulas, and grows for a tall one whe
     view.editTextAnnotation("TEXT2345");
     auto* editor = view.viewport()->findChild<QPlainTextEdit*>();
     REQUIRE(editor);
+    {   // typed on the page itself, without a paper of its own: dark pages stay dark
+        view.setDarkPages(true);
+        QTest::qWaitFor([&] { return view.isSharp(); }, 3000);
+        QTest::qWait(200);
+        editor->setPlainText("typed");
+        const auto shot = view.viewport()->grab().toImage();
+        const auto at = [&](QPoint p) { return shot.pixelColor(p * shot.devicePixelRatio()); };
+        const auto box = editor->geometry();
+        CHECK(at({box.right() - 20, box.center().y()}) == at({box.right() + 20, box.center().y()}));
+        CHECK(at({box.right() - 20, box.center().y()}).lightness() < 90);
+        if (auto dir = qEnvironmentVariable("OURNOTES_TEST_SNAPSHOT_DIR"); !dir.isEmpty())
+            shot.save(dir + "/text-typed.png");
+        view.setDarkPages(false);
+    }
     editor->setPlainText("$\\frac{\\frac{\\frac{a}{b}}{c}}{\\frac{d}{\\frac{e}{f}}}$");
     view.setTool(ReaderTool::Select);
     QTest::keyClick(editor, Qt::Key_Escape);
